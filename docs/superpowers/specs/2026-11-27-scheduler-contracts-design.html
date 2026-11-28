@@ -862,6 +862,7 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>

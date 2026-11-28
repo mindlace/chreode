@@ -114,7 +114,9 @@ export function runShell(
         <li>When the acquire resolves, the runner runs the step again and releases the second grant.</li>
         <li>The result's <code>exitCode</code> and <code>durationMs</code> are the first attempt's, and <code>rerun</code> holds the second attempt's.</li>
         <li>The result's <code>waitMs</code> is the sum of both waits, a second wait that ended in a rejection included.</li>
-        <li>A second attempt that passes makes the outcome <code>passed-on-rerun</code>, logs the second line and records the flake.</li>
+        <li>A second attempt whose outcome is <code>passed</code> makes the result's outcome <code>passed-on-rerun</code>.</li>
+        <li>A second attempt whose outcome is <code>allowed-stderr</code> makes the result's outcome <code>allowed-stderr</code>. The step's label then reaches the tail among the waived labels like any other, and the run is recorded as partial.</li>
+        <li>In both cases <code>rerun.passed</code> is true, the runner logs the second line and records the flake, and the run continues.</li>
         <li>A second attempt that does not pass makes its outcome the result's outcome.</li>
       </ul>
     </section>
@@ -235,6 +237,7 @@ export function runShell(
       <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
       <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
       <li>A rejected first <code>acquire</code>, with its <code>waitMs</code> from the injected clock.</li>
+      <li>A rerun that ends <code>allowed-stderr</code>: the result's outcome is <code>allowed-stderr</code> with <code>rerun.passed</code> true, the flake is recorded, and signoff gives the label to the tail as waived.</li>
       <li>A rerun whose <code>acquire</code> rejects with an error other than <code>SchedulerWaitTimeout</code>: the first outcome and exit code kept, a null <code>rerun</code>, the message logged, the run stopped.</li>
       <li>A <code>runStep</code> that throws, on the first attempt and on the second: the grant released as <code>failed</code> before the error leaves, no <code>onStep</code> for that step.</li>
       <li>Signoff with a <code>runStep</code> that throws on the second step: exit code 1, one error line, and a report holding the first step's result.</li>
@@ -334,6 +337,7 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
