@@ -206,6 +206,56 @@ describe('validateConfig', () => {
   });
 });
 
+describe('holds and mediate', () => {
+  const HOLDS = 'steps[0].holds: must be an array of resource names (non-empty, no whitespace)';
+  const tsc = { match: 'tsc', use: 'npm run typecheck' };
+
+  it('defaults both to empty arrays', () => {
+    const config = validateConfig({ steps: [lint] });
+    expect(config.mediate).toEqual([]);
+    expect(config.steps[0]!.holds).toEqual([]);
+  });
+
+  it('accepts holds and mediate as given', () => {
+    const mediate = [tsc, { match: 'npm run build', use: 'npx chreode run -- npm run build' }];
+    const config = validateConfig({ steps: [{ ...lint, holds: ['port:4173'] }], mediate });
+    expect(config.steps[0]!.holds).toEqual(['port:4173']);
+    expect(config.mediate).toEqual(mediate);
+  });
+
+  it('rejects whitespace, emptiness and the wrong shape in holds', () => {
+    for (const holds of [['port 4173'], [''], [4173], 'port:4173']) {
+      expect(problems({ steps: [{ ...lint, holds }] })).toEqual([HOLDS]);
+    }
+  });
+
+  it('rejects an empty use, an empty match and a duplicate match', () => {
+    expect(
+      problems({
+        steps: [lint],
+        mediate: [
+          { match: 'vitest', use: '' },
+          { match: '', use: 'x' }
+        ]
+      })
+    ).toEqual([
+      'mediate[0].use: must be a non-empty string',
+      'mediate[1].match: must be a non-empty string'
+    ]);
+    expect(problems({ steps: [lint], mediate: [tsc, { ...tsc, use: 'other' }] })).toEqual([
+      'mediate[1].match: duplicate match "tsc"'
+    ]);
+  });
+
+  it('rejects a mediate of the wrong shape, and unknown keys in an entry', () => {
+    expect(problems({ steps: [lint], mediate: tsc })).toEqual(['config.mediate: must be an array']);
+    expect(problems({ steps: [lint], mediate: ['tsc', { ...tsc, usee: 'x' }] })).toEqual([
+      'mediate[0]: must be an object',
+      'mediate[1]: unknown key "usee"'
+    ]);
+  });
+});
+
 describe('timing', () => {
   it('resolves a block, wrapping single matchers', () => {
     const allow = { path: 'e2e/**', rule: 'skip', reason: 'tracked in #12' };

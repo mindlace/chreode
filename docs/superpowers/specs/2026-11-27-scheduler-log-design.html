@@ -119,6 +119,8 @@ export const replayCommand: CommandFn&lt;ReplayFlags, LogCommandDeps&gt;;</code>
 export function buildReport(records: Iterable&lt;LogRecord&gt;): Report;
 export function formatReport(report: Report): string;</code></pre>
     <dl>
+      <dt><code>from</code>, <code>to</code></dt><dd>The <code>at</code> of the first and of the last record given. Both are 0 when there is no record.</dd>
+      <dt><code>wallHours</code></dt><dd>The time from <code>from</code> to <code>to</code>.</dd>
       <dt><code>busyHours</code></dt><dd>Time during which at least one grant was held.</dd>
       <dt><code>units</code></dt><dd>Releases that count as samples, as defined under History.</dd>
       <dt><code>testFiles</code></dt><dd><code>file</code> records inside <code>telemetry</code> records.</dd>
@@ -130,10 +132,19 @@ export function formatReport(report: Report): string;</code></pre>
     <ul>
       <li><code>--since</code> is read with <code>parseDuration</code>. The default is <code>7d</code>. A bad value prints the error and exits 1.</li>
       <li>A rate is null when <code>busyHours</code> is zero.</li>
+      <li>A release is matched to its grant by <code>grantId</code>. A release whose <code>grant</code> record is not among the records is left out of every field, as History leaves it out.</li>
+      <li>A grant is held from its <code>grant</code> record to its <code>release</code> record.</li>
+      <li>A grant with no <code>release</code> record is held until the next <code>scheduler-stop</code> or <code>scheduler-start</code> record after it, or until the last record when there is neither. A scheduler that stopped or started again no longer holds it.</li>
+      <li>The solo median of a key is the <code>soloDurationMs</code> that a History fed with the same records gives for that exact key, so the report and the scheduler mean the same thing by it. The variant fallback is not used.</li>
       <li><code>byLabel</code> groups by repo and label, ignoring the variant, sorted by runs, largest first.</li>
-      <li>Without <code>--json</code> the command writes <code>formatReport</code>; with it, the <code>Report</code> as JSON.</li>
-      <li>An empty log writes "no scheduler activity in this period" and exits 0.</li>
+      <li>A group's <code>runs</code> are its releases that are counted in <code>units</code>.</li>
+      <li>A group's <code>medianDurationMs</code> is the median duration of all its runs, whatever their outcome.</li>
+      <li>A group's <code>peakBytes</code> is the largest peak among its runs, each run's peak taken by the History rules, the 256 MiB of a short unsampled run included. It is null when no run has a peak.</li>
+      <li>Without <code>--json</code> the command writes <code>formatReport</code>; with it, the <code>Report</code> as one line of JSON.</li>
+      <li>When the period holds no record, the command exits 0. Without <code>--json</code> it writes the line below in place of the report.</li>
+      <li>With <code>--json</code> it still writes a <code>Report</code>: every count and time is 0, every rate and median is null, <code>brakedMs</code> is an empty object and <code>byLabel</code> an empty array. A reader of the JSON never has to handle a sentence.</li>
     </ul>
+    <pre><code data-lang="text">[chreode] no scheduler activity in this period</code></pre>
   </section>
 
   <section id="sec-replay">
@@ -151,11 +162,16 @@ export function replay(records: Iterable&lt;LogRecord&gt;, policy: Policy, param
     <ul>
       <li>For each <code>decision</code> record, replay calls <code>policy.decide</code> with the recorded input, with <code>params</code> replaced by the ones it was given.</li>
       <li>The two decisions are compared by <code>admit</code> only.</li>
+      <li><code>--since</code> is read with <code>parseDuration</code>. The default is <code>7d</code>, as for the report. A bad value writes the error and exits 1.</li>
       <li>The command's parameters are those of the <code>--params</code> file when given.</li>
+      <li>A <code>--params</code> file is a <code>PolicyFile</code>, the format of <code>policy.json</code>. Its <code>params</code> are used, or none when it has no <code>params</code>. Its <code>policy</code> is ignored: <code>--policy</code> names the policy.</li>
       <li>Without <code>--params</code>, they are those of the machine's <code>policy.json</code>, or none when that file is missing.</li>
+      <li>Both files are read through <code>readPolicyFile</code>, which gives null for a file that does not exist and throws for one that does not parse as a <code>PolicyFile</code>.</li>
       <li>The policy itself fills in the defaults for parameters it is not given.</li>
       <li>The command writes the five counts and the share of decisions that were the same.</li>
-      <li>An unknown policy name, or a <code>--params</code> file that does not parse, writes the error and exits 1.</li>
+      <li>An unknown policy name writes the error and exits 1.</li>
+      <li>A <code>--params</code> file that does not exist or does not parse writes the error and exits 1.</li>
+      <li>A machine <code>policy.json</code> that exists and does not parse writes the error and exits 1 as well. A replay with silently empty parameters would mislead the person tuning them.</li>
     </ul>
   </section>
 
@@ -167,7 +183,10 @@ export function replay(records: Iterable&lt;LogRecord&gt;, policy: Policy, param
       <li>History: the ten-sample window, footprint preferred over resident size, the short unsampled unit, solo median, the variant fallback, ignored outcomes, a key with no peak.</li>
       <li>The variant fallback: each field from a pool of two variants and the empty variant; no fallback for a key with samples and no peak; none for an empty variant; a pool with no peak gives null.</li>
       <li>Report: each field from a hand-built record list, including overlapping grants for <code>busyHours</code> and a braked interval.</li>
+      <li>Report: <code>from</code> and <code>to</code>; a grant with no release, ended by a <code>scheduler-stop</code>, by a <code>scheduler-start</code> and by the last record; a release with no grant left out; the solo median taken from a History; <code>byLabel</code> with a failed run and a short unsampled run.</li>
+      <li>Report with no record: the <code>[chreode]</code> line without <code>--json</code>, and the empty <code>Report</code> with it.</li>
       <li>Replay: a fake policy that agrees, one that admits another unit, one that never admits; parameters from the flag and from <code>policy.json</code>.</li>
+      <li>Replay: the default period; a <code>--params</code> file whose <code>policy</code> is ignored; one that is missing; one that does not parse; a machine <code>policy.json</code> that is missing, and one that does not parse.</li>
       <li>The file system and clock are injected; no test reads the real log directory.</li>
     </ul>
   </section>
@@ -544,7 +563,7 @@ export interface PolicyFile {
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
