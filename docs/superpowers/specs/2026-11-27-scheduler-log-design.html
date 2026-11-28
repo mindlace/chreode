@@ -68,6 +68,10 @@ export const replayCommand: CommandFn&lt;ReplayFlags, LogCommandDeps&gt;;</code>
     <ul>
       <li><code>loadHistory</code> reads the log once and feeds its <code>grant</code> and <code>release</code> records to <code>observe</code>.</li>
       <li>To stay fast on a large log, it parses only the lines that contain <code>"type":"grant"</code> or <code>"type":"release"</code>.</li>
+      <li><code>loadHistory</code> never throws. The scheduler calls it while it starts, and the log is never rewritten, so one bad line that stopped the load would stop every scheduler on the machine from starting for the next 30 days.</li>
+      <li>A log directory that is missing or cannot be read gives an empty history. A day file that cannot be read is passed over, and the files after it are still read.</li>
+      <li>A line that does not parse is skipped. So is a line that parses to something other than a complete <code>grant</code> or <code>release</code> record of version 1, such as a <code>grant</code> with no unit key or a <code>release</code> with no outcome. The lines after it are still read.</li>
+      <li>The history it returns is the same kind whatever was read. One that loaded nothing still takes each record the scheduler passes to <code>observe</code>, so estimates form from the current run.</li>
       <li><code>observe</code> uses a <code>grant</code> record to learn that grant's key, and a <code>release</code> record for everything else. It ignores other record types.</li>
       <li>A release counts as a sample when its outcome is <code>passed</code>, <code>failed</code>, <code>timed-out</code> or <code>exited</code>.</li>
       <li>History keeps the last ten samples per exact key.</li>
@@ -185,6 +189,8 @@ export function replay(records: Iterable&lt;LogRecord&gt;, policy: Policy, param
       <li>Reader: order across files, <code>since</code>, an unparseable line, a wrong <code>v</code>.</li>
       <li>History: the ten-sample window, footprint preferred over resident size, the short unsampled unit, solo median, the variant fallback, ignored outcomes, a key with no peak.</li>
       <li>The variant fallback: each field from a pool of two variants and the empty variant; no fallback for a key with samples and no peak; none for an empty variant; a pool with no peak gives null.</li>
+      <li><code>loadHistory</code> never throws: a directory that cannot be listed gives an empty history; a day file that cannot be read is passed over and a later file still counts; a <code>grant</code> line with no unit and a <code>release</code> line with no outcome are skipped and the records after them still count.</li>
+      <li>A history loaded from nothing gives an estimate for a key once it has observed that key's grant and release.</li>
       <li>Report: each field from a hand-built record list, including overlapping grants for <code>busyHours</code> and a braked interval.</li>
       <li>Report: <code>from</code> and <code>to</code>; a grant with no release, ended by a <code>scheduler-stop</code>, by a <code>scheduler-start</code> and by the last record; a release with no grant left out; the solo median taken from a History; <code>byLabel</code> with a failed run and a short unsampled run.</li>
       <li>Report: a braked decision followed by a <code>scheduler-stop</code>, and one followed by a <code>scheduler-start</code>, each with a later decision from a new scheduler: <code>brakedMs</code> counts only the time up to the stop or start. A braked decision that is the last decision, with later records, is counted to the last record.</li>
@@ -283,6 +289,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
         <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
         <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
         <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+        <li><code>loadHistory</code> never throws. A log directory or file it cannot read, and a line that does not hold a complete record, add nothing to the history. Its callers put no guard around it.</li>
         <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
       </ul>
     </section>
