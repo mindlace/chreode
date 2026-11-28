@@ -1,9 +1,69 @@
-import type { CommandFn, ReplayFlags, ReportFlags } from '../contract/index.js';
+import type {
+  CommandFn,
+  Policy,
+  PolicyFile,
+  ReplayFlags,
+  ReportFlags,
+  SchedulerPaths
+} from '../contract/index.js';
+import { parseDuration, schedulerPaths } from '../contract/index.js';
+import { getPolicy } from '../policy/index.js';
+import { resolveLogDeps, type LogDeps } from './deps.js';
+import { readLog } from './reader.js';
+import { buildReport, formatReport } from './report.js';
 
-export const reportCommand: CommandFn<ReportFlags> = () => {
-  throw new Error('not implemented: reportCommand');
+export interface LogCommandDeps extends LogDeps {
+  paths: SchedulerPaths;
+  getPolicy: (name: string) => Policy;
+  readPolicyFile: (path: string) => PolicyFile | null;
+  write: (text: string) => void;
+}
+
+export function resolveLogCommandDeps(deps: Partial<LogCommandDeps> = {}): LogCommandDeps {
+  const base = resolveLogDeps(deps);
+  return {
+    ...base,
+    paths: deps.paths ?? schedulerPaths(),
+    getPolicy: deps.getPolicy ?? getPolicy,
+    readPolicyFile:
+      deps.readPolicyFile ??
+      ((path) => {
+        let text: string;
+        try {
+          text = String(base.fs.readFileSync(path, 'utf8'));
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw e;
+        }
+        const value: unknown = JSON.parse(text);
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          throw new Error(`policy file ${path} does not hold an object`);
+        }
+        return value as PolicyFile;
+      }),
+    write: deps.write ?? ((t) => void process.stdout.write(t))
+  };
+}
+
+export const reportCommand: CommandFn<ReportFlags, LogCommandDeps> = async (flags, _ctx, deps) => {
+  const d = resolveLogCommandDeps(deps);
+  let since: number;
+  try {
+    since = d.now() - parseDuration(flags.since ?? '7d');
+  } catch (e) {
+    d.error(`[chreode] ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+  const records = [...readLog(d.paths.logDir, { since }, d)];
+  if (records.length === 0 && flags.json !== true) {
+    d.write('[chreode] no scheduler activity in this period\n');
+    return 0;
+  }
+  const report = buildReport(records);
+  d.write(flags.json === true ? `${JSON.stringify(report)}\n` : `${formatReport(report)}\n`);
+  return 0;
 };
 
-export const replayCommand: CommandFn<ReplayFlags> = () => {
+export const replayCommand: CommandFn<ReplayFlags, LogCommandDeps> = () => {
   throw new Error('not implemented: replayCommand');
 };

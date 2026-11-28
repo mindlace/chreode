@@ -1,0 +1,418 @@
+import { describe, expect, it } from 'vitest';
+import type { LogRecord, UnitOutcome } from '../contract/index.js';
+import { buildReport, formatReport, type Report } from './report.js';
+
+const H = 3_600_000;
+const MIB = 1024 * 1024;
+
+type Grant = Extract<LogRecord, { type: 'grant' }>;
+type Release = Extract<LogRecord, { type: 'release' }>;
+
+const key = (label = 'unit', variant = '', repo = 'o/r') => ({ repo, label, variant });
+
+function grant(
+  at: number,
+  id: string,
+  k = key(),
+  o: { attempt?: number; waitMs?: number } = {}
+): Grant {
+  return {
+    v: 1,
+    at,
+    type: 'grant',
+    grantId: id,
+    requestId: 'r',
+    unitIndex: 0,
+    attempt: o.attempt ?? 1,
+    exclusive: false,
+    unit: { key: k, cwd: '/w', command: 'x', holds: [] },
+    origin: 'run',
+    waitMs: o.waitMs ?? 0,
+    alongside: []
+  };
+}
+
+function release(
+  at: number,
+  id: string,
+  o: {
+    state?: UnitOutcome['state'];
+    durationMs?: number;
+    coRan?: boolean;
+    footprint?: number | null;
+    rss?: number | null;
+  } = {}
+): Release {
+  return {
+    v: 1,
+    at,
+    type: 'release',
+    grantId: id,
+    outcome: { state: o.state ?? 'passed', exitCode: null, durationMs: o.durationMs ?? 10_000 },
+    coRan: o.coRan ?? false,
+    coRanWith: [],
+    peakFootprintBytes: o.footprint === undefined ? 100 * MIB : o.footprint,
+    peakRssBytes: o.rss === undefined ? null : o.rss,
+    cpuMs: null
+  };
+}
+
+function decision(at: number, braked: string[]): LogRecord {
+  return {
+    v: 1,
+    at,
+    type: 'decision',
+    input: {} as never,
+    decision: { admit: null, braked, reasons: {}, recheckInMs: 0 }
+  };
+}
+
+function telemetry(at: number, id: string, files: number, failures = 0): LogRecord {
+  const records: Extract<LogRecord, { type: 'telemetry' }>['records'] = [];
+  for (let i = 0; i < files; i++) {
+    records.push({
+      type: 'file',
+      runner: 'vitest',
+      project: 'p',
+      file: `f${i}.ts`,
+      durationMs: 1,
+      tests: 1,
+      failed: 0,
+      retried: 0
+    });
+  }
+  for (let i = 0; i < failures; i++) {
+    records.push({ type: 'failure', event: {} as never });
+  }
+  return { v: 1, at, type: 'telemetry', grantId: id, records };
+}
+
+const stop = (at: number): LogRecord => ({ v: 1, at, type: 'scheduler-stop', reason: 'idle' });
+const start = (at: number): LogRecord => ({
+  v: 1,
+  at,
+  type: 'scheduler-start',
+  schedulerPid: 1,
+  chreodeVersion: '0',
+  policy: 'p',
+  policyVersion: 1,
+  params: {},
+  machine: {} as never
+});
+const forced = (at: number, unitId: string): LogRecord => ({
+  v: 1,
+  at,
+  type: 'forced',
+  unitId,
+  rule: 'empty-machine'
+});
+
+/** A grant and its release, `held` ms apart. */
+function pair(at: number, id: string, held: number, o: Parameters<typeof release>[2] = {}) {
+  return [grant(at, id), release(at + held, id, o)];
+}
+
+describe('buildReport', () => {
+  it('from, to and wallHours span the records', () => {
+    const r = buildReport([decision(0, []), decision(2 * H, [])]);
+    expect(r).toMatchObject({ from: 0, to: 2 * H, wallHours: 2 });
+  });
+
+  it('busyHours is the union of overlapping grants', () => {
+    const r = buildReport([
+      grant(0, 'g1'),
+      grant(H, 'g2'),
+      release(2 * H, 'g1'),
+      release(3 * H, 'g2'),
+      grant(5 * H, 'g3'),
+      release(6 * H, 'g3')
+    ]);
+    expect(r.busyHours).toBe(4);
+  });
+
+  it('an unreleased grant is busy until the scheduler stops', () => {
+    expect(buildReport([grant(0, 'g1'), stop(H), decision(3 * H, [])]).busyHours).toBe(1);
+    expect(buildReport([grant(0, 'g1'), decision(3 * H, [])]).busyHours).toBe(3);
+  });
+
+  it('an unreleased grant is busy until the scheduler starts again', () => {
+    expect(buildReport([grant(0, 'g1'), start(H), decision(3 * H, [])]).busyHours).toBe(1);
+  });
+
+  it('units counts sample releases and rates divide by busy hours', () => {
+    const states: UnitOutcome['state'][] = [
+      'passed',
+      'failed',
+      'timed-out',
+      'exited',
+      'abandoned',
+      'interrupted'
+    ];
+    const records: LogRecord[] = [grant(0, 'a'), grant(0, 'b'), grant(0, 'c')];
+    records.push(grant(0, 'd'), grant(0, 'e'), grant(0, 'f'));
+    states.forEach((state, i) => records.push(release(2 * H, 'abcdef'[i]!, { state })));
+    const r = buildReport(records);
+    expect(r).toMatchObject({ busyHours: 2, units: 4, unitsPerBusyHour: 2, abandoned: 1 });
+  });
+
+  it('testFiles counts file records inside telemetry records', () => {
+    const r = buildReport([telemetry(0, 'a', 3, 1), telemetry(1, 'b', 2)]);
+    expect(r.testFiles).toBe(5);
+  });
+
+  it('rates are null with no busy time', () => {
+    const r = buildReport([decision(0, [])]);
+    expect(r).toMatchObject({
+      busyHours: 0,
+      unitsPerBusyHour: null,
+      testFilesPerBusyHour: null
+    });
+  });
+
+  it('testFilesPerBusyHour divides by busy hours', () => {
+    const r = buildReport([grant(0, 'a'), telemetry(H, 'a', 4), release(2 * H, 'a')]);
+    expect(r.testFilesPerBusyHour).toBe(2);
+  });
+
+  it('medianWaitMs is over grant records', () => {
+    const waits = [1000, 5000, 3000].map((waitMs, i) => grant(i, `g${i}`, key(), { waitMs }));
+    expect(buildReport(waits).medianWaitMs).toBe(3000);
+    expect(buildReport([decision(0, [])]).medianWaitMs).toBeNull();
+  });
+
+  describe('medianSlowdown', () => {
+    const k = key();
+    const passes = (rows: [string, number, boolean, ReturnType<typeof key>?][]): LogRecord[] =>
+      rows.flatMap(([id, durationMs, coRan, kk], i) => [
+        grant(i * 2, id, kk ?? k),
+        release(i * 2 + 1, id, { durationMs, coRan })
+      ]);
+
+    it('compares co-run passes with the solo median of the key', () => {
+      const r = buildReport(
+        passes([
+          ['s1', 1000, false],
+          ['s2', 3000, false],
+          ['c1', 3000, true],
+          ['c2', 5000, true]
+        ])
+      );
+      expect(r.medianSlowdown).toBe(2);
+    });
+
+    it('leaves out a key with no solo run, and a co-run failure', () => {
+      const other = key('other');
+      expect(buildReport(passes([['c', 3000, true, other]])).medianSlowdown).toBeNull();
+      const r = buildReport([
+        ...passes([['s', 1000, false]]),
+        grant(10, 'f', k),
+        release(11, 'f', { state: 'failed', durationMs: 9000, coRan: true })
+      ]);
+      expect(r.medianSlowdown).toBeNull();
+    });
+
+    it('leaves out a key whose solo median is zero', () => {
+      const r = buildReport(
+        passes([
+          ['s', 0, false],
+          ['c', 1000, true]
+        ])
+      );
+      expect(r.medianSlowdown).toBeNull();
+    });
+
+    it('takes the solo median from a History, which keeps ten samples', () => {
+      const rows: [string, number, boolean][] = [['early', 100_000, false]];
+      for (let i = 0; i < 10; i++) rows.push([`s${i}`, 1000, false]);
+      rows.push(['co', 2000, true]);
+      expect(buildReport(passes(rows)).medianSlowdown).toBe(2);
+    });
+
+    it('does not fall back to another variant', () => {
+      const r = buildReport(
+        passes([
+          ['s', 1000, false, key('unit', 'aaa')],
+          ['c', 2000, true, key('unit', 'bbb')]
+        ])
+      );
+      expect(r.medianSlowdown).toBeNull();
+    });
+  });
+
+  it('reruns counts attempt 2 grants and those that passed', () => {
+    const r = buildReport([
+      grant(0, 'a', key(), { attempt: 2 }),
+      grant(0, 'b', key(), { attempt: 2 }),
+      grant(0, 'c', key(), { attempt: 2 }),
+      grant(0, 'd'),
+      release(1, 'a', { state: 'passed' }),
+      release(1, 'b', { state: 'failed' }),
+      release(1, 'd', { state: 'passed' })
+    ]);
+    expect(r).toMatchObject({ reruns: 3, rerunsPassed: 1 });
+  });
+
+  it('forced counts forced records', () => {
+    expect(buildReport([forced(0, 'u1'), forced(1, 'u2')]).forced).toBe(2);
+  });
+
+  it('brakedMs runs from a braked decision to the next decision', () => {
+    const r = buildReport([
+      decision(0, ['swap']),
+      decision(4000, ['swap', 'kernel-cpu']),
+      decision(5000, []),
+      decision(9000, ['swap'])
+    ]);
+    expect(r.brakedMs).toEqual({ swap: 5000, 'kernel-cpu': 1000 });
+  });
+
+  describe('byLabel', () => {
+    it('groups by repo and label, ignoring the variant, largest first', () => {
+      const runs: [string, string, string, number, number | null][] = [
+        ['a', 'run', 'aaa', 1000, 10],
+        ['b', 'run', 'bbb', 2000, 30],
+        ['c', 'run', 'aaa', 6000, 20],
+        ['d', 'unit', '', 5000, null]
+      ];
+      const records = runs.flatMap(([id, label, variant, durationMs, mib]) => [
+        grant(0, id, key(label, variant)),
+        release(1, id, {
+          durationMs,
+          footprint: mib === null ? null : mib * MIB,
+          rss: null
+        })
+      ]);
+      expect(buildReport(records).byLabel).toEqual([
+        { repo: 'o/r', label: 'run', runs: 3, medianDurationMs: 2000, peakBytes: 30 * MIB },
+        { repo: 'o/r', label: 'unit', runs: 1, medianDurationMs: 5000, peakBytes: null }
+      ]);
+    });
+
+    it('breaks ties in runs by repo, then label', () => {
+      const ks = [key('b', '', 'o/r'), key('a', '', 'o/r'), key('z', '', 'a/r')];
+      const records = ks.flatMap((k, i) => [grant(0, `g${i}`, k), release(1, `g${i}`)]);
+      expect(buildReport(records).byLabel.map((g) => `${g.repo} ${g.label}`)).toEqual([
+        'a/r z',
+        'o/r a',
+        'o/r b'
+      ]);
+    });
+
+    it('takes the median duration over all runs, whatever their outcome', () => {
+      const r = buildReport([
+        grant(0, 'a'),
+        release(1, 'a', { durationMs: 1000 }),
+        grant(0, 'b'),
+        release(1, 'b', { state: 'failed', durationMs: 9000 })
+      ]);
+      expect(r.byLabel).toMatchObject([{ runs: 2, medianDurationMs: 5000 }]);
+    });
+
+    it('gives a short unsampled run 256 MiB', () => {
+      const r = buildReport([
+        grant(0, 'a'),
+        release(1, 'a', { footprint: null, rss: null, durationMs: 3999 })
+      ]);
+      expect(r.byLabel[0]?.peakBytes).toBe(256 * MIB);
+    });
+  });
+
+  it('a release with no grant in the records is not counted', () => {
+    const r = buildReport([release(0, 'orphan', { state: 'abandoned' })]);
+    expect(r).toMatchObject({ units: 0, abandoned: 0, byLabel: [] });
+  });
+
+  it('no records', () => {
+    const r = buildReport([]);
+    expect(r).toEqual({
+      from: 0,
+      to: 0,
+      wallHours: 0,
+      busyHours: 0,
+      units: 0,
+      unitsPerBusyHour: null,
+      testFiles: 0,
+      testFilesPerBusyHour: null,
+      medianWaitMs: null,
+      medianSlowdown: null,
+      reruns: 0,
+      rerunsPassed: 0,
+      forced: 0,
+      abandoned: 0,
+      brakedMs: {},
+      byLabel: []
+    });
+  });
+
+  it('accepts any iterable and reads it once', () => {
+    function* once(): Iterable<LogRecord> {
+      yield* pair(0, 'a', H);
+    }
+    expect(buildReport(once()).units).toBe(1);
+  });
+});
+
+const SAMPLE: Report = {
+  from: Date.parse('2026-11-21T12:00:00.000Z'),
+  to: Date.parse('2026-11-28T12:00:00.000Z'),
+  wallHours: 168,
+  busyHours: 12.5,
+  units: 340,
+  unitsPerBusyHour: 27.2,
+  testFiles: 5120,
+  testFilesPerBusyHour: 409.6,
+  medianWaitMs: 4000,
+  medianSlowdown: 1.18,
+  reruns: 6,
+  rerunsPassed: 4,
+  forced: 1,
+  abandoned: 2,
+  brakedMs: { swap: 95_000, 'kernel-cpu': 12_000 },
+  byLabel: [
+    { repo: 'o/r', label: 'unit', runs: 120, medianDurationMs: 42_000, peakBytes: 812 * MIB },
+    { repo: 'o/r', label: 'e2e', runs: 40, medianDurationMs: 310_000, peakBytes: null }
+  ]
+};
+
+describe('formatReport', () => {
+  it('formats the sample report', () => {
+    expect(formatReport(SAMPLE)).toBe(
+      [
+        'scheduler report 2026-11-21T12:00:00.000Z to 2026-11-28T12:00:00.000Z',
+        'wall 168.0 h, busy 12.5 h',
+        'units 340 (27.2 per busy hour)',
+        'test files 5120 (409.6 per busy hour)',
+        'median wait 4 s',
+        'median slowdown 1.18',
+        'reruns 6 (4 passed)',
+        'forced 1',
+        'abandoned 2',
+        'braked swap 95 s',
+        'braked kernel-cpu 12 s',
+        'by label',
+        '  o/r unit: 120 runs, median 42 s, peak 812 MiB',
+        '  o/r e2e: 40 runs, median 310 s, peak n/a'
+      ].join('\n')
+    );
+  });
+
+  it('prints n/a for each null and leaves out empty blocks', () => {
+    const text = formatReport({
+      ...SAMPLE,
+      unitsPerBusyHour: null,
+      testFilesPerBusyHour: null,
+      medianWaitMs: null,
+      medianSlowdown: null,
+      brakedMs: {},
+      byLabel: []
+    });
+    const lines = text.split('\n');
+    expect(lines).toHaveLength(9);
+    expect(lines).toContain('units 340 (n/a per busy hour)');
+    expect(lines).toContain('test files 5120 (n/a per busy hour)');
+    expect(lines).toContain('median wait n/a');
+    expect(lines).toContain('median slowdown n/a');
+    expect(text).not.toContain('braked');
+    expect(text).not.toContain('by label');
+  });
+});
