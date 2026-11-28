@@ -1,0 +1,128 @@
+import path from 'node:path';
+import { JOB_RETENTION_MS, JobRefused } from '../scheduler/contract/index.js';
+import type { JobRecord, JobSpec } from '../scheduler/contract/index.js';
+import type { JobsDeps } from './deps.js';
+import { jobDir, listJobs, writeRecord } from './store.js';
+
+const sameArgv = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((s, i) => s === b[i]);
+
+function sweepExpired(deps: JobsDeps): void {
+  const cutoff = deps.now() - JOB_RETENTION_MS;
+  for (const job of listJobs(deps)) {
+    if (job.finishedAt !== null && job.finishedAt < cutoff) {
+      deps.fs.rmSync(jobDir(deps, job.id), { recursive: true, force: true });
+    }
+  }
+}
+
+/** Step 7: the directory, the record, output.log and the runner. Returns the runner's pid. */
+function startJob(
+  deps: JobsDeps,
+  spec: JobSpec,
+  created: { id: string | null; pid: number | null }
+): JobRecord & { runnerPid: number } {
+  let id: string;
+  for (;;) {
+    id = deps.newId();
+    try {
+      deps.fs.mkdirSync(jobDir(deps, id), { mode: 0o700 });
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+  }
+  created.id = id;
+  const job: JobRecord = {
+    id,
+    kind: spec.kind,
+    cwd: spec.cwd,
+    argv: spec.argv,
+    head: spec.head,
+    state: 'queued',
+    createdAt: deps.now(),
+    startedAt: null,
+    finishedAt: null,
+    exitCode: null,
+    runnerPid: null,
+    waitingFor: null,
+    steps: []
+  };
+  writeRecord(deps, job);
+  const fd = deps.fs.openSync(path.join(jobDir(deps, id), 'output.log'), 'a');
+  let pid: number;
+  try {
+    pid = deps.spawnRunner(id, spec, fd);
+  } finally {
+    deps.fs.closeSync(fd);
+  }
+  created.pid = pid;
+  return { ...job, runnerPid: pid };
+}
+
+export async function submitJob(
+  deps: JobsDeps,
+  spec: JobSpec
+): Promise<{ job: JobRecord; joined: boolean }> {
+  const { jobsDir } = deps.paths();
+  deps.fs.mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
+  const release = await deps.lock(path.join(jobsDir, 'submit')).acquire();
+  const created: { id: string | null; pid: number | null } = { id: null, pid: null };
+  let released = false;
+  const releaseOnce = async () => {
+    if (released) return;
+    released = true;
+    await release();
+  };
+  try {
+    sweepExpired(deps);
+    const active = listJobs(deps, { active: true });
+    if (spec.kind !== 'run') {
+      const gated = active.filter((j) => j.kind !== 'run');
+      const same = gated.find(
+        (j) =>
+          j.kind === spec.kind &&
+          j.cwd === spec.cwd &&
+          j.head === spec.head &&
+          sameArgv(j.argv, spec.argv)
+      );
+      if (same) {
+        await releaseOnce();
+        return { job: same, joined: true };
+      }
+      const other = gated.find((j) => j.cwd === spec.cwd);
+      if (other) {
+        await releaseOnce();
+        throw new JobRefused(
+          `[chreode] job ${other.id} (${other.kind}) is already active in this worktree; wait for it with: npx chreode wait ${other.id}`
+        );
+      }
+    }
+    const job = startJob(deps, spec, created);
+    deps.fs.writeFileSync(path.join(jobDir(deps, job.id), 'runner.pid'), String(job.runnerPid));
+    await releaseOnce();
+    return { job, joined: false };
+  } catch (err) {
+    if (err instanceof JobRefused) throw err;
+    if (created.pid !== null) {
+      try {
+        deps.kill(created.pid, 'SIGKILL');
+      } catch {
+        // the first error is the one reported
+      }
+    }
+    if (created.id !== null) {
+      try {
+        deps.fs.rmSync(jobDir(deps, created.id), { recursive: true, force: true });
+      } catch {
+        // the first error is the one reported
+      }
+    }
+    try {
+      await releaseOnce();
+    } catch {
+      // the first error is the one reported
+    }
+    throw err;
+  }
+}
