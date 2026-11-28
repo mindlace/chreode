@@ -42,11 +42,13 @@ const NESTING_TYPES: ReadonlySet<string> = new Set([
   'Function',
   'Coproc',
   'CommandExpansion',
+  'ArithmeticCommandExpansion',
   'ProcessSubstitution'
 ]);
 
 const SUBSTITUTION_TYPES: ReadonlySet<string> = new Set([
   'CommandExpansion',
+  'ArithmeticCommandExpansion',
   'ProcessSubstitution'
 ]);
 

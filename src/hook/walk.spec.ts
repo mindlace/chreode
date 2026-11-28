@@ -108,6 +108,12 @@ describe('walkCommand', () => {
     expect(commandsOf('diff <(a) x').map((c) => c.substituted)).toEqual([false, true]);
   });
 
+  it('marks a command substitution inside arithmetic as substituted and nested', () => {
+    const commands = commandsOf('echo $(( $(a) + 1 ))');
+    const a = commands.find((c) => c.words[0].literal === 'a');
+    expect(a).toMatchObject({ substituted: true, depth: 1 });
+  });
+
   it.each(['tsc --noEmit', 'FOO=1 tsc', 'tsc > x'])('%j is a sole command', (source) => {
     expect(sole(source)).toBe(true);
   });

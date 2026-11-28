@@ -107,6 +107,16 @@ describe('decideCommand', () => {
     expect(decideCommand(nest(60), mediate)).toEqual({ allow: false, reason: UNANALYSED });
   });
 
+  it('pins the depth boundary for -c scripts', () => {
+    const nestScript = (n: number, inner: string): string =>
+      'echo $('.repeat(n) + inner + ')'.repeat(n);
+    expect(decideCommand(nestScript(49, "bash -c 'ls'"), mediate)).toEqual({ allow: true });
+    expect(decideCommand(nestScript(50, "bash -c 'ls'"), mediate)).toEqual({
+      allow: false,
+      reason: UNANALYSED
+    });
+  });
+
   it('allows everything for an empty list, without parsing', () => {
     expect(decideCommand('vitest', [])).toEqual({ allow: true });
     expect(decideCommand('eval x', [])).toEqual({ allow: true });
@@ -166,6 +176,13 @@ describe('inspect', () => {
 
   it('keeps the findings gathered before a -c script that is not analysed', () => {
     const result = inspect("tsc; bash -c 'if true; then'", mediate);
+    expect(result.analysed).toBe(false);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ kind: 'match', entry: mediate[0] });
+  });
+
+  it('keeps matches that follow a -c script that is not analysed', () => {
+    const result = inspect("bash -c 'if true; then'; tsc", mediate);
     expect(result.analysed).toBe(false);
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]).toMatchObject({ kind: 'match', entry: mediate[0] });
