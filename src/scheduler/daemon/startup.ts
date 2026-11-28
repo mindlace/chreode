@@ -1,4 +1,4 @@
-import type { History, Policy, PolicyFile } from '../contract/index.js';
+import type { Policy, PolicyFile } from '../contract/index.js';
 
 function describe(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -38,14 +38,5 @@ export function choosePolicy(
   } catch (err) {
     error(`[chreode] scheduler: policy '${name}' unavailable, using fit-fifo: ${describe(err)}`);
     return get('fit-fifo');
-  }
-}
-
-export function loadHistoryOrEmpty(load: () => History, error: (m: string) => void): History {
-  try {
-    return load();
-  } catch (err) {
-    error(`[chreode] scheduler: cannot load history, starting empty: ${describe(err)}`);
-    return { estimate: () => null, observe: () => {} };
   }
 }

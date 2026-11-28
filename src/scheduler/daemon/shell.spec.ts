@@ -224,7 +224,11 @@ describe('startDaemon', () => {
   });
 
   it('cleans up and resolves 1 with one line when starting the core throws', async () => {
-    const setups: { name: string; message: string; make: () => Partial<DaemonDeps> }[] = [
+    const setups: {
+      name: string;
+      message: string;
+      make: (clock: () => number) => Partial<DaemonDeps>;
+    }[] = [
       {
         // Step 6: the scheduler-start record cannot be written.
         name: 'step 6',
@@ -238,10 +242,20 @@ describe('startDaemon', () => {
         }
       },
       {
-        // Step 7: loading history works, then the core's ready call reads the clock and throws.
-        name: 'step 7',
+        // Step 7: the history cannot be loaded.
+        name: 'step 7, loadHistory throws',
+        message: 'history gone',
+        make: () => ({
+          loadHistory: () => {
+            throw new Error('history gone');
+          }
+        })
+      },
+      {
+        // Step 7: loading works, then the core's ready call reads the clock and throws.
+        name: 'step 7, ready throws',
         message: 'clock broke',
-        make: () => {
+        make: (clock) => {
           let loaded = false;
           return {
             loadHistory: () => {
@@ -250,7 +264,7 @@ describe('startDaemon', () => {
             },
             now: () => {
               if (loaded) throw new Error('clock broke');
-              return 1_000_000;
+              return clock();
             }
           };
         }
@@ -260,13 +274,37 @@ describe('startDaemon', () => {
       dir = mkdtempSync(join(tmpdir(), 'chreode-sched-'));
       const env = { CHREODE_SCHEDULER_DIR: dir };
       const errors: string[] = [];
+      let clock = 1_000_000;
+      const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
       const listeners = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')];
-      const code = await startDaemon(env, {
+      const done = startDaemon(env, {
         ...fakes(),
-        ...setup.make(),
+        now: () => clock,
+        setTimer: (fn, ms) => {
+          const entry = { fn, ms, cancelled: false };
+          timers.push(entry);
+          return {
+            cancel: () => {
+              entry.cancelled = true;
+            }
+          };
+        },
+        ...setup.make(() => clock),
         error: (m) => errors.push(m)
       });
-      expect(code, setup.name).toBe(1);
+      const ended = track(done);
+      while (ended.code === null && ended.failure === null) {
+        // A start that wrongly succeeds is walked to its idle exit, so the test fails on the
+        // assertions below instead of waiting for the runner's timeout.
+        clock += IDLE_EXIT_MS;
+        timers
+          .filter((t) => t.ms === 5000 && !t.cancelled)
+          .at(-1)
+          ?.fn();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(ended.failure, setup.name).toBeNull();
+      expect(ended.code, setup.name).toBe(1);
       expect(errors, setup.name).toEqual([
         expect.stringMatching(new RegExp(`^\\[chreode\\] .*${setup.message}`))
       ]);
