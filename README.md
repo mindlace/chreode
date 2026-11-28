@@ -126,10 +126,10 @@ payloads.
 
 ## Test queue
 
-Every chreode repo on the machine shares one scheduler. `signoff`, `check` and `run` submit
-jobs to it, and it runs their steps side by side when the machine can carry them. Setting a
-repo up, the commands, tuning, and what to do when it goes wrong are in
-[docs/scheduler.md](docs/scheduler.md).
+Every chreode repo on the machine shares one scheduler. `signoff`, `check` and `run` each run
+as a job, and the steps of a job ask the scheduler for a turn. The scheduler runs work side by
+side when the machine can carry it. Setting a repo up, the commands, tuning, and what to do
+when it goes wrong are in [docs/scheduler.md](docs/scheduler.md).
 
 ## Flakes
 
@@ -138,8 +138,9 @@ that fails alongside other work and passes when rerun alone. chreode records eac
 it as a GitHub issue, and fails signoff when the same flake keeps coming back. The doctrine
 and the fix playbook are in [docs/flakes.md](docs/flakes.md).
 
-**1. Record.** Give your runners at least one retry locally and register the reporters. They record only
-tests that pass on a retry, so with retries off nothing is recorded. Both take
+**1. Record.** Give your runners at least one retry locally and register the reporters. They record a
+test that passes on a retry, so with retries off no retry flake is recorded.
+A load flake needs no retry setting. Both take
 `{ kind?, projects? }`: `kind` (a string, or `(project) => string`) is the issue-title bucket
 (default `'e2e'` for Playwright, the project name or `'unit'` for vitest); `projects` limits
 recording to those runner projects.

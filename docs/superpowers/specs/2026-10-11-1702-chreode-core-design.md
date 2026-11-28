@@ -185,9 +185,10 @@ Flow:
    the note (the labels that ran, or `no-op`) only after the post succeeds; print the PR URL if one
    exists.
 
-Exit codes: 0 success / already signed off / dry-run; 1 step failure,
-precondition failure, merge conflict, or a wait for the scheduler or the lock
-timing out.
+Exit codes: 0 success, already signed off, or dry run; 75 still pending when
+--wait ran out; 130 cancelled; 1 anything else: a step failure, a precondition
+failure, a merge conflict, a wait for the scheduler or the lock timing out, or
+a lost job.
 
 ## `chreode protect`
 
