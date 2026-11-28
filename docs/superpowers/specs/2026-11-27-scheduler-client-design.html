@@ -81,13 +81,17 @@ export const stopCommand: CommandFn&lt;Record&lt;string, never&gt;, ClientDeps &
   <section id="sec-spawn">
     <h2>Starting the scheduler</h2>
     <pre><code data-lang="ts">const entry = fileURLToPath(new URL('../main.js', import.meta.url));
-spawn(process.execPath, [entry], {
+const child = spawn(process.execPath, [entry], {
   detached: true,
   cwd: paths.dir,
   env: schedulerEnv,
   stdio: ['ignore', logFd, logFd]
-}).unref();</code></pre>
+});
+child.on('error', () => {});
+child.unref();</code></pre>
     <ul>
+      <li>A scheduler that could not be started makes Node emit an <code>error</code> event on the child a moment later. The listener is there so that the event never ends the client's process.</li>
+      <li>The default <code>spawnScheduler</code> does not report a failed start. The connection retries of step 3 of <a href="#sec-open">Opening a session</a> then run out, and the session falls back to serial running.</li>
       <li><code>logFd</code> is <code>daemonLog</code> opened for appending. The scheduler directory is created first.</li>
       <li><code>schedulerEnv</code> is the session's <code>env</code> without <code>CHREODE_GRANT</code>, <code>CHREODE_TELEMETRY</code> and <code>CHREODE_JOB</code>.</li>
       <li>The entry is the built file. Code running from source never reaches this function, because its tests inject <code>spawnScheduler</code>.</li>
