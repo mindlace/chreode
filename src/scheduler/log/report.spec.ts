@@ -272,6 +272,25 @@ describe('buildReport', () => {
     expect(r.brakedMs).toEqual({ swap: 5000, 'kernel-cpu': 1000 });
   });
 
+  it('a scheduler-stop ends a braked interval', () => {
+    const r = buildReport([decision(0, ['swap']), stop(1000), start(H), decision(H + 1, [])]);
+    expect(r.brakedMs).toEqual({ swap: 1000 });
+  });
+
+  it('a scheduler-start ends the braked interval of a scheduler that left no stop', () => {
+    const r = buildReport([decision(0, ['swap', 'kernel-cpu']), start(2000), decision(H, [])]);
+    expect(r.brakedMs).toEqual({ swap: 2000, 'kernel-cpu': 2000 });
+  });
+
+  it('the last braked decision is counted to the last record', () => {
+    const r = buildReport([decision(0, ['swap']), forced(3000, 'u1')]);
+    expect(r.brakedMs).toEqual({ swap: 3000 });
+  });
+
+  it('a last braked decision that is itself the last record adds nothing', () => {
+    expect(buildReport([decision(0, ['swap'])]).brakedMs).toEqual({});
+  });
+
   describe('byLabel', () => {
     it('groups by repo and label, ignoring the variant, largest first', () => {
       const runs: [string, string, string, number, number | null][] = [
