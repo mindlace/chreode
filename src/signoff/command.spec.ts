@@ -53,7 +53,7 @@ describe('jobArgv', () => {
       ['--label', 'x', '--', 'npm', 'test', '--json', '--wait', '5m', '--no-detach'],
       ['--label', 'x', '--', 'npm', 'test', '--json', '--wait', '5m', '--no-detach']
     ]
-  ])('%j becomes %j', (argv, want) => expect(jobArgv('run', argv, {})).toEqual(want));
+  ])('%j becomes %j', (argv, want) => expect(jobArgv('run', argv, {}, '/repo/pkg')).toEqual(want));
 
   it.each([
     ['CHREODE_FULL', '--full'],
@@ -61,19 +61,44 @@ describe('jobArgv', () => {
     ['CHREODE_NO_PUSH', '--no-push'],
     ['CHREODE_ALLOW_STDERR', '--allow-stderr']
   ])('signoff with %s=1 appends %s once', (key, flag) => {
-    expect(jobArgv('signoff', [], { [key]: '1' })).toEqual([flag]);
-    expect(jobArgv('signoff', [flag], { [key]: '1' })).toEqual([flag]);
-    expect(jobArgv('signoff', [], { [key]: 'true' })).toEqual([]);
-    expect(jobArgv('check', [], { [key]: '1' })).toEqual([]);
+    expect(jobArgv('signoff', [], { [key]: '1' }, '/repo/pkg')).toEqual([flag]);
+    expect(jobArgv('signoff', [flag], { [key]: '1' }, '/repo/pkg')).toEqual([flag]);
+    expect(jobArgv('signoff', [], { [key]: 'true' }, '/repo/pkg')).toEqual([]);
+    expect(jobArgv('check', [], { [key]: '1' }, '/repo/pkg')).toEqual([]);
   });
 
   it('appends environment flags before any --', () =>
-    expect(jobArgv('signoff', ['--x', '--', 'a'], { CHREODE_FULL: '1' })).toEqual([
+    expect(jobArgv('signoff', ['--x', '--', 'a'], { CHREODE_FULL: '1' }, '/repo/pkg')).toEqual([
       '--x',
       '--full',
       '--',
       'a'
     ]));
+
+  describe('--config', () => {
+    const cwd = '/repo/pkg';
+    it.each(['signoff', 'check'] as const)('%s resolves a relative value against cwd', (kind) => {
+      expect(jobArgv(kind, ['--config', '../alt.config.ts'], {}, cwd)).toEqual([
+        '--config',
+        '/repo/alt.config.ts'
+      ]);
+      expect(jobArgv(kind, ['--config=../alt.config.ts'], {}, cwd)).toEqual([
+        '--config=/repo/alt.config.ts'
+      ]);
+    });
+    it.each(['signoff', 'check'] as const)('%s keeps an absolute value', (kind) => {
+      expect(jobArgv(kind, ['--config', '/abs/c.ts'], {}, cwd)).toEqual(['--config', '/abs/c.ts']);
+      expect(jobArgv(kind, ['--config=/abs/c.ts'], {}, cwd)).toEqual(['--config=/abs/c.ts']);
+    });
+    it('leaves run untouched', () => {
+      const argv = ['--label', 'x', '--', 'tool', '--config', 'rel.ts'];
+      expect(jobArgv('run', argv, {}, cwd)).toEqual(argv);
+    });
+    it('leaves a --config after -- untouched', () => {
+      const argv = ['--full', '--', '--config', 'rel.ts'];
+      expect(jobArgv('signoff', argv, {}, cwd)).toEqual(argv);
+    });
+  });
 });
 
 type Watched = [
@@ -151,6 +176,12 @@ describe('submitAndWatch', () => {
       argv: ['--', 'npm', 'test']
     });
     expect(rec.calls).toEqual([]);
+  });
+
+  it('resolves --config against the typed directory', async () => {
+    const { deps } = fakeDeps({ argv: ['--config', 'c.ts'] });
+    await submitAndWatch('signoff', {}, deps);
+    expect(deps.jobs.listJobs()[0].argv).toEqual(['--config', '/repo/pkg/c.ts']);
   });
 
   it('passes the environment to the job', async () => {
