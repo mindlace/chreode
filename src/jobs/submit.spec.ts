@@ -71,6 +71,10 @@ describe('submitJob', () => {
     await expect(refused).rejects.toBeInstanceOf(JobRefused);
     await expect(refused).rejects.toThrow(first.job.id);
     await expect(refused).rejects.toThrow('signoff');
+    await expect(refused).rejects.toHaveProperty(
+      'message',
+      `job ${first.job.id} (signoff) is already active in this worktree; wait for it with: npx chreode wait ${first.job.id}`
+    );
     expect(h.lock.held).toBe(false);
     expect(h.spawned).toHaveLength(1);
   });
@@ -136,6 +140,63 @@ describe('submitJob', () => {
     expect(h.mem.dirs.has('/s/jobs/submit.lock')).toBe(true);
     expect(h.mem.dirs.has('/s/jobs/dddddddd')).toBe(true);
     expect(h.mem.files.has('/s/jobs/dddddddd/job.json')).toBe(true);
+  });
+
+  it('removes a lost job once it was created more than JOB_RETENTION_MS ago, and leaves a younger one', async () => {
+    const h = harness();
+    const t = JOB_RETENTION_MS * 3;
+    h.clock.t = t;
+    h.ids.push('eeeeeeee');
+    // runner 9999 is not alive, so these read as lost; neither has a finishedAt
+    h.put(
+      { id: 'aaaaaaaa', state: 'running', cwd: '/x1', createdAt: t - JOB_RETENTION_MS - 1 },
+      '9999'
+    );
+    h.put(
+      { id: 'bbbbbbbb', state: 'running', cwd: '/x2', createdAt: t - JOB_RETENTION_MS },
+      '9999'
+    );
+    expect(readJob(h.deps, 'aaaaaaaa')?.state).toBe('lost');
+    await submitJob(h.deps, spec());
+    expect(h.mem.dirs.has('/s/jobs/aaaaaaaa')).toBe(false);
+    expect(h.mem.files.has('/s/jobs/aaaaaaaa/job.json')).toBe(false);
+    expect(h.mem.dirs.has('/s/jobs/bbbbbbbb')).toBe(true);
+  });
+
+  it('neither refuses nor joins because of a lost job in the worktree', async () => {
+    const h = harness();
+    h.ids.push('cccccccc');
+    h.put({ id: 'aaaaaaaa', state: 'running', kind: 'signoff', argv: ['--full'] }, '9999');
+    h.put({ id: 'bbbbbbbb', state: 'running', kind: 'check', argv: ['--x'] }, '9999');
+    const { job, joined } = await submitJob(h.deps, spec());
+    expect(joined).toBe(false);
+    expect(job.id).toBe('cccccccc');
+    expect(h.spawned).toHaveLength(1);
+  });
+
+  it('keeps going when removing one expired directory fails', async () => {
+    const h = harness();
+    const t = JOB_RETENTION_MS * 3;
+    h.clock.t = t;
+    h.ids.push('eeeeeeee');
+    const old = t - JOB_RETENTION_MS - 1;
+    h.put({ id: 'aaaaaaaa', state: 'passed', cwd: '/x1', finishedAt: old });
+    h.put({ id: 'bbbbbbbb', state: 'passed', cwd: '/x2', finishedAt: old });
+    h.put({ id: 'cccccccc', state: 'passed', cwd: '/x3', finishedAt: old });
+    const real = h.deps.fs.rmSync;
+    h.deps.fs = {
+      ...h.deps.fs,
+      rmSync: ((p: string, options?: unknown) => {
+        if (p === '/s/jobs/bbbbbbbb') throw new Error('EBUSY');
+        return (real as (p: string, o?: unknown) => unknown)(p, options);
+      }) as typeof real
+    };
+    const { job } = await submitJob(h.deps, spec());
+    expect(job.id).toBe('eeeeeeee');
+    expect(h.mem.dirs.has('/s/jobs/aaaaaaaa')).toBe(false);
+    expect(h.mem.dirs.has('/s/jobs/bbbbbbbb')).toBe(true);
+    expect(h.mem.dirs.has('/s/jobs/cccccccc')).toBe(false);
+    expect(h.lock.held).toBe(false);
   });
 
   it('draws a new id when the first names a directory', async () => {
@@ -285,7 +346,7 @@ describe('submitJob failing', () => {
     expect(h.lock.held).toBe(false);
   });
 
-  it('releases nothing and removes nothing when the lock cannot be taken', async () => {
+  it('rejects with the lock message and cause, not a JobRefused, when the lock cannot be taken', async () => {
     const lockError = new Error('locked out');
     const h = harness({
       lock: () => ({
@@ -295,8 +356,15 @@ describe('submitJob failing', () => {
       })
     });
     h.ids.push('aaaaaaaa');
-    await expect(submitJob(h.deps, spec())).rejects.toBe(lockError);
+    const failed = submitJob(h.deps, spec());
+    await expect(failed).rejects.toHaveProperty(
+      'message',
+      "could not take the job store's lock (/s/jobs/submit)"
+    );
+    await expect(failed).rejects.toHaveProperty('cause', lockError);
+    await expect(failed).rejects.not.toBeInstanceOf(JobRefused);
     expect(h.mem.log).toEqual([]);
+    expect(h.mem.dirs.has('/s/jobs/aaaaaaaa')).toBe(false);
     expect(h.spawned).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
+import path from 'node:path';
 import type { InlineMain, JobRecord, RunContext } from '../scheduler/contract/index.js';
 import type { JobsDeps } from './deps.js';
-import { readStored, writeRecord } from './store.js';
+import { jobDir, readStored, writeRecord } from './store.js';
 
 /** The arguments the job runner gives the CLI's entry function for this job. */
 export function runnerArgs(job: JobRecord): string[] {
@@ -32,6 +33,14 @@ export async function runJob(deps: JobsDeps, id: string, main: InlineMain): Prom
       return 1;
     }
     let job: JobRecord = stored;
+    try {
+      const started = deps.startOf(process.pid);
+      if (started !== null) {
+        deps.fs.writeFileSync(path.join(jobDir(deps, id), 'runner.start'), String(started));
+      }
+    } catch {
+      // a runner without a start time still runs the job; readers then skip the check
+    }
     let finished = false;
     const update = (change: Partial<JobRecord>): void => {
       if (finished) return;
@@ -51,7 +60,8 @@ export async function runJob(deps: JobsDeps, id: string, main: InlineMain): Prom
     try {
       code = await main(runnerArgs(job), process.env, ctx);
     } catch (err) {
-      console.error(`[chreode] ${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(message.startsWith('[chreode]') ? message : `[chreode] ${message}`);
       code = 1;
       rejected = true;
     }

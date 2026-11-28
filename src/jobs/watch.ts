@@ -7,7 +7,7 @@ export const WATCH_POLL_MS = 250;
 export const CANCEL_WAIT_MS = 10_000;
 
 function noSuchJob(id: string): Error {
-  return new Error(`[chreode] no such job: ${id}`);
+  return new Error(`no such job: ${id}`);
 }
 
 /** Copies the bytes of output.log from `offset` to `out`; returns the new offset. */

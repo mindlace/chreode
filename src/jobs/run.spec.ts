@@ -141,6 +141,57 @@ describe('runJob', () => {
     expect(errorSpy).toHaveBeenCalledWith('[chreode] boom');
   });
 
+  it('prints a rejecting main message that has no prefix with one prefix', async () => {
+    const h = harness();
+    h.put({ id: ID });
+    await runJob(h.deps, ID, async () => {
+      throw new Error('plain');
+    });
+    await runJob(h.deps, ID, async () => {
+      throw new Error('[chreode] already prefixed');
+    });
+    expect(errorSpy.mock.calls).toEqual([['[chreode] plain'], ['[chreode] already prefixed']]);
+  });
+
+  it('writes runner.start before its first write of job.json', async () => {
+    const h = harness();
+    h.put({ id: ID });
+    h.starts.set(process.pid, 1_234_567);
+    await runJob(h.deps, ID, async () => 0);
+    expect(h.startCalls[0]).toBe(process.pid);
+    expect(h.mem.files.get(`/s/jobs/${ID}/runner.start`)?.toString()).toBe('1234567');
+    const log = h.mem.log;
+    const start = log.indexOf(`write /s/jobs/${ID}/runner.start`);
+    const first = log.findIndex((l) => l.endsWith(`/s/jobs/${ID}/job.json.tmp`));
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(start).toBeLessThan(first);
+    expect(log.filter((l) => l.endsWith('runner.start'))).toHaveLength(1);
+  });
+
+  it('writes no runner.start when startOf gives null or throws', async () => {
+    const h = harness();
+    h.put({ id: ID });
+    await runJob(h.deps, ID, async () => 0);
+    expect(h.mem.files.has(`/s/jobs/${ID}/runner.start`)).toBe(false);
+    h.deps.startOf = () => {
+      throw new Error('ps failed');
+    };
+    expect(await runJob(h.deps, ID, async () => 0)).toBe(0);
+    expect(h.mem.files.has(`/s/jobs/${ID}/runner.start`)).toBe(false);
+  });
+
+  it('still runs the job when runner.start cannot be written', async () => {
+    const h = harness();
+    h.put({ id: ID });
+    h.starts.set(process.pid, 1_234_567);
+    h.mem.failNext('writeFileSync', 'runner.start', new Error('EROFS'));
+    const main = vi.fn<InlineMain>(async () => 0);
+    expect(await runJob(h.deps, ID, main)).toBe(0);
+    expect(main).toHaveBeenCalledTimes(1);
+    expect(readStored(h.deps, ID)).toMatchObject({ state: 'passed' });
+    expect(h.mem.files.has(`/s/jobs/${ID}/runner.start`)).toBe(false);
+  });
+
   it('writes each onWait text to waitingFor, and null clears it', async () => {
     const h = harness();
     h.put({ id: ID });

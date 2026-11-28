@@ -34,6 +34,15 @@ describe('watchJob', () => {
     );
   });
 
+  it('gives the no such job message with nothing at the start', async () => {
+    const h = harness();
+    await expect(watchJob(h.deps, ID, { waitMs: null, out: sink() })).rejects.toHaveProperty(
+      'message',
+      'no such job: aaaaaaaa'
+    );
+    await expect(cancelJob(h.deps, ID)).rejects.toHaveProperty('message', 'no such job: aaaaaaaa');
+  });
+
   it('copies output from the first byte, in order, across several polls', async () => {
     const h = harness();
     h.alive.add(7);
