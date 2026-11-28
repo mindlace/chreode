@@ -6,8 +6,12 @@ export interface SignalSource {
 /** After forwarding SIGINT/SIGTERM, how long a step gets to exit before its group is SIGKILLed. */
 export const INTERRUPT_GRACE_MS = 3_000;
 
+/** What a forwarded signal reaches: the child's whole process group, or the child alone. */
+export type ForwardTarget = 'group' | 'process';
+
 export interface GroupForwarding {
-  /** Signal the child's whole process group; a group already gone is ignored. */
+  /** Signal the target (the child's whole process group, or the child alone); a target
+   *  already gone is ignored. */
   killGroup(signal: NodeJS.Signals): void;
   /** Whether a SIGINT/SIGTERM has been forwarded. */
   interrupted(): boolean;
@@ -18,14 +22,20 @@ export interface GroupForwarding {
 /**
  * A command spawned detached is its own process group and no longer receives the terminal's
  * Ctrl-C, so SIGINT/SIGTERM arriving at `signals` are forwarded to the group: SIGTERM, then
- * SIGKILL after INTERRUPT_GRACE_MS, or SIGKILL at once on a second signal.
+ * SIGKILL after INTERRUPT_GRACE_MS, or SIGKILL at once on a second signal. With `target`
+ * `process`, for a command left in the caller's group, the same signals reach the child alone.
  */
-export function forwardToGroup(child: { pid?: number }, signals: SignalSource): GroupForwarding {
+export function forwardToGroup(
+  child: { pid?: number },
+  signals: SignalSource,
+  target: ForwardTarget = 'group'
+): GroupForwarding {
   const killGroup = (signal: NodeJS.Signals) => {
     try {
-      if (child.pid !== undefined) process.kill(-child.pid, signal);
+      if (child.pid !== undefined)
+        process.kill(target === 'group' ? -child.pid : child.pid, signal);
     } catch {
-      // Group already gone.
+      // Target already gone.
     }
   };
   let interrupted = false;

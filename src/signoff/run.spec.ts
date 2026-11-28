@@ -97,7 +97,12 @@ function harness(
   const requests: Pick<RequestSpec, 'origin' | 'units'>[] = [];
   /** Every acquire, granted or rejected, takes 30 ms of this clock. */
   const clock = { t: 0 };
-  const shells: { command: string; env: NodeJS.ProcessEnv }[] = [];
+  const shells: {
+    command: string;
+    env: NodeJS.ProcessEnv;
+    signals: unknown;
+    ownGroup: boolean | undefined;
+  }[] = [];
   let ran = 0;
   const tail: TailEffects = {
     push: () => void events.push('push'),
@@ -107,8 +112,8 @@ function harness(
   };
   const deps: Partial<SignoffDeps> = {
     exec,
-    runShell: async (command, env, onSpawn) => {
-      shells.push({ command, env });
+    runShell: async (command, env, onSpawn, signals, ownGroup) => {
+      shells.push({ command, env, signals, ownGroup });
       onSpawn(77);
       clock.t += 40;
     },
@@ -447,6 +452,20 @@ describe('runSignoff', () => {
       expect(h.sessions[0]!.closed).toBe(true);
       expect(h.sessions[0]!.released).toEqual([]);
       expect(h.events).toEqual(['open', 'close']);
+    });
+
+    it("in an inherited session stays in signoff's group, and started gets a null group", async () => {
+      const h = harness(MERGED, [], { mode: 'inherited' });
+      expect(await runSignoff(load(AFTER), MERGING, h.deps)).toBe(0);
+      expect(h.shells.map((s) => [s.signals, s.ownGroup])).toEqual([[undefined, false]]);
+      expect(h.sessions[0]!.started).toEqual([{ grantId: 'g1', rootPid: 77, pgid: null }]);
+    });
+
+    it('in a scheduled session has its own group, and started gets the pid as the group', async () => {
+      const h = harness(MERGED, [], { mode: 'scheduled' });
+      expect(await runSignoff(load(AFTER), MERGING, h.deps)).toBe(0);
+      expect(h.shells.map((s) => [s.signals, s.ownGroup])).toEqual([[undefined, true]]);
+      expect(h.sessions[0]!.started).toEqual([{ grantId: 'g1', rootPid: 77, pgid: 77 }]);
     });
 
     it('with nothing merged, opens no session for it', async () => {
