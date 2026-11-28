@@ -72,7 +72,17 @@ export function buildReport(records: Iterable<LogRecord>): Report {
   let rerunsPassed = 0;
   let forced = 0;
   let abandoned = 0;
-  let lastDecision: Extract<LogRecord, { type: 'decision' }> | null = null;
+  // The open braked interval: the decision that began it and the signals it names.
+  let brakedOpen: { at: number; names: string[] } | null = null;
+  // A decision, a scheduler-stop, a scheduler-start or the last record ends the open interval.
+  const closeBraked = (at: number): void => {
+    if (brakedOpen === null) return;
+    const length = at - brakedOpen.at;
+    if (length > 0) {
+      for (const name of brakedOpen.names) brakedMs[name] = (brakedMs[name] ?? 0) + length;
+    }
+    brakedOpen = null;
+  };
 
   for (const r of all) {
     switch (r.type) {
@@ -102,6 +112,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
       // counts the unit (above) but adds no interval.
       case 'scheduler-stop':
       case 'scheduler-start':
+        // A stop or start also ends a braked interval.
+        closeBraked(r.at);
         for (const began of open.values()) intervals.push([began, r.at]);
         open.clear();
         break;
@@ -112,18 +124,14 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         forced++;
         break;
       case 'decision':
-        if (lastDecision !== null) {
-          const gap = r.at - lastDecision.at;
-          for (const name of lastDecision.decision.braked) {
-            brakedMs[name] = (brakedMs[name] ?? 0) + gap;
-          }
-        }
-        lastDecision = r;
+        closeBraked(r.at);
+        if (r.decision.braked.length > 0) brakedOpen = { at: r.at, names: r.decision.braked };
         break;
       default:
         break;
     }
   }
+  closeBraked(to);
   for (const began of open.values()) intervals.push([began, to]);
 
   const busyHours = unionMs(intervals) / HOUR_MS;
