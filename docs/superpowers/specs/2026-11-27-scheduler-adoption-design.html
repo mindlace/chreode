@@ -211,6 +211,8 @@ if (existsSync(built)) {
     <ul>
       <li>The case table above is the test list.</li>
       <li><code>npm run signoff</code> passes on the finished branch, with the scheduler running the steps.</li>
+      <li>That run is the acceptance of the whole package. It is made on the integration branch once this unit has merged, by whoever integrates the package. This unit does not make it: signoff pushes the branch and posts a status, and <code>--no-push</code> still posts.</li>
+      <li>The scheduler ran the steps when, after the run, <code>node dist/cli.js scheduler report --since 1h --json</code> has a <code>byLabel</code> entry under chreode's repo for each step label the plan printed. A run in serial fallback writes nothing to the decision log, so it adds no entry.</li>
       <li>The whole suite passes with <code>CHREODE_NO_SCHEDULER=1</code> as well.</li>
       <li>The whole suite passes with <code>CI=true</code> as well.</li>
       <li><code>npm run typecheck</code> passes on a checkout with no <code>dist</code> directory.</li>
