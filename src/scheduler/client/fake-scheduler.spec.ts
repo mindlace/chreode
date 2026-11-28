@@ -51,11 +51,12 @@ describe('fakeScheduler', () => {
 describe('manualClock', () => {
   it('advance resolves sleeps in due order, including ones started on the way', async () => {
     const clock = manualClock();
+    const pause = clock.sleep;
     const order: number[] = [];
-    void clock.sleep(300).then(() => order.push(300));
-    void clock.sleep(100).then(() => {
+    void pause(300).then(() => order.push(300));
+    void pause(100).then(() => {
       order.push(100);
-      void clock.sleep(100).then(() => order.push(200));
+      void pause(100).then(() => order.push(200));
     });
     await clock.advance(250);
     expect(order).toEqual([100, 200]);
