@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { AllowlistEntry } from '../config/types.js';
-import type { MachineLock } from '../lock/machine-lock.js';
+import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { PlannedStep } from '../signoff/plan.js';
 import { decidePolicedOutcome } from './stderr.js';
 
@@ -25,6 +25,8 @@ export interface RunOptions {
   cwd?: string;
   /** Where SIGINT/SIGTERM arrive; defaults to the process. Injectable for tests. */
   signals?: SignalSource;
+  /** Called once with the child's pid as soon as it has been spawned. */
+  onSpawn?: (pid: number) => void;
 }
 
 /** After exit, how long to wait for a captured stderr pipe to drain. A grandchild that
@@ -55,6 +57,7 @@ export function runWithTimeout(
       env: opts.env ?? process.env,
       cwd: opts.cwd
     });
+    if (child.pid !== undefined) opts.onSpawn?.(child.pid);
     let stderrBuf = '';
     let stderrEnded = !capture || child.stderr === null;
     let exitCode: number | null | undefined;
@@ -121,16 +124,6 @@ export function runWithTimeout(
   });
 }
 
-export class StepFailure extends Error {
-  constructor(
-    readonly label: string,
-    message: string
-  ) {
-    super(message);
-    this.name = 'StepFailure';
-  }
-}
-
 function formatDuration(ms: number): string {
   return ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`;
 }
@@ -150,55 +143,66 @@ export interface StepRunOptions {
   error?: (m: string) => void;
   writeStderr?: (s: string) => void;
   runImpl?: (cmd: string, timeoutMs: number, opts: RunOptions) => Promise<RunResult>;
+  now?: () => number;
 }
 
-/** How a step passed: 'allowed-stderr' means it would have failed stderr policing but for
- *  --allow-stderr, which makes the run partial. */
-export type StepOutcome = 'passed' | 'allowed-stderr';
-
-/** Run one planned step. Every failure throws StepFailure so the caller's `finally`
- *  releases the lock before the run exits. */
-export async function runStep(step: PlannedStep, opts: StepRunOptions): Promise<StepOutcome> {
+/** Run one planned step and describe the attempt instead of throwing. Prints what the
+ *  signoff run has always printed. `env` overlays the child's environment; `onSpawn` gets the child's pid. */
+export async function runStepAttempt(
+  step: PlannedStep,
+  opts: StepRunOptions,
+  env: Record<string, string>,
+  onSpawn: (pid: number) => void
+): Promise<StepAttempt> {
   const log = opts.log ?? ((m: string) => console.log(m));
   const error = opts.error ?? ((m: string) => console.error(m));
   const writeStderr = opts.writeStderr ?? ((s: string) => void process.stderr.write(s));
   const runImpl = opts.runImpl ?? runWithTimeout;
+  const now = opts.now ?? Date.now;
 
   log(`\n[chreode] ${step.label}: ${step.command}`);
+  const startedAt = now();
   const r = await runImpl(step.command, step.timeoutMs, {
     captureStderr: step.policeStderr,
-    env: { ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1' }
+    env: { ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1', ...env },
+    onSpawn
+  });
+  const durationMs = now() - startedAt;
+  const attempt = (outcome: StepAttempt['outcome']): StepAttempt => ({
+    outcome,
+    exitCode: r.code,
+    durationMs
   });
 
   if (r.timedOut) {
     if (r.stderr) writeStderr(r.stderr);
     error(timeoutMessage(step.label, step.timeoutMs));
-    throw new StepFailure(step.label, `${step.label} timed out`);
+    return attempt('timed-out');
   }
   if (r.interrupted) {
     if (r.stderr) writeStderr(r.stderr);
     error(`\n[chreode] INTERRUPTED at: ${step.label}`);
-    throw new StepFailure(step.label, `${step.label} interrupted`);
+    return attempt('interrupted');
   }
   if (!step.policeStderr) {
     if (r.code !== 0) {
       error(`\n[chreode] FAILED at: ${step.label} (exit ${r.code})`);
-      throw new StepFailure(step.label, `${step.label} failed`);
+      return attempt('failed');
     }
-    return 'passed';
+    return attempt('passed');
   }
 
   const outcome = decidePolicedOutcome({ code: r.code, stderr: r.stderr }, opts.allowlist);
   if (outcome.kind === 'fail-exit') {
     if (outcome.rawStderr) writeStderr(outcome.rawStderr);
     error(`\n[chreode] FAILED at: ${step.label} (exit ${r.code})`);
-    throw new StepFailure(step.label, `${step.label} failed`);
+    return attempt('failed');
   }
   if (outcome.kind === 'fail-stderr') {
     if (opts.allowStderr) {
       error(`\n[chreode] ${step.label} wrote unexpected stderr, allowed by --allow-stderr:`);
       for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
-      return 'allowed-stderr';
+      return attempt('allowed-stderr');
     }
     error(
       `\n[chreode] FAILED at: ${step.label}: it exited 0 but wrote unexpected stderr.\n` +
@@ -208,27 +212,7 @@ export async function runStep(step: PlannedStep, opts: StepRunOptions): Promise<
         `[chreode] Offending lines:`
     );
     for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
-    throw new StepFailure(step.label, `${step.label} wrote unexpected stderr`);
+    return attempt('failed-stderr');
   }
-  return 'passed';
-}
-
-/** Run the plan holding the machine lock; an empty plan touches no lock. The lock is
- *  released on every exit path. Returns the labels whose stderr --allow-stderr waived. */
-export async function runSteps(
-  steps: readonly PlannedStep[],
-  lock: MachineLock,
-  run: (step: PlannedStep) => Promise<StepOutcome>
-): Promise<string[]> {
-  if (steps.length === 0) return [];
-  const release = await lock.acquire();
-  const allowed: string[] = [];
-  try {
-    for (const step of steps) {
-      if ((await run(step)) === 'allowed-stderr') allowed.push(step.label);
-    }
-    return allowed;
-  } finally {
-    await release();
-  }
+  return attempt('passed');
 }

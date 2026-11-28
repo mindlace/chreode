@@ -1,0 +1,1341 @@
+<article>
+  <header>
+    <h1>Scheduler daemon Implementation Plan</h1>
+    <p>Builds the scheduler process: the core that decides what runs, and the shell that serves it on a socket.</p>
+    <aside data-kind="note"><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Replace the <code>startDaemon</code> stand-in with the real scheduler: <code>createCore</code>, which holds all queue and grant state and enforces the invariants, and <code>startDaemon</code>, which gives it leadership, a socket and timers.</p>
+    <p><strong>Architecture:</strong> <code>createCore</code> is a closure over one <code>CoreState</code> object and touches nothing real: every clock, timer, probe, log and file call is a dependency. Each concern (admission, ending a grant, sampling) is a function in its own file that takes the shared <code>CoreCtx</code>, and <code>core.ts</code> wires them to the message handlers. <code>startDaemon</code> is a thin shell that builds real dependencies, frames JSON lines over a Unix socket and runs the lifecycle.</p>
+    <p><strong>Tech Stack:</strong> TypeScript, Node 22.12 or later, ESM with <code>.js</code> import suffixes, <code>node:net</code>, <code>proper-lockfile</code> through <code>fileLock</code>, Vitest with spec files beside their sources.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-daemon-design.html</code>, read from the package worktree <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>. Sections <code>sec-structure</code>, <code>sec-state</code>, <code>sec-messages</code>, <code>sec-admission</code>, <code>sec-rerun</code>, <code>sec-stall</code>, <code>sec-sampling</code>, <code>sec-release</code>, <code>sec-lifecycle</code> and <code>sec-tests</code>. Every task's brief includes the spec sections it names.</p>
+    <ul>
+      <li>Contract types come from <code>src/scheduler/contract/index.js</code> and the fakes from <code>src/scheduler/contract/fakes.js</code>. Both exist once the <code>contracts</code> unit has merged.</li>
+      <li>This unit writes only <code>src/scheduler/daemon/**</code> and <code>src/scheduler/main.ts</code>. A change needed anywhere else is a question, not an edit.</li>
+      <li>The tasks form one chain: each builds on the state and context of Task 1 and edits <code>core.ts</code>. There is one lane.</li>
+    </ul>
+    <table id="tbl-files">
+      <caption>Files under <code>src/scheduler/daemon/</code></caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Holds</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>types.ts</code></th><td><code>DaemonDeps</code>, <code>Connection</code>, <code>Core</code>.</td><td>1</td></tr>
+        <tr><th scope="row"><code>index.ts</code></th><td>Re-exports the types, <code>createCore</code> and <code>startDaemon</code>.</td><td>1, 7</td></tr>
+        <tr><th scope="row"><code>state.ts</code></th><td>The state shapes, <code>CoreCtx</code>, <code>waitingId</code>, <code>telemetryPath</code>.</td><td>1</td></tr>
+        <tr><th scope="row"><code>core.ts</code></th><td><code>createCore</code>: message handlers, status, retirement, stop.</td><td>1 to 6</td></tr>
+        <tr><th scope="row"><code>admission.ts</code></th><td>The admission step, the rerun and the stall rule.</td><td>2, 3</td></tr>
+        <tr><th scope="row"><code>grants.ts</code></th><td>Making a grant and ending one.</td><td>2, 4</td></tr>
+        <tr><th scope="row"><code>sampling.ts</code></th><td>The tick and its timer.</td><td>5</td></tr>
+        <tr><th scope="row"><code>framing.ts</code></th><td>Splitting a byte stream into lines.</td><td>7</td></tr>
+        <tr><th scope="row"><code>startup.ts</code></th><td>Reading the policy file, choosing the policy, loading history.</td><td>7</td></tr>
+        <tr><th scope="row"><code>shell.ts</code></th><td><code>startDaemon</code>.</td><td>7</td></tr>
+        <tr><th scope="row"><code>testing.ts</code></th><td>The test harness every core spec uses.</td><td>1</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>The design's global constraints, then this unit's interface rows, both word for word from the spec.</p>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+  <section id="sec-interfaces">
+    <h3>Interface table</h3>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S2</th><td>daemon</td><td>decomposition choice</td><td>Messages between a client and the scheduler over a socket.</td><td><a href="#sec-if-s2">S2</a></td></tr>
+        <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
+        <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+        <tr><th scope="row">S3</th><td>policy</td><td>model commitment</td><td>The pure function that chooses the next unit to admit.</td><td><a href="#sec-if-s3">S3</a></td></tr>
+        <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+        <tr><th scope="row">S5</th><td>log</td><td>model commitment</td><td>The append-only record of decisions, samples and outcomes.</td><td><a href="#sec-if-s5">S5</a></td></tr>
+        <tr><th scope="row">S8</th><td>telemetry</td><td>model commitment</td><td>Per-file and per-failure records written by the reporters.</td><td><a href="#sec-if-s8">S8</a></td></tr>
+        <tr><th scope="row">S13</th><td>log</td><td>decomposition choice</td><td>Estimates of a unit's size and duration from history.</td><td><a href="#sec-if-s13">S13</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s2">
+      <h4>S2 Wire protocol</h4>
+      <pre><code data-lang="ts">export const PROTOCOL = 1;
+
+export type ClientMessage =
+  | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+  | { type: 'enqueue'; request: RequestSpec }
+  | { type: 'want'; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; holderPid: number | null }
+  | { type: 'started'; grantId: string; rootPid: number; pgid: number | null }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'status' };
+
+export type SchedulerMessage =
+  | { type: 'welcome'; protocol: number; chreodeVersion: string; schedulerPid: number }
+  | { type: 'retiring' }
+  | { type: 'queued'; requestId: string; ahead: number; reason: WaitReason }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; telemetryPath: string }
+  | { type: 'released'; grantId: string; coRan: boolean }
+  | { type: 'status'; status: SchedulerStatus }
+  | { type: 'error'; code: 'bad-message' | 'unknown-request' | 'unknown-grant' | 'protocol'; message: string };
+
+export interface UnitOutcome {
+  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export type WaitReason =
+  | { kind: 'ahead'; units: number }
+  | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'ceiling'; running: number; max: number }
+  | { kind: 'holds'; resource: string; heldBy: UnitKey }
+  | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
+  | { kind: 'brake'; signals: string[] }
+  | { kind: 'settling'; ms: number };
+
+export interface SchedulerStatus {
+  schedulerPid: number;
+  chreodeVersion: string;
+  policy: string;
+  braked: string[];
+  sample: MachineSample | null;
+  running: { grantId: string; unit: UnitSpec; origin: Origin; jobId: string | null; grantedAt: number; footprintBytes: number | null }[];
+  waiting: { requestId: string; unit: UnitSpec; origin: Origin; jobId: string | null; enqueuedAt: number; reason: WaitReason }[];
+}</code></pre>
+      <dl>
+        <dt><code>want</code></dt><dd>The client is ready to run unit <code>unitIndex</code> of its request.</dd>
+        <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
+        <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
+        <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
+        <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
+        <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
+        <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
+      </dl>
+      <ul>
+        <li>The transport is a Unix domain socket carrying one JSON object per line.</li>
+        <li>The first message on a connection is <code>hello</code>, answered by <code>welcome</code> or <code>retiring</code>.</li>
+        <li>A scheduler whose <code>PROTOCOL</code> is lower than the client's answers <code>retiring</code> and follows the retirement rules in S11.</li>
+        <li>A scheduler accepts every client protocol from 1 up to its own.</li>
+        <li>A request's place in arrival order is fixed when <code>enqueue</code> arrives.</li>
+        <li>A client sends <code>want</code> for one unit of a request at a time, in ascending order of index, and only after the previous unit's <code>released</code>.</li>
+        <li>The first <code>want</code> of a request may name any index. A client that enqueues its request again after losing its connection carries on where it was.</li>
+        <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
+        <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
+        <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
+        <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
+        <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
+        <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
+        <li>A malformed message is answered with <code>error</code> and the connection stays open.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s11">
+      <h4>S11 Paths, leadership and lifecycle</h4>
+      <pre><code data-lang="ts">export interface SchedulerPaths {
+  dir: string;
+  socket: string;
+  logDir: string;
+  telemetryDir: string;
+  jobsDir: string;
+  policyFile: string;
+  daemonLog: string;
+  leaderLock: string;
+  schedulerEnabled: boolean;
+}
+
+export function schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths;
+
+export const IDLE_EXIT_MS = 60_000;
+export const HOLDER_CHECK_MS = 2_000;
+export const STALL_MS = 30_000;
+
+export interface PolicyFile {
+  policy?: string;
+  params?: Record&lt;string, number&gt;;
+}</code></pre>
+      <table id="tbl-paths">
+        <caption>Default paths</caption>
+        <thead>
+          <tr><th scope="col">Field</th><th scope="col">Default</th><th scope="col">With <code>CHREODE_SCHEDULER_DIR</code></th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>dir</code></th><td><code>~/.chreode/scheduler</code></td><td>the directory given</td></tr>
+          <tr><th scope="row"><code>socket</code></th><td><code>&lt;dir&gt;/sock</code></td><td><code>&lt;dir&gt;/sock</code></td></tr>
+          <tr><th scope="row"><code>logDir</code></th><td><code>&lt;dir&gt;/log</code></td><td><code>&lt;dir&gt;/log</code></td></tr>
+          <tr><th scope="row"><code>telemetryDir</code></th><td><code>&lt;dir&gt;/telemetry</code></td><td><code>&lt;dir&gt;/telemetry</code></td></tr>
+          <tr><th scope="row"><code>jobsDir</code></th><td><code>&lt;dir&gt;/jobs</code></td><td><code>&lt;dir&gt;/jobs</code></td></tr>
+          <tr><th scope="row"><code>policyFile</code></th><td><code>&lt;dir&gt;/policy.json</code></td><td><code>&lt;dir&gt;/policy.json</code></td></tr>
+          <tr><th scope="row"><code>daemonLog</code></th><td><code>&lt;dir&gt;/daemon.log</code></td><td><code>&lt;dir&gt;/daemon.log</code></td></tr>
+          <tr><th scope="row"><code>leaderLock</code></th><td><code>$TMPDIR/chreode-signoff.lock</code></td><td><code>&lt;dir&gt;/leader.lock</code></td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
+        <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
+        <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
+        <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+          <ul>
+            <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+            <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+            <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+            <li>The socket path is longer than 100 bytes.</li>
+          </ul>
+        </li>
+        <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
+        <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
+        <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
+        <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
+        <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
+        <li>The scheduler exits when it has had no connection, no request and no grant for <code>IDLE_EXIT_MS</code>.</li>
+        <li>A retiring scheduler refuses every new <code>hello</code> with <code>retiring</code>, serves the requests and grants it has, and exits when they are gone. A client answered <code>retiring</code> retries every two seconds and starts its own scheduler when the socket is gone.</li>
+        <li>On <code>SIGTERM</code> or <code>SIGINT</code> the scheduler stops admitting, closes its connections and exits. Running units are not touched; their sessions carry on without it.</li>
+        <li>The scheduler reads <code>policyFile</code> once at start. A missing file means policy <code>fit-fifo</code> with its defaults. A file that does not parse is reported in <code>daemonLog</code> and ignored.</li>
+        <li>When nothing has been running and something has been waiting for <code>STALL_MS</code> without an admission, the scheduler admits the first waiting unit itself and logs <code>forced</code>.</li>
+        <li>The scheduler listens on its socket before it loads history, and makes no admission until history is loaded.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s1">
+      <h4>S1 Units and requests</h4>
+      <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+
+export interface UnitKey {
+  repo: string;
+  label: string;
+  variant: string;
+}
+
+export interface UnitSpec {
+  key: UnitKey;
+  cwd: string;
+  command: string;
+  holds: string[];
+}
+
+export interface RequestSpec {
+  requestId: string;
+  origin: Origin;
+  jobId: string | null;
+  units: UnitSpec[];
+}
+
+export function repoId(exec: Exec): string;
+export function variantOf(argv: readonly string[]): string;</code></pre>
+      <dl>
+        <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+        <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+        <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+        <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+        <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+        <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+      </dl>
+      <ul>
+        <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+        <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+        <li>A request has at least one unit.</li>
+        <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s3">
+      <h4>S3 Policy</h4>
+      <pre><code data-lang="ts">export interface MachineInfo {
+  platform: NodeJS.Platform;
+  cores: number;
+  totalMemBytes: number;
+}
+
+export interface RunningUnit {
+  grantId: string;
+  unit: UnitSpec;
+  origin: Origin;
+  grantedAt: number;
+  exclusive: boolean;
+  estimate: UnitEstimate | null;
+  tree: TreeSample | null;
+}
+
+export interface WaitingUnit {
+  id: string;
+  unit: UnitSpec;
+  origin: Origin;
+  enqueuedAt: number;
+  wantedAt: number;
+  estimate: UnitEstimate | null;
+}
+
+export interface PolicyInput {
+  now: number;
+  machine: MachineInfo;
+  sample: MachineSample | null;
+  previousSample: MachineSample | null;
+  running: RunningUnit[];
+  waiting: WaitingUnit[];
+  lastAdmissionAt: number | null;
+  params: Record&lt;string, number&gt;;
+}
+
+export interface PolicyDecision {
+  admit: string | null;
+  braked: string[];
+  reasons: Record&lt;string, WaitReason&gt;;
+  recheckInMs: number;
+}
+
+export interface Policy {
+  name: string;
+  version: number;
+  defaults: Record&lt;string, number&gt;;
+  decide(input: PolicyInput): PolicyDecision;
+}
+
+export function getPolicy(name: string): Policy;</code></pre>
+      <dl>
+        <dt><code>waiting</code></dt><dd>Units whose client has sent <code>want</code>, in arrival order of their requests. Units the scheduler's own invariants forbid right now are left out.</dd>
+        <dt><code>admit</code></dt><dd>The <code>id</code> of one waiting unit, or null.</dd>
+        <dt><code>braked</code></dt><dd>The names of the signals that stopped admission, empty when none did.</dd>
+        <dt><code>reasons</code></dt><dd>Why each waiting unit that was not admitted is waiting, keyed by its <code>id</code>.</dd>
+        <dt><code>recheckInMs</code></dt><dd>How long the scheduler may wait before calling <code>decide</code> again when nothing else happens.</dd>
+        <dt><code>params</code></dt><dd>The policy's <code>defaults</code> overlaid with the machine's <code>policy.json</code> (S11).</dd>
+      </dl>
+      <ul>
+        <li><code>decide</code> is pure: the same input gives the same decision. It reads no clock, file or process.</li>
+        <li>A policy admits at most one unit per call.</li>
+        <li><code>getPolicy</code> throws for an unknown name. The built-in name is <code>fit-fifo</code>.</li>
+        <li>The scheduler, not the policy, enforces the invariants listed under <a href="#sec-global-constraints">Global constraints</a>.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s4">
+      <h4>S4 Probe</h4>
+      <pre><code data-lang="ts">export interface MachineSample {
+  at: number;
+  loadAvg1: number;
+  pressureLevel: 1 | 2 | 4;
+  swapUsedBytes: number | null;
+  swapOutPages: number | null;
+  compressorBytes: number | null;
+  freeBytes: number;
+  kernelCpuMs: number | null;
+  kernelCores: number | null;
+}
+
+export interface TreeRoot {
+  grantId: string;
+  rootPid: number;
+  pgid: number | null;
+}
+
+export interface TreeSample {
+  grantId: string;
+  at: number;
+  processes: number;
+  rssBytes: number;
+  footprintBytes: number | null;
+  cpuMs: number | null;
+}
+
+export interface Probe {
+  machine(): Promise&lt;MachineSample&gt;;
+  trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+}
+
+export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+      <dl>
+        <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+        <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+        <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+        <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+        <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+        <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+      </dl>
+      <ul>
+        <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+        <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+        <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+        <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s5">
+      <h4>S5 Decision log</h4>
+      <pre><code data-lang="ts">export type LogRecord = { v: 1; at: number } &amp; (
+  | { type: 'scheduler-start'; schedulerPid: number; chreodeVersion: string; policy: string; policyVersion: number; params: Record&lt;string, number&gt;; machine: MachineInfo }
+  | { type: 'scheduler-stop'; reason: 'idle' | 'retired' | 'signal' }
+  | { type: 'enqueue'; request: RequestSpec; clientPid: number }
+  | { type: 'decision'; input: PolicyInput; decision: PolicyDecision }
+  | { type: 'forced'; unitId: string; rule: 'empty-machine' }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; unit: UnitSpec; origin: Origin; waitMs: number; alongside: string[] }
+  | { type: 'sample'; sample: MachineSample; trees: TreeSample[] }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome; coRan: boolean; coRanWith: UnitKey[]; peakFootprintBytes: number | null; peakRssBytes: number | null; cpuMs: number | null }
+  | { type: 'telemetry'; grantId: string; records: TelemetryRecord[] }
+  | { type: 'cancel'; requestId: string; cause: 'client' | 'disconnect' }
+);
+
+export interface LogWriter {
+  append(record: LogRecord): void;
+  close(): Promise&lt;void&gt;;
+}
+
+export function openLog(dir: string): LogWriter;
+export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;LogRecord&gt;;</code></pre>
+      <dl>
+        <dt><code>decision</code></dt><dd>Written only when the decision differs from the previous one or admits a unit, so an idle wait does not fill the log.</dd>
+        <dt><code>forced</code></dt><dd>The scheduler admitted the head of the queue itself, under the empty-machine invariant.</dd>
+        <dt><code>alongside</code></dt><dd>The grant ids already running when this grant was made.</dd>
+        <dt><code>coRanWith</code></dt><dd>The keys of every unit whose grant overlapped this one.</dd>
+        <dt><code>sample</code></dt><dd>Written on every probe tick while anything is running or waiting.</dd>
+      </dl>
+      <ul>
+        <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
+        <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
+        <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
+        <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
+        <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
+        <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
+        <li>Files are never rewritten or deleted by chreode.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s8">
+      <h4>S8 Telemetry records</h4>
+      <pre><code data-lang="ts">export type TelemetryRecord =
+  | {
+      type: 'file';
+      runner: 'vitest' | 'playwright';
+      project: string;
+      file: string;
+      durationMs: number;
+      tests: number;
+      failed: number;
+      retried: number;
+    }
+  | { type: 'failure'; event: FlakeEvent };
+
+export function appendTelemetry(record: TelemetryRecord, env?: NodeJS.ProcessEnv): void;
+export function readTelemetry(path: string): TelemetryRecord[];
+
+// src/flakes/log.ts
+export interface FlakeEvent {
+  kind: string;
+  runner: 'playwright' | 'vitest' | 'step';
+  project: string;
+  file: string;
+  title: string;
+  firstAttemptError: string;
+  tracePath?: string;
+  sha?: string;
+  at: string;
+}</code></pre>
+      <dl>
+        <dt><code>file</code> record</dt><dd>One per test file per runner project, written when the run ends.</dd>
+        <dt><code>failure</code> record</dt><dd>One per test that failed its final attempt, shaped as the flake event it would become if a rerun passed.</dd>
+        <dt><code>runner: 'step'</code></dt><dd>A flake event for a whole step, used when a rerun passed and no failed test was recorded.</dd>
+      </dl>
+      <ul>
+        <li><code>appendTelemetry</code> does nothing when <code>CHREODE_TELEMETRY</code> is unset.</li>
+        <li>The file is JSON lines. Each attempt of a unit gets its own path, under the telemetry directory in S11.</li>
+        <li>The scheduler reads the file when the grant ends, writes one <code>telemetry</code> log record, and deletes the file.</li>
+        <li>The reporters keep writing retried-then-passed tests to the flake log exactly as they do today.</li>
+        <li><code>file</code> is repo-relative with <code>/</code> separators, computed as the flake reporters do.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s13">
+      <h4>S13 History estimates</h4>
+      <pre><code data-lang="ts">export interface UnitEstimate {
+  samples: number;
+  peakBytes: number;
+  durationMs: number;
+  soloDurationMs: number | null;
+  cpuCores: number | null;
+}
+
+export interface History {
+  estimate(key: UnitKey): UnitEstimate | null;
+  observe(record: LogRecord): void;
+}
+
+export function loadHistory(logDir: string, opts?: { days?: number }): History;</code></pre>
+      <dl>
+        <dt><code>peakBytes</code></dt><dd>The highest peak seen for this key in its last ten releases. Footprint when it was measured, otherwise resident size.</dd>
+        <dt><code>durationMs</code></dt><dd>The median duration over the last ten releases, counting those that passed or exited. When none of the ten did, all ten count.</dd>
+        <dt><code>soloDurationMs</code></dt><dd>The same median over releases that did not co-run. Null when there are none.</dd>
+        <dt><code>cpuCores</code></dt><dd>CPU time divided by duration, as a median. Null when CPU time was never measured.</dd>
+      </dl>
+      <ul>
+        <li>An exact key is tried first. For a key with a non-empty <code>variant</code> and no history, the estimate is the largest <code>peakBytes</code> and the median duration over every variant of the same <code>repo</code> and <code>label</code>.</li>
+        <li>A key with no history at either level has a null estimate.</li>
+        <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
+        <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
+        <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+        <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
+      </ul>
+    </section>
+  </section>
+
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li><strong>A message of the right type and the wrong shape.</strong> Valid JSON that is <code>null</code>, a string, an <code>enqueue</code> with no units, a <code>want</code> whose <code>unitIndex</code> is a string. Expected: <code>error</code> code <code>bad-message</code>, the connection stays open, and no state changes. Test in Task 1.</li>
+      <li><strong>A connection whose <code>send</code> throws.</strong> A socket that died between two messages. Expected: the failure is reported through <code>error</code>, and the admission step carries on for every other connection. Test in Task 1.</li>
+      <li><strong>The log or the history throwing while a grant ends.</strong> A full disk on <code>log.append</code>, or <code>history.observe</code> throwing. Expected: <code>released</code> is still sent, the grant is gone, and the next unit is admitted. Test in Task 4.</li>
+      <li><strong>A probe call that rejects.</strong> The contract says it never does; a broken one must not stop the scheduler. Expected: the failure is reported, the next tick still runs, and the tick still ends with the admission step. Test in Task 5.</li>
+      <li><strong>A stream that is not lines.</strong> A line split across chunks inside a multi-byte character, several lines in one chunk, and a line that never ends. Expected: split lines are joined correctly, and a line over 1 MiB closes that connection only. Test in Task 7.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Core state and message handling</h2>
+    <p>Implements spec <code>sec-structure</code> (the types and <code>createCore</code>), <code>sec-state</code> and <code>sec-messages</code>, without admission. After this task a core records connections, requests and wants, and answers every error case.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/daemon/types.ts</code>, <code>state.ts</code>, <code>core.ts</code>, <code>testing.ts</code></li>
+      <li>Modify: <code>src/scheduler/daemon/index.ts</code> (the stand-in from contracts: keep <code>startDaemon</code> as it is, replace the empty <code>DaemonDeps</code> with re-exports)</li>
+      <li>Test: <code>src/scheduler/daemon/messages.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: the contract types of S1, S2, S3, S4, S5, S8, S11 and S13 from <code>../contract/index.js</code>; <code>fakeProbe</code>, <code>fakePolicy</code>, <code>memoryLog</code>, <code>fakeHistory</code> from <code>../contract/fakes.js</code>.</li>
+      <li>Produces: <code>DaemonDeps</code>, <code>Connection</code>, <code>Core</code> exactly as in spec <code>sec-structure</code>, in <code>types.ts</code>; <code>createCore(deps: Omit&lt;DaemonDeps, 'loadHistory'&gt;): Core</code> in <code>core.ts</code>; the shapes below in <code>state.ts</code>; the harness below in <code>testing.ts</code>.</li>
+    </ul>
+    <pre><code data-lang="ts">// state.ts
+export type CoreDeps = Omit&lt;DaemonDeps, 'loadHistory'&gt;;
+
+export interface ConnState {
+  conn: Connection;
+  clientPid: number | null; // null until hello
+  open: boolean;
+}
+
+export interface PendingWant {
+  unitIndex: number;
+  attempt: number;
+  exclusive: boolean;
+  holderPid: number | null;
+  wantedAt: number;
+  reason: WaitReason | null; // the latest reason sent
+}
+
+export interface RequestEntry {
+  spec: RequestSpec;
+  conn: ConnState;
+  enqueuedAt: number;
+  want: PendingWant | null;
+  grantId: string | null;
+  lastUnitReleased: boolean; // a grant for the highest index has ended
+}
+
+export interface GrantEntry {
+  grantId: string;
+  request: RequestEntry; // stays readable after the request is removed
+  conn: ConnState;
+  unitIndex: number;
+  unit: UnitSpec;
+  attempt: number;
+  exclusive: boolean;
+  grantedAt: number;
+  holderPid: number | null;
+  root: TreeRoot | null;
+  tree: TreeSample | null;
+  peakFootprintBytes: number | null;
+  peakRssBytes: number | null;
+  cpuMs: number | null;
+  overlapped: Map&lt;string, UnitKey&gt;; // grant id to that grant's unit key
+  record: Extract&lt;LogRecord, { type: 'grant' }&gt;;
+}
+
+export interface CoreState {
+  conns: Set&lt;ConnState&gt;;
+  requests: RequestEntry[]; // arrival order
+  grants: Map&lt;string, GrantEntry&gt;; // insertion order is grant order
+  history: History | null; // null until ready
+  retiring: boolean;
+  stopped: boolean;
+  sample: MachineSample | null;
+  previousSample: MachineSample | null;
+  braked: string[];
+  lastAdmissionAt: number | null;
+  idleSince: number | null;
+}
+
+export interface CoreCtx {
+  state: CoreState;
+  deps: CoreDeps;
+  send(to: ConnState, message: SchedulerMessage): void; // never throws
+  report(what: string, err: unknown): void; // deps.error(`${what}: ${message of err}`)
+  afterChange(): void; // runs after every state change
+}
+
+export function waitingId(requestId: string, unitIndex: number, attempt: number): string;
+export function telemetryPath(paths: SchedulerPaths, grantId: string): string;
+
+// testing.ts
+export interface TestClient {
+  sent: SchedulerMessage[];
+  closed: boolean; // the core called close()
+  send(message: unknown): void;
+  drop(): void; // the connection closes
+  hello(pid?: number): void; // protocol PROTOCOL, pid default 100
+  enqueue(units?: Partial&lt;UnitSpec&gt;[], opts?: { requestId?: string; origin?: Origin; jobId?: string | null }): string;
+  want(requestId: string, unitIndex?: number, opts?: { attempt?: number; exclusive?: boolean; holderPid?: number | null }): void;
+  grants(): Extract&lt;SchedulerMessage, { type: 'grant' }&gt;[];
+  take(): SchedulerMessage[]; // returns sent and empties it
+}
+
+export interface Harness {
+  core: Core;
+  log: LogWriter &amp; { records: LogRecord[] };
+  history: History &amp; { observed: LogRecord[] };
+  errors: string[];
+  alive: Set&lt;number&gt;; // pidAlive answers from this
+  telemetry: Map&lt;string, TelemetryRecord[] | Error&gt;; // readTelemetry answers from this; an Error is thrown
+  removed: string[]; // every removeFile path
+  now(): number;
+  advance(ms: number): Promise&lt;void&gt;;
+  client(): TestClient;
+  records&lt;T extends LogRecord['type']&gt;(type: T): Extract&lt;LogRecord, { type: T }&gt;[];
+}
+
+export function harness(opts?: {
+  policy?: Policy;
+  probe?: Probe;
+  estimates?: Record&lt;string, UnitEstimate&gt;;
+  params?: Record&lt;string, number&gt;;
+  ready?: boolean;
+  removeFile?: (path: string) => void;
+}): Harness;</code></pre>
+    <ul>
+      <li>Harness defaults: the clock starts at <code>1_000_000</code>; <code>newId</code> gives <code>g1</code>, <code>g2</code> and so on; <code>enqueue</code> gives request ids <code>r1</code>, <code>r2</code> and so on; <code>chreodeVersion</code> is <code>0.0.0-test</code>; <code>machine</code> is darwin, 8 cores, 16 GiB.</li>
+      <li>The default policy is <code>fakePolicy((i) => ({ admit: i.waiting[0]?.id ?? null }))</code>. The default probe is a <code>fakeProbe</code> with one machine sample and no trees.</li>
+      <li><code>ready</code> defaults to true: the harness calls <code>core.ready(history)</code> before it returns.</li>
+      <li>A default unit is <code>{ key: { repo: 'r', label: 'u&lt;n&gt;', variant: '' }, cwd: '/w', command: 'cmd', holds: [] }</code>, with <code>n</code> counting from 1 across the harness. <code>enqueue()</code> with no argument enqueues one default unit.</li>
+      <li><code>advance(ms)</code> moves the clock forward, firing each timer set through <code>setTimer</code> at its due time and in order, and lets pending promises settle after each. It uses no timed wait.</li>
+      <li><code>afterChange</code> has an empty body in this task. Tasks 2 and 5 fill it.</li>
+    </ul>
+    <ul>
+      <li>In a <code>status</code> answer, a pending want whose <code>reason</code> is null is shown as <code>{ kind: 'ahead', units: n }</code>, with <code>n</code> the number of pending wants before it in arrival order of their requests. The stand-in is built for the answer; <code>want.reason</code> stays null.</li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write <code>testing.ts</code> and the failing tests in <code>messages.spec.ts</code>. One test per line of spec <code>sec-messages</code> that does not need a grant, with these names and assertions:
+        <pre><code data-lang="ts">it('answers a message before hello with a protocol error', () => {
+  const h = harness();
+  const c = h.client();
+  c.send({ type: 'status' });
+  expect(c.sent).toEqual([{ type: 'error', code: 'protocol', message: expect.any(String) }]);
+  expect(c.closed).toBe(false);
+});
+
+it('welcomes a hello', () => {
+  const h = harness();
+  const c = h.client();
+  c.hello(4242);
+  expect(c.sent).toEqual([
+    { type: 'welcome', protocol: PROTOCOL, chreodeVersion: '0.0.0-test', schedulerPid: process.pid }
+  ]);
+});
+
+it('retires on a hello with a higher protocol, and refuses every later hello', () => {
+  const h = harness();
+  const newer = h.client();
+  newer.send({ type: 'hello', protocol: PROTOCOL + 1, chreodeVersion: '9', pid: 1 });
+  expect(newer.sent).toEqual([{ type: 'retiring' }]);
+  expect(newer.closed).toBe(true);
+  const later = h.client();
+  later.hello();
+  expect(later.sent).toEqual([{ type: 'retiring' }]);
+  expect(later.closed).toBe(true);
+});
+
+it('logs an enqueue with the client pid', () => {
+  const h = harness();
+  const c = h.client();
+  c.hello(4242);
+  const id = c.enqueue();
+  expect(h.records('enqueue')).toEqual([
+    { v: 1, at: 1_000_000, type: 'enqueue', request: expect.objectContaining({ requestId: id }), clientPid: 4242 }
+  ]);
+});</code></pre>
+        The remaining tests, each asserting the one answer and that <code>h.log.records</code> gained nothing unless stated:
+        <ul>
+          <li><code>'rejects an enqueue whose request id is known'</code>: <code>bad-message</code>.</li>
+          <li><code>'rejects a want for an unknown request'</code>: <code>unknown-request</code>.</li>
+          <li><code>'rejects a want while the request has a pending want'</code>, with <code>harness({ ready: false })</code> so the first want stays pending: <code>bad-message</code>.</li>
+          <li><code>'rejects a want whose index is outside the request'</code>: indices <code>-1</code>, <code>1</code> for a one-unit request, and <code>0.5</code> are each <code>bad-message</code>.</li>
+          <li><code>'accepts a first want for any index'</code>: a three-unit request, <code>want(id, 2)</code>, no error.</li>
+          <li><code>'rejects started and release for an unknown grant'</code>: both <code>unknown-grant</code>.</li>
+          <li><code>'removes a cancelled request and logs the cancel with cause client'</code>: the <code>cancel</code> record is <code>{ type: 'cancel', requestId, cause: 'client' }</code>; a later <code>want</code> is <code>unknown-request</code>.</li>
+          <li><code>'removes the requests of a closed connection and logs each cancel with cause disconnect'</code>: two requests on one client, <code>drop()</code>, two <code>cancel</code> records in arrival order.</li>
+          <li><code>'answers status with waiting units in arrival order'</code>, with <code>ready: false</code>: two clients, each with a pending want; <code>status.waiting</code> holds <code>requestId</code>, <code>unit</code>, <code>origin</code>, <code>jobId</code> and <code>enqueuedAt</code> for each, in arrival order; their reasons are <code>{ kind: 'ahead', units: 0 }</code> and <code>{ kind: 'ahead', units: 1 }</code>, and neither client was sent <code>queued</code>; <code>schedulerPid</code> is <code>process.pid</code>, <code>policy</code> is the policy's name, <code>braked</code> is <code>[]</code>, <code>sample</code> is null and <code>running</code> is <code>[]</code>.</li>
+          <li><code>'answers a wrongly shaped message with bad-message and changes nothing'</code> (Review Focus 1): after <code>hello</code>, each of <code>null</code>, <code>'x'</code>, <code>{ type: 'nope' }</code>, <code>{ type: 'enqueue', request: { requestId: 'r', origin: 'run', jobId: null, units: [] } }</code> and <code>{ type: 'want', requestId: 'r1', unitIndex: '0', attempt: 1, exclusive: false, holderPid: null }</code> is answered <code>bad-message</code>; <code>closed</code> stays false; a <code>status</code> afterwards shows nothing waiting.</li>
+          <li><code>'reports a handler exception and keeps serving'</code>: the test replaces <code>h.log.append</code> with one that throws once on the <code>enqueue</code> record; the answer is <code>bad-message</code>, <code>h.errors</code> has one entry, and a following <code>status</code> is answered.</li>
+          <li><code>'reports a send that throws and carries on'</code> (Review Focus 2): the test calls <code>h.core.connect</code> itself with a connection whose <code>send</code> throws; <code>hello</code> on it puts one entry in <code>h.errors</code>, and a second client is still welcomed.</li>
+        </ul>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Run the tests and see them fail because <code>createCore</code> does not exist
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/messages.spec.ts</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Write <code>types.ts</code> with the three interfaces of spec <code>sec-structure</code>, and <code>state.ts</code> as above. Make <code>index.ts</code> re-export the types and <code>createCore</code>, and keep the stand-in <code>startDaemon</code> there until Task 7.</li>
+      <li id="t1-s4"><input type="checkbox"> Implement <code>createCore</code> in <code>core.ts</code>.
+        <ul>
+          <li><code>connect</code> adds a <code>ConnState</code>; <code>receive</code> validates the message shape by hand (no new dependency), dispatches on <code>type</code>, and wraps the handler in a try block that reports and answers <code>bad-message</code>.</li>
+          <li>A <code>hello</code> above <code>PROTOCOL</code> sets <code>state.retiring</code> first; the hello is then handled as any hello to a retiring core: answered <code>retiring</code> and closed.</li>
+          <li>A second <code>hello</code> on a welcomed connection is welcomed again and updates <code>clientPid</code>.</li>
+          <li><code>started</code> for a known grant sets <code>root</code> to <code>{ grantId, rootPid, pgid }</code>. <code>release</code> for a known grant is Task 4; here it only answers the unknown case.</li>
+          <li><code>schedulerPid</code> is <code>process.pid</code>. Every log record carries <code>v: 1</code> and <code>at: deps.now()</code>.</li>
+          <li><code>idleSince</code> is set to <code>deps.now()</code> when the core is created and whenever the last connection, request or grant goes, and is null while any exists.</li>
+          <li><code>ready</code>, <code>tick</code>, <code>retire</code> and <code>stop</code> exist with the minimum body: <code>ready</code> stores the history and calls <code>afterChange</code>; <code>retire</code> sets the flag; <code>tick</code> and <code>stop</code> resolve. Tasks 5 and 6 complete them.</li>
+        </ul>
+      </li>
+      <li id="t1-s5"><input type="checkbox"> Run the tests and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/messages.spec.ts</code></pre>
+      </li>
+      <li id="t1-s6"><input type="checkbox"> Type-check and lint, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler/daemon
+npx prettier --check src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t1-s7"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon
+git commit -m "feat(daemon): core state and message handling"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Admission step and grants</h2>
+    <p>Implements spec <code>sec-admission</code>, steps 2 to 10 and the list under them. The rerun (step 1) and the stall rule are Task 3.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/daemon/admission.ts</code>, <code>src/scheduler/daemon/grants.ts</code></li>
+      <li>Modify: <code>src/scheduler/daemon/core.ts</code> (<code>afterChange</code> calls <code>admissionStep</code>)</li>
+      <li>Test: <code>src/scheduler/daemon/admission.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>CoreCtx</code>, <code>CoreState</code>, <code>RequestEntry</code>, <code>GrantEntry</code>, <code>waitingId</code>, <code>telemetryPath</code> from <code>state.ts</code>; <code>harness</code> from <code>testing.ts</code>.</li>
+      <li>Produces: <code>admissionStep(ctx: CoreCtx): void</code> in <code>admission.ts</code>; <code>makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry</code> in <code>grants.ts</code>, which grants the request's pending want.</li>
+    </ul>
+    <ul>
+      <li>The step returns at once while <code>state.history</code> is null or <code>state.stopped</code> is true.</li>
+      <li>With no pending want at all, the step cancels any recheck timer and returns: the policy is not called for an empty queue.</li>
+      <li>With at least one pending want, the policy is called with what remains after steps 3 to 6, even when nothing remains.</li>
+      <li>There is one recheck timer. Each step cancels the last one and sets a new one for <code>recheckInMs</code>. When the policy threw, no timer is set; the tick of Task 5 runs the step again.</li>
+      <li>One step grants at most one unit.</li>
+      <li>The <code>PolicyInput</code> is <code>{ now, machine, sample, previousSample, running, waiting, lastAdmissionAt, params }</code> from <code>deps</code> and <code>state</code>. A <code>RunningUnit</code>'s and a <code>WaitingUnit</code>'s <code>estimate</code> is <code>history.estimate(unit.key)</code>.</li>
+      <li>A policy that returns an <code>admit</code> id outside the candidates is treated as a policy that threw.</li>
+      <li><code>state.braked</code> is the last decision's <code>braked</code>.</li>
+      <li>Reasons are compared by value. A <code>queued</code> message is sent to a want's connection when its reason differs from <code>want.reason</code>, which is then updated.</li>
+      <li>The <code>holds</code> reason is <code>{ kind: 'holds', resource, heldBy }</code>, with the first shared entry in the candidate's own <code>holds</code> order and the key of the earliest grant that holds it.</li>
+      <li><code>makeGrant</code> does these in order: takes <code>newId()</code>; builds the entry (an exclusive want gives an exclusive grant; a <code>holderPid</code> gives the root <code>{ grantId, rootPid: holderPid, pgid: null }</code>); marks it and every held grant as overlapping each other; logs the <code>grant</code> record with <code>waitMs = now - want.wantedAt</code> and <code>alongside</code> the held grant ids in grant order; clears the request's want and sets its <code>grantId</code>; sets <code>lastAdmissionAt</code>; sends <code>grant</code> with <code>telemetryPath</code>.</li>
+    </ul>
+    <ul>
+      <li>A step that gives a pending want no reason leaves <code>want.reason</code> as it was and sends nothing for it. That covers a policy that throws, one that names an unknown id, and one whose <code>reasons</code> has no entry for a candidate it did not admit.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing tests in <code>admission.spec.ts</code>:
+        <pre><code data-lang="ts">it('grants in arrival order of requests, not of wants', async () => {
+  const h = harness({ ready: false });
+  const a = h.client(); a.hello();
+  const b = h.client(); b.hello();
+  const ra = a.enqueue([{}, {}]);
+  const rb = b.enqueue([{}]);
+  b.want(rb, 0);
+  a.want(ra, 0);
+  h.core.ready(h.history);
+  expect(a.grants()).toEqual([
+    { type: 'grant', grantId: 'g1', requestId: ra, unitIndex: 0, attempt: 1, telemetryPath: expect.stringMatching(/\/g1\.jsonl$/) }
+  ]);
+  expect(b.grants()).toEqual([]);
+  await h.advance(5000);
+  expect(b.grants().map((g) => g.grantId)).toEqual(['g2']);
+});
+
+it('keeps apart two units that share a holds entry', () => {
+  const h = harness();
+  const a = h.client(); a.hello();
+  const b = h.client(); b.hello();
+  const ra = a.enqueue([{ holds: ['db'] }]);
+  const rb = b.enqueue([{ holds: ['gpu', 'db'] }]);
+  a.want(ra, 0);
+  b.want(rb, 0);
+  expect(b.grants()).toEqual([]);
+  expect(b.sent.at(-1)).toEqual({
+    type: 'queued', requestId: rb, ahead: 1,
+    reason: { kind: 'holds', resource: 'db', heldBy: { repo: 'r', label: 'u1', variant: '' } }
+  });
+});
+
+it('logs a grant with its wait and the grants alongside it', async () => {
+  const h = harness({ ready: false });
+  const a = h.client(); a.hello();
+  const b = h.client(); b.hello();
+  const ra = a.enqueue();
+  const rb = b.enqueue();
+  a.want(ra, 0);
+  await h.advance(3000);
+  b.want(rb, 0);
+  h.core.ready(h.history);
+  await h.advance(5000);
+  expect(h.records('grant').map((g) => [g.grantId, g.waitMs, g.alongside, g.exclusive])).toEqual([
+    ['g1', 3000, [], false],
+    ['g2', 5000, ['g1'], false]
+  ]);
+});</code></pre>
+        The remaining tests:
+        <ul>
+          <li><code>'admits nothing before ready, then admits the wants received earlier'</code>: <code>ready: false</code>, one want, no grant; <code>h.core.ready(h.history)</code>; the grant is sent.</li>
+          <li><code>'admits nothing while an exclusive grant is held'</code>: an exclusive want is granted on an empty machine; a second client's want gets <code>{ kind: 'exclusive', role: 'other', running: 1 }</code> and no grant, and the policy is given no waiting unit.</li>
+          <li><code>'holds back an exclusive first attempt and everything behind it while a grant is held'</code>: four clients enqueue in the order A, D, B, C. A wants and is granted. B wants with <code>exclusive: true</code>: no grant, reason <code>{ kind: 'exclusive', role: 'self', running: 1 }</code>. C wants: no grant, reason <code>{ kind: 'exclusive', role: 'other', running: 1 }</code>. D wants: D is granted, because it is ahead of B. B and C still have no grant.</li>
+          <li><code>'gives one request one grant at a time'</code>: a second <code>want</code> on a request that holds a grant is <code>bad-message</code>.</li>
+          <li><code>'admits nothing and reports when the policy throws'</code>: one entry in <code>h.errors</code>, no grant, no <code>decision</code> record.</li>
+          <li><code>'admits nothing and reports when the policy names an unknown id'</code>: <code>admit: 'nope'</code>; the same assertions.</li>
+          <li><code>'gives each unit its estimate from the history'</code>: <code>estimates</code> keyed by <code>keyOf</code>; the policy's input has that estimate on the waiting unit, and on the running unit at the next step.</li>
+          <li><code>'passes params to the policy unchanged'</code>: <code>params: { memFraction: 0.5 }</code> is the input's <code>params</code>.</li>
+          <li><code>'sends queued when a reason changes, and not again while it stays'</code>: a policy that admits nothing with reason <code>{ kind: 'ceiling', running: 0, max: 1 }</code>; one <code>queued</code> after the want, none after <code>advance(5000)</code>; then the policy's reason changes and a second <code>queued</code> follows.</li>
+          <li><code>'sends no queued for a want with no reason, and shows it as ahead in status'</code>: three cases, each with two clients' wants pending: a policy that throws, a policy that names an unknown id, and a policy that admits nothing with empty <code>reasons</code>. In each, neither client was sent <code>queued</code>, and <code>status.waiting</code> shows the reasons <code>{ kind: 'ahead', units: 0 }</code> and <code>{ kind: 'ahead', units: 1 }</code>.</li>
+          <li><code>'keeps a reason, with no second queued, when a later step gives none'</code>: a policy that gives <code>{ kind: 'ceiling', running: 0, max: 1 }</code> on its first call and throws afterwards; after <code>advance(5000)</code> and a second client's want, the first client has exactly one <code>queued</code> and <code>status</code> still shows the ceiling reason for it.</li>
+          <li><code>'counts ahead as the earlier requests still present'</code>: three requests; the third's <code>queued.ahead</code> is 2, and 1 after the first is cancelled and its reason next changes.</li>
+          <li><code>'logs a decision when it admits, and otherwise only on change'</code>: a policy that admits nothing: one <code>decision</code> record after the first want, none after two more steps with the same candidates, one more when a second want changes the candidate ids, one more when <code>braked</code> changes. The record's <code>input</code> is the full <code>PolicyInput</code>.</li>
+          <li><code>'runs the next step after recheckInMs'</code>: a policy with <code>recheckInMs: 700</code> that admits on its second call; no grant at 699 ms, a grant at 700 ms.</li>
+          <li><code>'marks a grant made from an exclusive want as exclusive'</code>: the <code>grant</code> record has <code>exclusive: true</code>.</li>
+        </ul>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Run the tests and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/admission.spec.ts</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Implement <code>makeGrant</code> in <code>grants.ts</code> and <code>admissionStep</code> in <code>admission.ts</code>, steps 2 to 10 in the spec's order, and call <code>admissionStep</code> from <code>afterChange</code>.</li>
+      <li id="t2-s4"><input type="checkbox"> Run the daemon tests and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Type-check and lint, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler/daemon
+npx prettier --check src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t2-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon
+git commit -m "feat(daemon): admission step and grants"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: The rerun and the stall rule</h2>
+    <p>Implements spec <code>sec-rerun</code> (step 1 of the admission step) and <code>sec-stall</code>.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>src/scheduler/daemon/admission.ts</code>, <code>src/scheduler/daemon/state.ts</code> (<code>CoreState</code> gains <code>stallSince: number | null</code>)</li>
+      <li>Test: <code>src/scheduler/daemon/rerun.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>admissionStep</code>, <code>makeGrant</code>, <code>harness</code>.</li>
+      <li>Produces: no new export. <code>admissionStep</code> gains the two rules.</li>
+    </ul>
+    <ul>
+      <li>The rerun path runs first. It calls no policy, logs no <code>decision</code> record, and sets no recheck timer: the release that empties the machine runs the step again.</li>
+      <li>The stall note is checked after the policy has declined. The step sets <code>stallSince</code> to <code>now</code> when no grant is held, at least one candidate remains, and it is null. It clears it when a grant is made or no candidate remains.</li>
+      <li>When <code>now - stallSince &gt;= STALL_MS</code> and the policy admitted nothing in this step, the core logs <code>{ type: 'forced', unitId, rule: 'empty-machine' }</code> with the first candidate's waiting id, then grants it with <code>makeGrant</code>.</li>
+      <li>The stall rule applies when the policy threw, too.</li>
+      <li>The note is never taken before <code>ready</code>: the step returns before it reaches the rule. Add the test <code>'does not count the time before ready towards the stall'</code>: <code>ready: false</code>, a want, <code>advance(STALL_MS)</code>, <code>ready</code> under a policy that admits nothing; no <code>forced</code> record until a further <code>STALL_MS</code> has passed.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing tests in <code>rerun.spec.ts</code>:
+        <pre><code data-lang="ts">it('holds a rerun while a grant is held, without asking the policy', () => {
+  let calls = 0;
+  const policy = fakePolicy((i) => { calls += 1; return { admit: i.waiting[0]?.id ?? null }; });
+  const h = harness({ policy });
+  const a = h.client(); a.hello();
+  const b = h.client(); b.hello();
+  const ra = a.enqueue();
+  const rb = b.enqueue();
+  a.want(ra, 0);
+  const before = calls;
+  b.want(rb, 0, { attempt: 2, exclusive: true });
+  expect(b.grants()).toEqual([]);
+  expect(b.sent.at(-1)).toEqual({
+    type: 'queued', requestId: rb, ahead: 1, reason: { kind: 'exclusive', role: 'self', running: 1 }
+  });
+  expect(calls).toBe(before);
+});
+
+it('forces the first candidate after STALL_MS on an empty machine', async () => {
+  const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 1000 })) });
+  const a = h.client(); a.hello();
+  const ra = a.enqueue();
+  a.want(ra, 0);
+  await h.advance(STALL_MS - 1000);
+  expect(a.grants()).toEqual([]);
+  await h.advance(1000);
+  expect(a.grants().map((g) => g.grantId)).toEqual(['g1']);
+  expect(h.records('forced')).toEqual([
+    { v: 1, at: 1_000_000 + STALL_MS, type: 'forced', unitId: `${ra}:0:1`, rule: 'empty-machine' }
+  ]);
+});</code></pre>
+        The remaining tests:
+        <ul>
+          <li><code>'gives every other pending want the reason exclusive other while a rerun waits'</code>: a third client's plain want gets <code>{ kind: 'exclusive', role: 'other', running: 1 }</code> and no grant, though it arrived before the rerun's request.</li>
+          <li><code>'grants a rerun at once on an empty machine and runs it alone'</code>: the rerun want is granted with no policy call; its <code>grant</code> record has <code>exclusive: true</code> and <code>attempt: 2</code>; another client's want then gets no grant and the reason <code>{ kind: 'exclusive', role: 'other', running: 1 }</code>.</li>
+          <li><code>'returns to normal admission when the rerun's request is cancelled'</code>: after <code>cancel</code>, the other pending want is granted by the policy.</li>
+          <li><code>'returns to normal admission when the rerun's connection closes'</code>: the same after <code>drop()</code>.</li>
+          <li><code>'takes two reruns in arrival order of their requests'</code>: two rerun wants on an empty machine; the one whose request arrived first is granted, the other waits with role <code>self</code>.</li>
+          <li><code>'does not force while a grant is held'</code>: one grant held, a second want declined by the policy for longer than <code>STALL_MS</code>; no <code>forced</code> record.</li>
+          <li><code>'restarts the stall clock after a grant'</code>: the note is cleared by a grant, so a want that arrives later waits a full <code>STALL_MS</code> from the first step that saw the machine empty.</li>
+          <li><code>'forces when the policy throws'</code>: a policy that always throws; one want, then <code>advance(STALL_MS)</code>, then a second client enqueues and wants, which runs the step. The first client's unit is granted and <code>forced</code> names it.</li>
+          <li><code>'forces an exclusive want as an exclusive grant'</code>: the forced grant's record has <code>exclusive: true</code>.</li>
+        </ul>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Run the tests and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/rerun.spec.ts</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Add step 1 (the rerun) and the stall rule to <code>admissionStep</code>.</li>
+      <li id="t3-s4"><input type="checkbox"> Run the daemon tests and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> Type-check and lint, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler/daemon
+npx prettier --check src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t3-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon
+git commit -m "feat(daemon): rerun alone and the stall rule"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Ending a grant</h2>
+    <p>Implements spec <code>sec-release</code>, for <code>release</code> and for a closed connection. The <code>exited</code> ending is called from the tick in Task 5.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>src/scheduler/daemon/grants.ts</code>, <code>src/scheduler/daemon/core.ts</code> (the <code>release</code> handler and the close handler)</li>
+      <li>Test: <code>src/scheduler/daemon/release.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>GrantEntry</code>, <code>CoreCtx</code>, <code>telemetryPath</code>, <code>harness</code>.</li>
+      <li>Produces: <code>endGrant(ctx: CoreCtx, grant: GrantEntry, outcome: UnitOutcome): { coRan: boolean }</code> in <code>grants.ts</code>. It never throws. It does not call <code>afterChange</code>; its caller does.</li>
+    </ul>
+    <ul>
+      <li><code>endGrant</code> does these in order, each inside its own try block that reports through <code>ctx.report</code>: read the telemetry file and log a <code>telemetry</code> record if it held any record; remove the file; log the <code>release</code> record; pass <code>grant.record</code> and then the <code>release</code> record to <code>history.observe</code>; delete the grant from <code>state.grants</code> and clear its request's <code>grantId</code>.</li>
+      <li>The last of those, removing the grant from the state, always happens.</li>
+      <li><code>coRan</code> is <code>grant.overlapped.size &gt; 0</code>, and <code>coRanWith</code> is the values of <code>grant.overlapped</code>.</li>
+      <li>The <code>release</code> handler calls <code>endGrant</code>, sends <code>released</code> to the connection that sent the <code>release</code>, then calls <code>afterChange</code>.</li>
+      <li>When a connection closes, each grant on it without a <code>holderPid</code> ends with <code>{ state: 'abandoned', exitCode: null, durationMs: now - grantedAt }</code>, after its requests were removed. A grant with a <code>holderPid</code> stays.</li>
+    </ul>
+    <ul>
+      <li><code>endGrant</code> never removes a request. It sets the request's <code>lastUnitReleased</code> when the grant's <code>unitIndex</code> is the request's highest index, whatever the outcome or attempt.</li>
+      <li>A request is finished when <code>lastUnitReleased</code> is true and it has neither a pending want nor a grant. The close handler decides this for each request before it ends any grant, removes every request of the connection, and logs the <code>cancel</code> record with cause <code>disconnect</code> only for those not finished.</li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing tests in <code>release.spec.ts</code>:
+        <pre><code data-lang="ts">it('ends a released grant: telemetry, file, release record, history, answer', () => {
+  const h = harness();
+  const a = h.client(); a.hello();
+  const ra = a.enqueue();
+  a.want(ra, 0);
+  const grant = a.grants()[0];
+  const file = { type: 'file', runner: 'vitest', project: 'p', file: 'a.spec.ts', durationMs: 5, tests: 1, failed: 0, retried: 0 } as const;
+  h.telemetry.set(grant.telemetryPath, [file]);
+  const outcome = { state: 'passed', exitCode: 0, durationMs: 1234 } as const;
+  a.send({ type: 'release', grantId: 'g1', outcome });
+  expect(a.sent.at(-1)).toEqual({ type: 'released', grantId: 'g1', coRan: false });
+  expect(h.log.records.slice(-2)).toEqual([
+    { v: 1, at: 1_000_000, type: 'telemetry', grantId: 'g1', records: [file] },
+    { v: 1, at: 1_000_000, type: 'release', grantId: 'g1', outcome, coRan: false, coRanWith: [],
+      peakFootprintBytes: null, peakRssBytes: null, cpuMs: null }
+  ]);
+  expect(h.removed).toEqual([grant.telemetryPath]);
+  expect(h.history.observed.map((r) => r.type)).toEqual(['grant', 'release']);
+});
+
+it('says coRan for grants that overlapped, in both directions', () => {
+  const h = harness();
+  const a = h.client(); a.hello();
+  const b = h.client(); b.hello();
+  const ra = a.enqueue();
+  const rb = b.enqueue();
+  a.want(ra, 0);
+  b.want(rb, 0);
+  const outcome = { state: 'passed', exitCode: 0, durationMs: 1 } as const;
+  a.send({ type: 'release', grantId: 'g1', outcome });
+  b.send({ type: 'release', grantId: 'g2', outcome });
+  expect(a.sent.at(-1)).toEqual({ type: 'released', grantId: 'g1', coRan: true });
+  expect(b.sent.at(-1)).toEqual({ type: 'released', grantId: 'g2', coRan: true });
+  expect(h.records('release').map((r) => r.coRanWith)).toEqual([
+    [{ repo: 'r', label: 'u2', variant: '' }],
+    [{ repo: 'r', label: 'u1', variant: '' }]
+  ]);
+});</code></pre>
+        The remaining tests:
+        <ul>
+          <li><code>'logs no telemetry record for an empty or missing file'</code>: the map has no entry; no <code>telemetry</code> record, and the file is still removed.</li>
+          <li><code>'ends the grants of a closed connection as abandoned'</code>: after <code>advance(3000)</code> and <code>drop()</code>, the <code>release</code> record's outcome is <code>{ state: 'abandoned', exitCode: null, durationMs: 3000 }</code>, and the <code>cancel</code> record with cause <code>disconnect</code> comes before it.</li>
+          <li><code>'keeps a holder-pid grant when its connection closes'</code>: a want with <code>holderPid: 777</code> and 777 in <code>h.alive</code>; after <code>drop()</code> there is no <code>release</code> record and <code>status</code> from a second client still shows the grant running.</li>
+          <li><code>'keeps the grant of a cancelled request until it is released'</code>: after <code>cancel</code>, <code>status</code> shows it running; <code>release</code> is answered <code>released</code>.</li>
+          <li><code>'says coRan false for grants that did not overlap'</code>: two grants one after the other on one client.</li>
+          <li><code>'admits the next unit when a grant ends'</code>: an exclusive grant held, a second want waiting; on <code>release</code> the second is granted with no clock advance.</li>
+          <li><code>'keeps a request after its last unit is released and grants its rerun'</code>: a one-unit request is granted and released as <code>failed</code>; a <code>want</code> for index 0 with <code>attempt: 2</code> and <code>exclusive: true</code> is answered with a <code>grant</code> whose <code>attempt</code> is 2, not with an error.</li>
+          <li><code>'removes a finished request on close without a cancel record'</code>: a one-unit request granted and released, then <code>drop()</code>; there is no <code>cancel</code> record, and <code>h.core.idleSince()</code> is not null.</li>
+          <li><code>'logs a disconnect cancel for a request that is not finished'</code>: three clients drop: one whose two-unit request released only unit 0, one with a pending want after its last unit was released, one holding a grant. Each leaves one <code>cancel</code> record with cause <code>disconnect</code>.</li>
+          <li><code>'grants an exclusive first attempt once nothing is held'</code>: A holds a grant, B waits with <code>exclusive: true</code> and <code>attempt: 1</code>; when A releases, B is granted and its <code>grant</code> record has <code>exclusive: true</code>.</li>
+          <li><code>'a rerun drains the running set, then runs alone'</code>: A and B hold grants; C wants with <code>attempt: 2</code> and <code>exclusive: true</code>, and D wants plain. After A releases, C's reason is <code>{ kind: 'exclusive', role: 'self', running: 1 }</code> and nobody is granted. After B releases, C is granted and D is not. After C releases, D is granted.</li>
+          <li><code>'reports a telemetry read that throws and ends the grant as if the file were empty'</code>: the map entry is an <code>Error</code>; one entry in <code>h.errors</code>, no <code>telemetry</code> record, the <code>release</code> record and the <code>released</code> answer are present.</li>
+          <li><code>'reports a removeFile that throws and still answers'</code>: <code>harness({ removeFile: () => { throw new Error('EACCES'); } })</code>; the same assertions.</li>
+          <li><code>'still answers released when the log or the history throws'</code> (Review Focus 3): one harness whose <code>log.append</code> throws on the <code>release</code> record, one whose <code>history.observe</code> throws; in each, <code>released</code> is sent, <code>h.errors</code> has an entry, and a waiting want is then granted.</li>
+        </ul>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run the tests and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/release.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>endGrant</code>, the <code>release</code> handler and the abandoned ending in the close handler.</li>
+      <li id="t4-s4"><input type="checkbox"> Run the daemon tests and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> Type-check and lint, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler/daemon
+npx prettier --check src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t4-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon
+git commit -m "feat(daemon): end grants on release and on disconnect"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Sampling</h2>
+    <p>Implements spec <code>sec-sampling</code> and the <code>exited</code> ending of <code>sec-release</code>.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/daemon/sampling.ts</code></li>
+      <li>Modify: <code>src/scheduler/daemon/core.ts</code> (<code>tick</code>, and <code>afterChange</code> arms the tick timer), <code>src/scheduler/daemon/state.ts</code> (<code>CoreState</code> gains <code>ticks: number</code> and <code>ticking: Promise&lt;void&gt; | null</code>)</li>
+      <li>Test: <code>src/scheduler/daemon/sampling.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>CoreCtx</code>, <code>endGrant</code>, <code>admissionStep</code>, <code>harness</code>, <code>fakeProbe</code>.</li>
+      <li>Produces: <code>runTick(ctx: CoreCtx): Promise&lt;void&gt;</code> and <code>armTick(ctx: CoreCtx): void</code> in <code>sampling.ts</code>. <code>Core.tick</code> is <code>runTick</code>.</li>
+    </ul>
+    <ul>
+      <li><code>armTick</code> sets one timer for <code>HOLDER_CHECK_MS</code> when a grant is held or a want is pending and no tick timer is set. When the timer fires it clears itself, calls <code>runTick</code>, and calls <code>armTick</code> again at once, so ticks are two seconds apart whatever a tick takes.</li>
+      <li><code>runTick</code> called while a tick is in flight returns that tick's promise and starts nothing.</li>
+      <li>Ticks are counted from 1 for the life of the core. Tick <code>n</code> asks for <code>footprint</code> when <code>n % 5 === 0</code>.</li>
+      <li><code>probe.trees</code> is called with the roots of the grants that have one, in grant order, even when there is none.</li>
+      <li>A tree sample is applied to its grant only if the grant is still held when the probe answers. <code>peakFootprintBytes</code> ignores null footprints. <code>cpuMs</code> takes the latest non-null value.</li>
+      <li>The tick then moves <code>state.sample</code> to <code>state.previousSample</code>, stores the new one, and logs <code>{ type: 'sample', sample, trees }</code>.</li>
+      <li>Then, for each grant with a <code>holderPid</code> for which <code>pidAlive</code> is false: <code>endGrant</code> with <code>{ state: 'exited', exitCode: null, durationMs: now - grantedAt }</code>.</li>
+      <li>The tick ends with <code>admissionStep</code>, in a <code>finally</code> block, so it runs when the probe rejected too. A rejection is reported through <code>ctx.report</code> and no sample is logged.</li>
+    </ul>
+    <ul>
+      <li><code>GrantEntry</code> in <code>state.ts</code> gains <code>footprintBytes: number | null</code>, the latest measured footprint: set from a tree sample whose <code>footprintBytes</code> is not null, left alone by any other sample and by a later <code>started</code>. <code>status.running[].footprintBytes</code> is this value.</li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing tests in <code>sampling.spec.ts</code>:
+        <pre><code data-lang="ts">const machine = (at: number): MachineSample => ({
+  at, loadAvg1: 1, pressureLevel: 1, swapUsedBytes: 0, swapOutPages: 0,
+  compressorBytes: 0, freeBytes: 8e9, kernelCpuMs: null, kernelCores: null
+});
+const tree = (rssBytes: number, footprintBytes: number | null, cpuMs: number | null): TreeSample => ({
+  grantId: 'g1', at: 0, processes: 3, rssBytes, footprintBytes, cpuMs
+});
+
+it('keeps peaks and the last cpu time, and logs them on release', async () => {
+  const probe = fakeProbe({
+    machine: [machine(1)],
+    trees: [[tree(100, null, 10)], [tree(300, 500, 20)], [tree(200, 400, 30)]]
+  });
+  const h = harness({ probe });
+  const a = h.client(); a.hello();
+  const ra = a.enqueue();
+  a.want(ra, 0);
+  a.send({ type: 'started', grantId: 'g1', rootPid: 500, pgid: 500 });
+  await h.advance(6000);
+  a.send({ type: 'release', grantId: 'g1', outcome: { state: 'passed', exitCode: 0, durationMs: 6000 } });
+  expect(h.records('sample')).toHaveLength(3);
+  expect(h.records('release')[0]).toMatchObject({ peakFootprintBytes: 500, peakRssBytes: 300, cpuMs: 30 });
+});
+
+it('ends a holder-pid grant as exited when its process is gone', async () => {
+  const h = harness();
+  const a = h.client(); a.hello();
+  const ra = a.enqueue();
+  h.alive.add(777);
+  a.want(ra, 0, { holderPid: 777 });
+  a.drop();
+  await h.advance(2000);
+  expect(h.records('release')).toEqual([]);
+  h.alive.delete(777);
+  await h.advance(2000);
+  expect(h.records('release')[0].outcome).toEqual({ state: 'exited', exitCode: null, durationMs: 4000 });
+});</code></pre>
+        The remaining tests, with a probe written in the test where the calls must be recorded:
+        <ul>
+          <li><code>'does not tick while idle'</code>: a fresh harness; <code>advance(10_000)</code>; no <code>sample</code> record and no probe call.</li>
+          <li><code>'ticks every two seconds while a want is pending or a grant is held, and stops after'</code>: a pending want under a policy that admits nothing gives one <code>sample</code> record per 2000 ms; after <code>cancel</code>, none.</li>
+          <li><code>'asks for footprint on every fifth tick'</code>: over ten ticks the recorded <code>opts.footprint</code> values are true at the fifth and tenth only.</li>
+          <li><code>'samples a holder-pid grant without started'</code>: the first <code>trees</code> call has the root <code>{ grantId: 'g1', rootPid: 777, pgid: null }</code>.</li>
+          <li><code>'does not sample a grant that has no tree root'</code>: no <code>started</code> sent; <code>trees</code> is called with <code>[]</code>.</li>
+          <li><code>'replaces the tree root on a later started and carries the peaks on'</code>: a second <code>started</code> with another pid; the next <code>trees</code> call has the new root, and the release record's peaks include the samples from before.</li>
+          <li><code>'gives the policy the last two machine samples'</code>: after two ticks the policy's input has <code>sample</code> and <code>previousSample</code> equal to the second and first samples.</li>
+          <li><code>'ends each tick with the admission step'</code>: a policy that throws on its first call and admits on its second; the grant arrives at the first tick.</li>
+          <li><code>'does not start a tick while one is running'</code>: a probe whose <code>machine()</code> returns a promise the test resolves; call <code>h.core.tick()</code> twice; <code>machine</code> was called once; resolve it and both promises settle.</li>
+          <li><code>'reports a probe that rejects and keeps ticking'</code> (Review Focus 4): a probe whose first <code>machine()</code> rejects; one entry in <code>h.errors</code>, no <code>sample</code> record for that tick, one for the next, and the admission step ran at the first.</li>
+          <li><code>'shows running grants in status'</code>: after one tick, <code>status.running</code> is one entry with <code>grantId</code>, <code>unit</code>, <code>origin</code>, <code>jobId</code> and <code>grantedAt</code>, and <code>status.sample</code> is the tick's machine sample.</li>
+          <li><code>'shows the latest measured footprint in status'</code>: a probe that gives <code>footprintBytes: 500</code> when asked for <code>footprint</code> and null otherwise. <code>status.running[0].footprintBytes</code> is null after four ticks, 500 after the fifth, and still 500 after the sixth and after a second <code>started</code> for the grant.</li>
+        </ul>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Run the tests and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/sampling.spec.ts</code></pre>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Implement <code>runTick</code> and <code>armTick</code>, and call <code>armTick</code> from <code>afterChange</code>.</li>
+      <li id="t5-s4"><input type="checkbox"> Run the daemon tests and see them pass. Earlier specs that advance the clock now also tick; fix any that counted log records without filtering by type.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t5-s5"><input type="checkbox"> Type-check and lint, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler/daemon
+npx prettier --check src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t5-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon
+git commit -m "feat(daemon): sample grants and release exited holders"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: Retirement, idleness and stopping</h2>
+    <p>Implements the core's part of spec <code>sec-lifecycle</code>: <code>retire</code>, <code>idleSince</code> and <code>stop</code>.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>src/scheduler/daemon/core.ts</code></li>
+      <li>Test: <code>src/scheduler/daemon/lifecycle.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>CoreCtx</code>, <code>harness</code>.</li>
+      <li>Produces: the finished <code>Core.retire</code>, <code>Core.idleSince</code> and <code>Core.stop</code>.</li>
+    </ul>
+    <ul>
+      <li><code>stop(reason)</code> does these once, in order: sets <code>state.stopped</code>; cancels the recheck timer and the tick timer; waits for a tick in flight; logs <code>{ type: 'scheduler-stop', reason }</code>; closes every connection; resolves <code>stopped</code>. A second call returns the first call's promise, logs nothing, and the first reason stands.</li>
+      <li>After <code>stop</code>, the admission step and the tick do nothing, and a message received is ignored.</li>
+      <li>Stopping ends no grant and logs no <code>release</code> or <code>cancel</code> record: running units are not touched.</li>
+      <li>A retiring core still serves <code>want</code>, <code>started</code>, <code>release</code>, <code>cancel</code> and <code>status</code> on the connections it has, and admits as usual.</li>
+    </ul>
+    <ul>
+      <li><code>Core.stopped</code> is a promise created with the core. It resolves with the first <code>stop</code> reason after the connections are closed, and never rejects: a failure inside <code>stop</code> is reported through <code>error</code> and the promise still resolves.</li>
+      <li>A retiring core calls its own <code>stop('retired')</code> when it has no request and no grant. It checks when retirement starts and after every change that removes a request or ends a grant.</li>
+      <li>For the <code>hello</code> that begins a retirement, the <code>retiring</code> answer is sent before that check.</li>
+      <li>Task 1 gave <code>Core</code> its members from the spec; add <code>stopped</code> to <code>types.ts</code> here if Task 1 was written before the spec had it.</li>
+    </ul>
+    <ol>
+      <li id="t6-s1"><input type="checkbox"> Write the failing tests in <code>lifecycle.spec.ts</code>:
+        <pre><code data-lang="ts">it('is idle from creation, busy with a connection, and idle again from when the last one goes', async () => {
+  const h = harness();
+  expect(h.core.idleSince()).toBe(1_000_000);
+  const a = h.client();
+  expect(h.core.idleSince()).toBeNull();
+  await h.advance(4000);
+  a.drop();
+  expect(h.core.idleSince()).toBe(1_004_000);
+});
+
+it('stops once: logs scheduler-stop, closes every connection, and goes quiet', async () => {
+  const h = harness();
+  const a = h.client(); a.hello();
+  const b = h.client(); b.hello();
+  const ra = a.enqueue();
+  a.want(ra, 0);
+  await h.core.stop('signal');
+  await h.core.stop('idle');
+  await expect(h.core.stopped).resolves.toBe('signal');
+  expect(h.records('scheduler-stop')).toEqual([{ v: 1, at: 1_000_000, type: 'scheduler-stop', reason: 'signal' }]);
+  expect([a.closed, b.closed]).toEqual([true, true]);
+  expect(h.records('release')).toEqual([]);
+  const before = h.log.records.length;
+  await h.advance(10_000);
+  expect(h.log.records).toHaveLength(before);
+});</code></pre>
+        The remaining tests:
+        <ul>
+          <li><code>'is not idle while a holder-pid grant outlives its connection'</code>: the connection is dropped; <code>idleSince()</code> is null until the pid goes and a tick ends the grant, then it is that tick's time.</li>
+          <li><code>'is not idle while a request is present'</code>: one client with a request and no want: null.</li>
+          <li><code>'retire() makes the core refuse hello and keep serving the work it has'</code>: a client with a pending want under a policy that admits on its second call; <code>h.core.retire()</code>; a new client's <code>hello</code> is answered <code>retiring</code> and closed; the first client is still granted, and its <code>release</code> is answered.</li>
+          <li><code>'a retiring core with no request and no grant stops at once'</code>: a client's <code>hello</code> with <code>PROTOCOL + 1</code> on a fresh core; its <code>sent</code> is <code>[{ type: 'retiring' }]</code>, <code>stopped</code> resolves <code>'retired'</code>, and there is one <code>scheduler-stop</code> record with reason <code>retired</code>.</li>
+          <li><code>'a retiring core with a request stops when that request's connection closes'</code>: a client holds a grant; <code>retire()</code>; <code>stopped</code> is still pending after the grant is released (the test races it against a resolved promise); after <code>drop()</code> it resolves <code>'retired'</code>.</li>
+          <li><code>'a connection with no request does not hold a retiring core'</code>: a welcomed client with no request; <code>retire()</code>; <code>stopped</code> resolves <code>'retired'</code> and that client's <code>closed</code> is true.</li>
+          <li><code>'a retiring core waits for a holder-pid grant'</code>: the grant's connection is dropped; <code>retire()</code>; <code>stopped</code> resolves only after the pid goes and a tick ends the grant.</li>
+          <li><code>'ignores messages after stop'</code>: after <code>stop</code>, <code>send({ type: 'status' })</code> on an old client adds nothing to <code>sent</code>.</li>
+        </ul>
+      </li>
+      <li id="t6-s2"><input type="checkbox"> Run the tests and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/lifecycle.spec.ts</code></pre>
+      </li>
+      <li id="t6-s3"><input type="checkbox"> Complete <code>retire</code>, <code>idleSince</code> and <code>stop</code> in <code>core.ts</code>.</li>
+      <li id="t6-s4"><input type="checkbox"> Run the daemon tests and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t6-s5"><input type="checkbox"> Type-check and lint, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler/daemon
+npx prettier --check src/scheduler/daemon</code></pre>
+      </li>
+      <li id="t6-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon
+git commit -m "feat(daemon): retirement, idleness and stop"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-7">
+    <h2>Task 7: The shell, <code>startDaemon</code></h2>
+    <p>Implements spec <code>sec-lifecycle</code> and the shell lines of <code>sec-structure</code> and <code>sec-tests</code>.</p>
+    <p>Delivers row real-S2</p>
+    <p>Delivers row real-S11</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/daemon/framing.ts</code>, <code>startup.ts</code>, <code>shell.ts</code></li>
+      <li>Modify: <code>src/scheduler/daemon/index.ts</code> (export <code>startDaemon</code> from <code>shell.ts</code>; the stand-in goes); <code>src/scheduler/main.ts</code> only if it does not already call <code>startDaemon(process.env)</code> and set <code>process.exitCode</code> from the result</li>
+      <li>Test: <code>src/scheduler/daemon/framing.spec.ts</code>, <code>startup.spec.ts</code>, <code>shell.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>createCore</code>, <code>Core</code>, <code>Connection</code>, <code>DaemonDeps</code>; <code>schedulerPaths</code>, <code>IDLE_EXIT_MS</code>, <code>PolicyFile</code> from the contract; <code>fileLock</code> from <code>../../lock/machine-lock.js</code>; <code>getPolicy</code> from <code>../policy/index.js</code>, <code>createProbe</code> from <code>../probe/index.js</code>, <code>openLog</code> and <code>loadHistory</code> from <code>../log/index.js</code>, <code>readTelemetry</code> from <code>../../telemetry/index.js</code>.</li>
+      <li>Produces: <code>startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;DaemonDeps&gt;): Promise&lt;number&gt;</code>, and the helpers below.</li>
+    </ul>
+    <pre><code data-lang="ts">// framing.ts
+export const MAX_LINE_BYTES = 1024 * 1024;
+export function lineDecoder(
+  onLine: (line: string) => void,
+  onOverflow: () => void
+): (chunk: Buffer) => void;
+
+// startup.ts
+export function readPolicyFile(read: () => string, error: (m: string) => void): PolicyFile;
+export function choosePolicy(file: PolicyFile, get: (name: string) => Policy, error: (m: string) => void): Policy;
+export function loadHistoryOrEmpty(load: () => History, error: (m: string) => void): History;</code></pre>
+    <ul>
+      <li><code>lineDecoder</code> decodes UTF-8 with <code>StringDecoder</code>, calls <code>onLine</code> for each complete non-empty line, and calls <code>onOverflow</code> once when the unfinished line passes <code>MAX_LINE_BYTES</code>, after which it drops everything.</li>
+      <li><code>readPolicyFile</code> returns <code>{}</code> when <code>read</code> throws an error whose <code>code</code> is <code>ENOENT</code>, without reporting. For any other read error, text that is not JSON, or JSON that is not an object, it reports one line and returns <code>{}</code>.</li>
+      <li><code>choosePolicy</code> uses <code>file.policy ?? 'fit-fifo'</code>. When <code>get</code> throws for that name, it reports one line naming it and returns <code>get('fit-fifo')</code>.</li>
+      <li><code>loadHistoryOrEmpty</code> returns <code>load()</code>. When it throws, it reports one line and returns a history whose <code>estimate</code> is always null and whose <code>observe</code> does nothing, so admission still starts.</li>
+      <li>Every line the shell prints goes through <code>error</code> and starts with <code>[chreode]</code>. The real <code>error</code> is <code>console.error</code>.</li>
+      <li>The real dependencies: <code>removeFile</code> is <code>rmSync(path, { force: true })</code>; <code>pidAlive</code> is <code>process.kill(pid, 0)</code>, true on success and on <code>EPERM</code>; <code>now</code> is <code>Date.now</code>; <code>setTimer</code> wraps <code>setTimeout</code> and <code>clearTimeout</code>; <code>newId</code> is <code>randomUUID</code>; <code>machine</code> is <code>process.platform</code>, <code>os.availableParallelism()</code> and <code>os.totalmem()</code>; <code>chreodeVersion</code> is the <code>version</code> of the <code>package.json</code> at <code>new URL('../../../package.json', import.meta.url)</code>.</li>
+      <li>An owner's real function is called only when <code>overrides</code> does not supply that dependency.</li>
+      <li>Lifecycle step 3 is <code>fileLock({ label: 'scheduler', lockPath: paths.leaderLock, maxWaitMs: 0, log: () => {} }).acquire()</code>. A rejection means the lock is held.</li>
+      <li>The server's <code>connection</code> handler is attached before <code>listen</code>. Sockets that arrive before the core exists are kept in a list and connected to it once it does. The core is created after step 6.</li>
+      <li>For each socket: <code>Connection.send</code> writes <code>JSON.stringify(message) + '\n'</code> and does nothing on a destroyed socket; <code>close</code> ends the socket. Each line is parsed as JSON and passed to <code>receive</code>; a line that does not parse is passed as its raw string, which the core answers with <code>bad-message</code>. Overflow destroys the socket. The socket's <code>close</code> event calls <code>closed()</code>; its <code>error</code> event is ignored.</li>
+      <li>If <code>listen</code> fails, the shell prints one line, releases the lock and resolves 1.</li>
+      <li>The idle check is a <code>setTimer</code> of 5000 ms that sets itself again each time it fires. It calls <code>core.stop('idle')</code> when <code>idleSince()</code> is not null and <code>now() - idleSince() &gt;= IDLE_EXIT_MS</code>.</li>
+      <li><code>SIGTERM</code> and <code>SIGINT</code> call <code>core.stop('signal')</code>. The listeners are removed when the shell has stopped.</li>
+      <li>The shell awaits <code>core.stopped</code> from the moment it has a core. That is the one exit path. When it resolves, the shell does these, each in its own try block: cancel the idle timer; close the server; remove the socket file; <code>await log.close()</code>; release the leadership lock; resolve 0.</li>
+    </ul>
+    <ol>
+      <li id="t7-s1"><input type="checkbox"> Write the failing tests in <code>framing.spec.ts</code> and <code>startup.spec.ts</code>:
+        <pre><code data-lang="ts">// framing.spec.ts
+it('joins a line split inside a multi-byte character', () => {
+  const lines: string[] = [];
+  const push = lineDecoder((l) => lines.push(l), () => {});
+  const bytes = Buffer.from('{"a":"é"}\n{"b":1}\n\n{"c"');
+  push(bytes.subarray(0, 7));
+  push(bytes.subarray(7));
+  expect(lines).toEqual(['{"a":"é"}', '{"b":1}']);
+});
+
+it('reports one overflow for a line that never ends, then drops everything', () => {
+  const lines: string[] = [];
+  let overflows = 0;
+  const push = lineDecoder((l) => lines.push(l), () => { overflows += 1; });
+  push(Buffer.alloc(MAX_LINE_BYTES, 0x61));
+  push(Buffer.from('a'));
+  push(Buffer.from('\n{"ok":1}\n'));
+  expect(overflows).toBe(1);
+  expect(lines).toEqual([]);
+});
+
+// startup.spec.ts
+it('falls back to fit-fifo for an unknown policy name and reports it', () => {
+  const errors: string[] = [];
+  const fifo = fakePolicy(() => ({}));
+  const get = (name: string) => { if (name !== 'fit-fifo') throw new Error('unknown'); return fifo; };
+  expect(choosePolicy({ policy: 'nope' }, get, (m) => errors.push(m))).toBe(fifo);
+  expect(errors).toEqual([expect.stringMatching(/^\[chreode\] .*nope/)]);
+});</code></pre>
+        The remaining tests in <code>startup.spec.ts</code>:
+        <ul>
+          <li><code>'reads a missing policy file as empty without a report'</code>.</li>
+          <li><code>'reports a policy file that does not parse and ignores it'</code>: for <code>'{'</code> and for <code>'[1]'</code>, the result is <code>{}</code> and one line was reported.</li>
+          <li><code>'returns the file policy and params unchanged'</code>: <code>{ policy: 'fit-fifo', params: { memFraction: 0.5 } }</code>.</li>
+          <li><code>'defaults the policy name to fit-fifo'</code>: <code>choosePolicy({}, get, error)</code> asks for <code>fit-fifo</code> and reports nothing.</li>
+          <li><code>'starts with an empty history when loading throws'</code>: the result's <code>estimate</code> returns null, <code>observe</code> does not throw, and one line was reported.</li>
+        </ul>
+      </li>
+      <li id="t7-s2"><input type="checkbox"> Write the one failing shell test in <code>shell.spec.ts</code>. It uses a real socket and fakes for the five owner modules.
+        <ul>
+          <li>Set up: <code>dir = mkdtempSync(join(tmpdir(), 'chreode-sched-'))</code>; <code>env = { CHREODE_SCHEDULER_DIR: dir }</code>; write a stale regular file at <code>join(dir, 'sock')</code>; remove <code>dir</code> in <code>afterEach</code>.</li>
+          <li>Overrides: <code>policy: fakePolicy(() => ({}))</code>, <code>probe: fakeProbe({})</code>, <code>log: memoryLog()</code>, <code>loadHistory: () => fakeHistory({})</code>, <code>readTelemetry: () => []</code>, <code>error</code> collecting lines, and a <code>now</code> and <code>setTimer</code> the test controls: <code>setTimer</code> records each callback with its delay and never fires it by itself.</li>
+          <li>Act: call <code>startDaemon(env, overrides)</code> without awaiting it. Connect with <code>net.createConnection(join(dir, 'sock'))</code>, retrying on <code>ENOENT</code> and <code>ECONNREFUSED</code> from the <code>error</code> event until it connects (an event-driven retry, no timed wait). Write a <code>hello</code> line, read one line; write a <code>status</code> line, read one line.</li>
+          <li>Assert: the first answer is <code>welcome</code> with <code>protocol: PROTOCOL</code>; the second is <code>status</code> with <code>running: []</code> and <code>waiting: []</code>; the socket file's mode is <code>0o600</code> and the directory's is <code>0o700</code>; the log's first record is <code>scheduler-start</code> with <code>schedulerPid: process.pid</code> and <code>params: {}</code>.</li>
+          <li>Stop: end the client and wait for its <code>close</code> event; advance the test's <code>now</code> by <code>IDLE_EXIT_MS</code>; call the recorded 5000 ms callback until the promise settles, yielding to the event loop with <code>setImmediate</code> between calls, because the server sees the close after the client does.</li>
+          <li>Assert: <code>startDaemon</code> resolved 0; the log's last record is <code>{ type: 'scheduler-stop', reason: 'idle' }</code>; the socket file is gone; <code>fileLock({ label: 't', lockPath: join(dir, 'leader.lock'), maxWaitMs: 0, log: () => {} }).acquire()</code> now succeeds, and the test releases it.</li>
+          <li>A second test in the same file opens no socket and touches no file: <code>'resolves 1 and prints one line when the scheduler is disabled'</code> calls <code>startDaemon({ CHREODE_NO_SCHEDULER: '1' }, { error })</code> and expects 1 and one line starting <code>[chreode]</code>.</li>
+        </ul>
+      </li>
+      <li id="t7-s3"><input type="checkbox"> Run the three specs and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/daemon/framing.spec.ts src/scheduler/daemon/startup.spec.ts src/scheduler/daemon/shell.spec.ts</code></pre>
+      </li>
+      <li id="t7-s4"><input type="checkbox"> Implement <code>lineDecoder</code> in <code>framing.ts</code> and the three helpers in <code>startup.ts</code>.</li>
+      <li id="t7-s5"><input type="checkbox"> Implement <code>startDaemon</code> in <code>shell.ts</code>, following the seven lifecycle steps of spec <code>sec-lifecycle</code> in order, and export it from <code>index.ts</code> in place of the stand-in. Check <code>src/scheduler/main.ts</code> against the Files line above.</li>
+      <li id="t7-s6"><input type="checkbox"> Run the whole suite and see it pass
+        <pre><code data-lang="sh">npm test</code></pre>
+      </li>
+      <li id="t7-s7"><input type="checkbox"> Type-check, lint and build, with no finding
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json
+npx eslint src/scheduler
+npx prettier --check src/scheduler
+npm run build</code></pre>
+      </li>
+      <li id="t7-s8"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/daemon src/scheduler/main.ts
+git commit -m "feat(daemon): startDaemon shell over a unix socket"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>

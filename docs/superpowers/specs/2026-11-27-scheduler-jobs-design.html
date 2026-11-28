@@ -34,6 +34,7 @@
   spawnRunner: (id: string, spec: JobSpec, outputFd: number) => number;
   lock: (path: string) => MachineLock;
   pidAlive: (pid: number) => boolean;
+  startOf: (pid: number) => number | null;
   kill: (pid: number, signal: NodeJS.Signals) => void;
   onSigterm: (fn: () => void) => () => void;
   now: () => number;
@@ -61,7 +62,18 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li><code>root(dir)</code> gives the root of the worktree that holds <code>dir</code>, or null when <code>dir</code> does not exist or is not inside a git checkout.</li>
       <li>The default <code>root</code> runs <code>git -C &lt;dir&gt; rev-parse --show-toplevel</code> through <code>defaultExec</code> from <code>src/run/exec.ts</code>, and gives null when that fails.</li>
       <li>The default <code>cwd</code> is the process's current directory.</li>
+      <li><code>startOf(pid)</code> gives the time the process with that pid started, in milliseconds since the epoch, or null when it cannot be read.</li>
+      <li>The default <code>startOf</code> runs the command below without a shell, with <code>LC_ALL=C</code> and <code>TZ=UTC</code> laid over the process environment, and reads the one date it prints as UTC.</li>
+      <li>The two variables make every process on the machine read the same text for the same process, whatever its own locale and time zone.</li>
+      <li>It gives null when the command fails, prints nothing, or prints text that is not a date, and on <code>win32</code> without running anything.</li>
     </ul>
+    <pre><code data-lang="sh">ps -o lstart= -p &lt;pid&gt;</code></pre>
+    <pre><code data-lang="ts">export const QUEUED_LIMIT_MS = 5 * 60_000;
+export const START_SLACK_MS = 5_000;</code></pre>
+    <dl>
+      <dt><code>QUEUED_LIMIT_MS</code></dt><dd>How long a job may read <code>queued</code> before it is lost. A runner writes <code>running</code> as its first act, so a job still <code>queued</code> after this has no runner that will ever do it.</dd>
+      <dt><code>START_SLACK_MS</code></dt><dd>How far two readings of one process's start time may differ. <code>ps</code> prints whole seconds, and on some systems works the time out afresh at each call.</dd>
+    </dl>
   </section>
 
   <section id="sec-submit">
@@ -69,10 +81,10 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
     <ol>
       <li>Create <code>jobsDir</code> with mode <code>0700</code> if it is missing.</li>
       <li>Take the lock <code>&lt;jobsDir&gt;/submit</code> with the retrying file lock, so two submitters never decide at once.</li>
-      <li>Delete every job directory whose record finished more than <code>JOB_RETENTION_MS</code> ago.</li>
+      <li>Delete every job directory whose record finished more than <code>JOB_RETENTION_MS</code> ago, and every one whose job reads <code>lost</code> and was created more than <code>JOB_RETENTION_MS</code> ago. A lost job never gets a <code>finishedAt</code>.</li>
       <li>List the active jobs.</li>
       <li>For a <code>signoff</code> or <code>check</code>: if an active job has the same kind, cwd, argv and head, release the lock and return it with <code>joined</code> true.</li>
-      <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with a <code>JobRefused</code> whose message names that job's id and kind.</li>
+      <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with a <code>JobRefused</code> whose message names that job's id and kind. It is the first text below.</li>
       <li>Create the job directory, write the record with state <code>queued</code> and a null <code>runnerPid</code>, create an empty <code>output.log</code>, and start the job runner.</li>
       <li>Write the runner's pid, as decimal text, to <code>runner.pid</code> in the job directory.</li>
       <li>Release the lock and return the job with <code>joined</code> false and the runner's pid as its <code>runnerPid</code>.</li>
@@ -81,9 +93,17 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li>Step 7 is the submitter's only write of <code>job.json</code>. Once the runner exists, the submitter never touches that file again.</li>
       <li>The runner never writes <code>runner.pid</code>, so neither file has two writers at once.</li>
       <li>A job is active when its state is <code>queued</code> or <code>running</code> and it is not lost.</li>
+      <li>The submit lock is held only for steps 3 to 9, a few milliseconds of file work, so a submitter that finds it held waits quietly and looks again soon.</li>
+      <li>The default <code>lock</code> is <code>fileLock</code> from <code>src/lock/machine-lock.ts</code> with the options below: it looks again every 50 ms, gives up after one minute, and logs nothing.</li>
+      <li>A wait for the submit lock prints no line, on stdout or on stderr. Stdout may be carrying a command's JSON, and stderr may be policed.</li>
+      <li>A holder that died leaves the lock to go stale, and the next submitter takes it after the file lock's usual 30 seconds. That wait is silent too.</li>
+      <li>When the lock cannot be taken, <code>submitJob</code> has done nothing yet and rejects with an error whose message is the text below and whose <code>cause</code> is the lock's own error. That covers the one-minute limit and any other failure of the lock.</li>
+      <li>The message has no <code>[chreode]</code> prefix, as for a runner that could not be started. It is not a <code>JobRefused</code>, so the command that submitted does its work in its own process.</li>
       <li>Two <code>argv</code> arrays are the same when they have the same strings in the same order.</li>
       <li>A new id that already names a directory is drawn again.</li>
       <li><code>JobRefused</code> is thrown by step 6 and by nothing else.</li>
+      <li>No error this unit throws has <code>[chreode]</code> at the start of its message: not the refusal, not "no such job", not the lock, spawn and signal errors. Whoever prints an error's message writes it as <code>[chreode] </code> followed by the message, so the prefix appears once.</li>
+      <li>Step 3 is housekeeping and never fails a submission. A directory that cannot be removed is left where it is, the rest are still looked at, and the submission carries on. The next submission tries again.</li>
       <li>When any step throws something else, <code>submitJob</code> undoes what it did and rejects with that error.</li>
       <li>Undoing means, in order: send <code>SIGKILL</code> to the job runner if step 7 started one, remove the job directory if step 7 created it, and release the lock if it is held.</li>
       <li>Each part of the undoing is attempted even when an earlier part throws. The rejection carries the first error, not one from the undoing.</li>
@@ -106,7 +126,21 @@ child.on('error', () => {});
 child.unref();
 if (child.pid === undefined) throw new Error('could not start the job runner');
 return child.pid;</code></pre>
+    <pre><code data-lang="text">job &lt;id&gt; (&lt;kind&gt;) is already active in this worktree; wait for it with: npx chreode wait &lt;id&gt;</code></pre>
     <pre><code data-lang="text">could not start the job runner</code></pre>
+    <pre><code data-lang="ts">// the default lock
+export const SUBMIT_LOCK_POLL_MS = 50;
+export const SUBMIT_LOCK_MAX_WAIT_MS = 60_000;
+
+const lock = (path: string) =>
+  fileLock({
+    label: 'jobs',
+    lockPath: path,
+    pollMs: SUBMIT_LOCK_POLL_MS,
+    maxWaitMs: SUBMIT_LOCK_MAX_WAIT_MS,
+    log: () => {}
+  });</code></pre>
+    <pre><code data-lang="text">could not take the job store's lock (&lt;lock path&gt;)</code></pre>
   </section>
 
   <section id="sec-run">
@@ -118,6 +152,7 @@ const split = job.argv.indexOf('--');
 const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-detach', ...job.argv.slice(split)];</code></pre>
     <ol>
       <li>Read the record. If it is missing, print an error and return 1.</li>
+      <li>Call <code>startOf</code> with its own pid. Unless the answer is null, write it as decimal text to <code>runner.start</code> in the job directory.</li>
       <li>Write state <code>running</code>, <code>startedAt</code> and its own pid.</li>
       <li>Call <code>main</code> with the arguments above, the process environment, and a context.</li>
       <li>When <code>main</code> resolves and the job was not cancelled, write state <code>passed</code> for code 0 and <code>failed</code> for any other.</li>
@@ -130,7 +165,10 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>The context's <code>signal</code> belongs to an <code>AbortController</code> the runner owns.</li>
       <li>Finishing writes <code>exitCode</code>, <code>finishedAt</code> and a null <code>waitingFor</code>.</li>
       <li>Every record write goes to <code>job.json.tmp</code> and is renamed over <code>job.json</code>.</li>
-      <li>From step 2 on, the runner is the only process that writes <code>job.json</code>.</li>
+      <li>From step 3 on, the runner is the only process that writes <code>job.json</code>.</li>
+      <li>The error of a rejecting <code>main</code> can come from any part of chreode, and some of those messages already start with <code>[chreode]</code>. The runner prints such a message as it is, and puts <code>[chreode] </code> before any other.</li>
+      <li><code>runner.start</code> is written once, before the record first reads <code>running</code>, and only by the runner. A record that reads <code>running</code> therefore always has its <code>runner.start</code> beside it, where the start time could be read at all.</li>
+      <li>If <code>runner.start</code> cannot be written, the runner carries on without it. The job is then told from another process by its pid alone.</li>
     </ul>
 
     <section id="sec-cancelled">
@@ -149,30 +187,54 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
   <section id="sec-watch">
     <h2>Watching</h2>
     <ul>
-      <li><code>watchJob</code> rejects when the job does not exist.</li>
+      <li>A job id is eight hex characters, digits and the lowercase letters <code>a</code> to <code>f</code>. An id of any other form names no job: the store never joins it onto <code>jobsDir</code> and never opens a file for it.</li>
+      <li>For such an id <code>readJob</code> gives null, and <code>watchJob</code> and <code>cancelJob</code> reject as for a job that does not exist. <code>listJobs</code> passes over a directory entry whose name is not a job id.</li>
+      <li>An id typed at the command line, such as <code>../x</code>, therefore cannot make chreode read a record or signal a pid outside the job store.</li>
+      <li><code>watchJob</code> rejects when the job does not exist. The message is <code>no such job: &lt;id&gt;</code>, the same for <code>cancelJob</code>.</li>
       <li>It copies <code>output.log</code> to <code>opts.out</code> from the first byte.</li>
       <li>It then checks every 250 ms for more output and for a change of state.</li>
       <li>When the job is in a final state, it copies what remains of the output and resolves with the record.</li>
       <li>When the job is lost, it resolves with the record, whose state reads <code>lost</code>.</li>
       <li>When <code>waitMs</code> passes first, it resolves with the record as it is, still active.</li>
+      <li>It looks at <code>opts.signal</code>, when one was given, before each copy: before the first, and after each 250 ms sleep. When the signal has aborted, it copies nothing more and resolves with the record as it then reads.</li>
+      <li>A watch therefore ends at most 250 ms after its signal aborts, and writes nothing to <code>opts.out</code> after it has seen the abort. It does not signal or change the job.</li>
       <li>The final states are <code>passed</code>, <code>failed</code>, <code>cancelled</code> and <code>lost</code>.</li>
       <li><code>readJob</code> and <code>listJobs</code> give a job's <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
       <li>A <code>runner.pid</code> that is missing, empty or not a number counts as no pid.</li>
-      <li>They report a job as <code>lost</code> when its state is <code>queued</code> or <code>running</code>, it has a runner pid, and that process does not exist.</li>
-      <li>A runner that dies before its first write is therefore lost: its record still reads <code>queued</code>, and <code>runner.pid</code> names a process that is gone.</li>
+      <li>They report a job whose state is <code>queued</code> or <code>running</code> as <code>lost</code> in the three cases under <a href="#sec-lost">Lost jobs</a>.</li>
       <li>They do not rewrite the record of a lost job.</li>
-      <li>A <code>queued</code> job with no runner pid yet is not lost.</li>
     </ul>
+    <section id="sec-lost">
+      <h3>Lost jobs</h3>
+      <p>A job whose stored state is <code>queued</code> or <code>running</code> reads <code>lost</code> when any one of these holds.</p>
+      <ol>
+        <li>It has a runner pid, and no process has that pid.</li>
+        <li>It has a runner pid that some process has, its <code>runner.start</code> holds a time, <code>startOf</code> of the pid gives a time, and the two differ by more than <code>START_SLACK_MS</code>.</li>
+        <li>Its stored state is <code>queued</code>, and <code>now</code> is more than <code>QUEUED_LIMIT_MS</code> after its <code>createdAt</code>.</li>
+      </ol>
+      <ul>
+        <li>Case 1 is a runner that died while its pid stayed free. A runner that dies before its first write is lost this way: its record still reads <code>queued</code>, and <code>runner.pid</code> names a process that is gone.</li>
+        <li>Case 2 is a runner that died, by a crash or a reboot, and whose pid now belongs to another process. A pid alone says only that some process has the number.</li>
+        <li>Case 3 is a job with no runner at all: a submitter that was killed between writing the record and starting the runner, or a runner that died before its first write and whose pid was taken again. It applies with or without a runner pid.</li>
+        <li>A <code>queued</code> job with no runner pid, created less than <code>QUEUED_LIMIT_MS</code> ago, is not lost.</li>
+        <li>A <code>runner.start</code> that is missing, empty or not a number holds no time, and a <code>startOf</code> that gives null gives no time. Case 2 then does not apply: a time that cannot be read is not a different time.</li>
+        <li>A lost job stays lost. Its pid, if another process has it, is never signalled, because <code>cancelJob</code> returns a job in a final state unchanged.</li>
+        <li>A lost job is not active, so it neither refuses nor joins a later <code>signoff</code> or <code>check</code> in its worktree.</li>
+        <li>Once the store has both times for a job and pid, it remembers whether they agreed for as long as its process lives, answers case 2 from that, and does not call <code>startOf</code> for that job and pid again. A watcher that reads a live job every 250 ms therefore starts <code>ps</code> once.</li>
+        <li>While either time is missing there is nothing to remember, and the store looks again at the next reading.</li>
+        <li>Where no start time can be read at all, as on <code>win32</code>, a running job is told by its pid alone, and a dead runner whose pid was taken again reads <code>running</code> until its directory is removed by hand.</li>
+      </ul>
+    </section>
   </section>
 
   <section id="sec-cancel">
     <h2>Cancelling</h2>
     <ul>
       <li><code>cancelJob</code> rejects when the job does not exist.</li>
-      <li>For a job in a final state it returns the record unchanged.</li>
+      <li>For a job in a final state it returns the record unchanged. A job that reads <code>lost</code> is in a final state, so <code>cancelJob</code> sends no signal to a pid that another process has taken.</li>
       <li>Otherwise it watches the job for up to ten seconds, reading it every 250 ms, and returns the record as it reads when the job reaches a final state or the ten seconds pass.</li>
       <li>It sends <code>SIGTERM</code> to the runner pid once: before the watch when the job already has a runner pid, else at the first reading that finds one.</li>
-      <li>An active job can have no runner pid: between the start of its runner and the writing of <code>runner.pid</code>, or for good when <code>runner.pid</code> cannot be read.</li>
+      <li>An active job can have no runner pid: between the start of its runner and the writing of <code>runner.pid</code>, or, when <code>runner.pid</code> cannot be read, until its runner writes its own pid into the record.</li>
       <li>A job that has no runner pid for the whole ten seconds is sent no signal and is returned still active. <code>cancelJob</code> does not reject for it.</li>
       <li>If the signal cannot be sent because the process is gone, <code>cancelJob</code> carries on watching; the job then reads <code>lost</code>.</li>
       <li>The process is gone when <code>deps.kill</code> throws an error whose <code>code</code> is <code>ESRCH</code>.</li>
@@ -216,6 +278,10 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>If that cancel rejects, the job was not cancelled. The function writes the error's message as a <code>[chreode]</code> line to <code>io.stderr</code> and returns 1 in place of 130. It does not reject and does not go back to watching.</li>
       <li>When it is false, <code>watchToEnd</code> registers no <code>SIGINT</code> handler.</li>
       <li>The handler is removed before the function returns.</li>
+      <li><code>watchToEnd</code> owns an <code>AbortController</code> and passes its signal to <code>watchJob</code> as <code>signal</code>, with or without a terminal.</li>
+      <li>After a <code>SIGINT</code> the watch is still running while the job is cancelled, so the job's last output is still copied. The function aborts the signal when the cancel has resolved or rejected, immediately before it returns 130 or 1.</li>
+      <li>The watch then ends by itself within one poll, whatever the job's state. This matters when the job stays active after the <code>SIGINT</code>: a cancel that returned it still active, or one that rejected. A watch left running would hold the process open and keep copying the job's output after the command had returned its code.</li>
+      <li>The function does not wait for the aborted watch to resolve.</li>
     </ul>
   </section>
 
@@ -244,6 +310,11 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
     <ul>
       <li>Submit: a new job, a join, the per-worktree refusal, <code>run</code> jobs never joining, retention cleanup, an id collision.</li>
       <li>Submit failing: the refusal is a <code>JobRefused</code>; a jobs directory that cannot be created, a runner that cannot be started and a <code>runner.pid</code> that cannot be written each reject with the original error, leave no job directory and no live runner, and release the lock.</li>
+      <li>Messages: the refusal, "no such job" and every other error this unit throws start with no <code>[chreode]</code>; the runner prints a rejecting <code>main</code>'s message with one prefix, whether or not the message came with one.</li>
+      <li>A retention sweep whose <code>rmSync</code> throws for one expired directory: the other expired directories are removed and the submission succeeds.</li>
+      <li>An id that is not eight hex characters, <code>../x</code> among them: <code>readJob</code> gives null without touching the file system, and <code>watchJob</code> and <code>cancelJob</code> reject with "no such job"; <code>listJobs</code> passes over an entry named <code>submit.lock</code>.</li>
+      <li>The submit lock: with an injected <code>lock</code> whose <code>acquire</code> rejects, <code>submitJob</code> rejects with the "could not take the job store's lock" message and that error as its cause, is not a <code>JobRefused</code>, and creates no directory and starts no runner.</li>
+      <li>The default <code>lock</code>, on a path in a temporary directory that the test already holds: a second <code>acquire</code> writes nothing to stdout or stderr while it waits, and resolves once the first is released. The test waits on the release, not on a time.</li>
       <li>The default <code>spawnRunner</code>, with a child that has no pid: it throws the "could not start the job runner" error, and the child has an <code>error</code> listener, so an <code>error</code> event emitted on it afterwards is not unhandled. With a child that has a pid, it returns the pid.</li>
       <li>The runner: pass, fail, a rejecting <code>main</code>, both argument forms, progress written through the context.</li>
       <li>Cancellation: while <code>main</code> is waiting on the signal, and while it is running; the record reads <code>cancelled</code> either way.</li>
@@ -251,8 +322,16 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li><code>cancelJob</code> with a <code>kill</code> that throws: with code <code>ESRCH</code> the watch carries on and the job reads <code>lost</code>; with code <code>EPERM</code> it rejects at once, without sleeping, with the message that names the job and the pid and with the thrown error as its cause, and <code>kill</code> was called once.</li>
       <li>A cancel that rejects: <code>cancelCommand</code> writes the <code>[chreode]</code> line and returns 1 with no state line; <code>watchToEnd</code> on a terminal <code>SIGINT</code> writes the line, returns 1 and removes its handler.</li>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
+      <li>Watch with a <code>signal</code>: one aborted during a sleep ends the watch at the next check with the job still active, and output written to the log after the abort is not copied; one already aborted resolves without copying anything.</li>
+      <li><code>watchToEnd</code> on a terminal <code>SIGINT</code>: the signal it gave <code>watchJob</code> has aborted by the time it returns, when the cancel returns the job still active and when the cancel rejects; it has not aborted while the cancel is still pending.</li>
       <li>Record writes are atomic: a reader never sees a partial file.</li>
       <li>The submitter writes <code>job.json</code> exactly once, before <code>spawnRunner</code> is called; a runner that finishes inside <code>spawnRunner</code> keeps its final state.</li>
+      <li>Lost by start time, with <code>startOf</code> injected: a <code>running</code> job whose pid is alive reads <code>running</code> when the two times agree or differ by less than <code>START_SLACK_MS</code>, and <code>lost</code> when they differ by more; it reads <code>running</code> when <code>runner.start</code> is missing or not a number, and when <code>startOf</code> gives null.</li>
+      <li>The store calls <code>startOf</code> once across many readings of one job once it has both times, and again at each reading while <code>startOf</code> gives null.</li>
+      <li>Lost by age: a <code>queued</code> job with no runner pid, and one whose pid is alive, each read <code>queued</code> just inside <code>QUEUED_LIMIT_MS</code> and <code>lost</code> just past it; a <code>running</code> job of any age is not lost by age.</li>
+      <li>A lost job in the worktree does not refuse and is not joined by a new <code>signoff</code>; <code>cancelJob</code> on it calls <code>kill</code> for nothing; submitting removes a lost job's directory once it was created more than <code>JOB_RETENTION_MS</code> ago, and leaves a younger one.</li>
+      <li>The runner writes <code>runner.start</code> before its first write of <code>job.json</code>; with a <code>startOf</code> that gives null it writes no such file; with a <code>runner.start</code> that cannot be written it still runs the job.</li>
+      <li>The default <code>startOf</code>, with nothing injected: for the test's own pid it gives a time not later than now; for a pid that no process has it gives null. This test runs a real <code>ps</code> command.</li>
       <li>The pid from <code>runner.pid</code> while the record's is null; a runner that died before its first write reads as <code>lost</code>; a missing or unreadable <code>runner.pid</code>.</li>
       <li><code>watchToEnd</code>: each of its steps, both JSON forms, the pending and lost messages, the terminal <code>SIGINT</code>, no handler without a terminal.</li>
       <li>Each command's output and exit code.</li>
@@ -308,6 +387,7 @@ export interface JobSpec {
 export interface WatchOptions {
   waitMs: number | null;
   out: NodeJS.WritableStream;
+  signal?: AbortSignal;
 }
 
 export interface RunContext {
@@ -357,7 +437,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
         <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
         <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
-        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
         <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
         <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
         <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
@@ -366,10 +446,11 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
       </dl>
       <ul>
-        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code>, <code>runner.pid</code> and <code>runner.start</code> (S11).</li>
         <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
         <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
         <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>The job runner writes the time its own process started to <code>runner.start</code>, once, before it first writes <code>job.json</code>. It is the only writer of that file, and writes none where that time cannot be read.</li>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
@@ -386,12 +467,20 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
         <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
         <li>A signoff cancelled before its tail begins never pushes or posts.</li>
         <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
-        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A reader that finds an active job whose runner is gone reports it as <code>lost</code>. The runner is gone in three cases.
+          <ul>
+            <li>No process has its <code>runnerPid</code>.</li>
+            <li>The process that has its <code>runnerPid</code> did not start at the time in <code>runner.start</code>: the number now belongs to another process.</li>
+            <li>The record still reads <code>queued</code> five minutes after the job was created.</li>
+          </ul>
+        </li>
         <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>

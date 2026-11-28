@@ -54,6 +54,24 @@ describe('openSession (serial stand-in)', () => {
     expect(h.events).toEqual(['acquire', 'release']);
   });
 
+  it('takes the lock again on an acquire after close, and the next close releases it', async () => {
+    const h = harness({ CHREODE_SCHEDULER_DIR: '/s' });
+    const session = await openSession(REQUEST, h.deps);
+    await session.acquire(0);
+    await session.close();
+    expect(h.events).toEqual(['acquire', 'release']);
+
+    await session.acquire(1);
+    await session.acquire(2);
+    expect(h.events).toEqual(['acquire', 'release', 'acquire']);
+    expect(h.paths).toEqual(['/s/leader.lock', '/s/leader.lock']);
+
+    await session.close();
+    expect(h.events).toEqual(['acquire', 'release', 'acquire', 'release']);
+    await session.close();
+    expect(h.events).toEqual(['acquire', 'release', 'acquire', 'release']);
+  });
+
   it('gives serial grants the id serial and CHREODE_GRANT=serial', async () => {
     const session = await openSession(REQUEST, harness({}).deps);
     const grants = [await session.acquire(0), await session.acquire(1)];

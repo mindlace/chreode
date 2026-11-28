@@ -42,6 +42,25 @@ describe('repoId', () => {
     }
   );
 
+  it('reads a local path of several parts the same way', () => {
+    expect(repoId(fakeExec({ [ORIGIN]: '/srv/git/owner/name.git\n' }).exec)).toBe('owner/name');
+  });
+
+  it.each(['../../owner/name.git', './owner/name.git', '../owner/./name.git/'])(
+    'passes over the dot segments of a relative path (%s)',
+    (url) => {
+      expect(repoId(fakeExec({ [ORIGIN]: `${url}\n` }).exec)).toBe('owner/name');
+    }
+  );
+
+  it.each(['../name.git', '../../name.git', './name'])(
+    'treats a relative path with one part (%s) as no origin, naming the directory',
+    (url) => {
+      const { exec } = fakeExec({ [ORIGIN]: `${url}\n`, [COMMON]: '/w/chreode/.git\n' });
+      expect(repoId(exec)).toBe('chreode');
+    }
+  );
+
   it('when git fails altogether, names the current directory', () => {
     expect(repoId(fakeExec({}).exec)).toBe(basename(process.cwd()));
   });
