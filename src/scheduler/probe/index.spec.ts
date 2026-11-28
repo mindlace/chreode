@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import * as os from 'node:os';
+import { describe, expect, it, vi } from 'vitest';
 import type { ProbeDeps } from './deps.js';
 import { createProbe } from './index.js';
+
+vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
+vi.mock('node:os', () => ({ loadavg: vi.fn(() => [0, 0, 0]), freemem: vi.fn(() => 0) }));
 
 const SYSCTL = `1
 total = 6144.00M  used = 5273.88M  free = 870.12M  (encrypted)
@@ -91,6 +96,15 @@ describe('createProbe', () => {
   });
 
   it('constructs with no deps without calling anything', () => {
-    expect(typeof createProbe()).toBe('object');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      expect(typeof createProbe()).toBe('object');
+      expect(execFile).not.toHaveBeenCalled();
+      expect(os.loadavg).not.toHaveBeenCalled();
+      expect(os.freemem).not.toHaveBeenCalled();
+      expect(now).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
   });
 });
