@@ -199,7 +199,8 @@ export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;
       <li>Cancelling, wait reporting and wait limits arrive with the <code>client</code> and <code>runner</code> units.</li>
       <li><code>src/scheduler/main.ts</code> calls <code>startDaemon(process.env)</code> and sets the exit code from its result.</li>
       <li><code>src/jobs/runner.ts</code> calls <code>runJob(process.argv[2], main)</code> and sets the exit code from its result.</li>
-      <li><code>DaemonDeps</code> is declared in <code>src/scheduler/daemon/index.ts</code> as an empty interface. The daemon unit gives it its fields.</li>
+      <li><code>DaemonDeps</code> is declared in <code>src/scheduler/daemon/index.ts</code> as an interface with one field, <code>paths: SchedulerPaths</code>. The daemon unit gives it the rest of its fields.</li>
+      <li>The one field is there because the repo's lint refuses an empty interface, and no lint rule is switched off for it.</li>
     </ul>
   </section>
 
