@@ -216,6 +216,35 @@ describe('the stall rule', () => {
     expect(h.records('forced')).toHaveLength(1);
   });
 
+  it('restarts the stall clock after a grant', async () => {
+    let allow = true;
+    const h = harness({
+      policy: fakePolicy((i: PolicyInput) =>
+        allow ? { admit: i.waiting[0]?.id ?? null } : { admit: null, recheckInMs: 1000 }
+      )
+    });
+    const a = h.client();
+    a.hello();
+    const ra = a.enqueue();
+    a.want(ra, 0);
+    expect(a.grants()).toHaveLength(1);
+    allow = false;
+    await h.advance(STALL_MS - 1000);
+    const rb = a.enqueue();
+    a.want(rb, 0);
+    // The machine is first seen empty with the second want waiting at this release.
+    a.send({
+      type: 'release',
+      grantId: 'g1',
+      outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+    });
+    expect(h.records('forced')).toEqual([]);
+    await h.advance(STALL_MS - 1000);
+    expect(h.records('forced')).toEqual([]);
+    await h.advance(1000);
+    expect(h.records('forced').map((f) => f.unitId)).toEqual([`${rb}:0:1`]);
+  });
+
   it('forces when the policy throws', async () => {
     const h = harness({
       policy: fakePolicy(() => {

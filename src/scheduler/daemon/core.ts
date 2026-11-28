@@ -10,6 +10,7 @@ import {
   type UnitSpec
 } from '../contract/index.js';
 import { admissionStep } from './admission.js';
+import { endGrant } from './grants.js';
 import {
   type ConnState,
   type CoreCtx,
@@ -204,6 +205,16 @@ export function createCore(deps: CoreDeps): Core {
         ctx.report('close failed', err);
       }
     }
+    // A grant with a holder pid outlives its connection; the tick ends it when the pid is gone.
+    const now = deps.now();
+    for (const grant of [...state.grants.values()]) {
+      if (grant.conn !== cs || grant.holderPid !== null) continue;
+      endGrant(ctx, grant, {
+        state: 'abandoned',
+        exitCode: null,
+        durationMs: now - grant.grantedAt
+      });
+    }
     changed();
   }
 
@@ -322,9 +333,11 @@ export function createCore(deps: CoreDeps): Core {
         return;
       }
       case 'release': {
-        if (!state.grants.has(message.grantId)) {
-          fail('unknown-grant', `unknown grant ${message.grantId}`);
-        }
+        const grant = state.grants.get(message.grantId);
+        if (grant === undefined) fail('unknown-grant', `unknown grant ${message.grantId}`);
+        const { coRan } = endGrant(ctx, grant, message.outcome);
+        ctx.send(cs, { type: 'released', grantId: grant.grantId, coRan });
+        changed();
         return;
       }
       case 'cancel': {

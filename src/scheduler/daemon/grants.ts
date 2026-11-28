@@ -1,4 +1,64 @@
+import type { LogRecord, UnitOutcome } from '../contract/index.js';
 import { telemetryPath, type CoreCtx, type GrantEntry, type RequestEntry } from './state.js';
+
+/**
+ * Ends a grant. It never throws and does not run the admission step; its caller does.
+ * Each part is tried on its own, so one failing leaves the others to run.
+ */
+export function endGrant(
+  ctx: CoreCtx,
+  grant: GrantEntry,
+  outcome: UnitOutcome
+): { coRan: boolean } {
+  const { state, deps } = ctx;
+  const path = telemetryPath(deps.paths, grant.grantId);
+  const coRan = grant.overlapped.size > 0;
+
+  try {
+    const records = deps.readTelemetry(path);
+    if (records.length > 0) {
+      deps.log.append({ v: 1, at: deps.now(), type: 'telemetry', grantId: grant.grantId, records });
+    }
+  } catch (err) {
+    ctx.report('telemetry failed', err);
+  }
+  try {
+    deps.removeFile(path);
+  } catch (err) {
+    ctx.report('telemetry removal failed', err);
+  }
+
+  const release: LogRecord = {
+    v: 1,
+    at: deps.now(),
+    type: 'release',
+    grantId: grant.grantId,
+    outcome,
+    coRan,
+    coRanWith: [...grant.overlapped.values()],
+    peakFootprintBytes: grant.peakFootprintBytes,
+    peakRssBytes: grant.peakRssBytes,
+    cpuMs: grant.cpuMs
+  };
+  try {
+    deps.log.append(release);
+  } catch (err) {
+    ctx.report('release record failed', err);
+  }
+  try {
+    state.history?.observe(grant.record);
+    state.history?.observe(release);
+  } catch (err) {
+    ctx.report('history failed', err);
+  }
+
+  state.grants.delete(grant.grantId);
+  grant.request.grantId = null;
+  if (grant.unitIndex === grant.request.spec.units.length - 1) {
+    grant.request.lastUnitReleased = true;
+  }
+  return { coRan };
+}
 
 /** Grants the request's pending want. The caller has checked that the request has one. */
 export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
