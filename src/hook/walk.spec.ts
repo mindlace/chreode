@@ -113,7 +113,9 @@ describe('walkCommand', () => {
     ['bash -c $X', '$X'],
     ['bash -c ./scripts/*.sh', './scripts/*.sh'],
     ['bash -c "a\\"b"', 'a"b'],
-    ['bash -c "\\$X"', '$X']
+    ['bash -c "\\$X"', '$X'],
+    [`bash -c "'"$X"'"`, `'$X'`],
+    ['bash -c "\\\\$X"', '\\$X']
   ])('gives the -c argument of %j the text %j', (source, text) => {
     expect(commandsOf(source)[0].words[2].text).toBe(text);
   });
