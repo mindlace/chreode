@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { defaultRun, resolveDeps, shareInFlight } from './deps.js';
+import { attempt, defaultRun, resolveDeps, shareInFlight, treesKey } from './deps.js';
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 
@@ -9,6 +9,10 @@ const mockExec = vi.mocked(execFile) as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   mockExec.mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('defaultRun', () => {
@@ -25,6 +29,15 @@ describe('defaultRun', () => {
     expect(call[1]).toEqual(['-x']);
     expect(call[2]).toMatchObject({ encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 ** 2 });
     expect(typeof call[call.length - 1]).toBe('function');
+  });
+
+  it('runs the command with LC_ALL set to C over an inherited value, keeping the rest', () => {
+    vi.stubEnv('LC_ALL', 'de_DE.UTF-8');
+    vi.stubEnv('PROBE_SPEC_INHERITED', 'kept');
+    const { call } = start();
+    const env = (call[2] as { env: NodeJS.ProcessEnv }).env;
+    expect(env.LC_ALL).toBe('C');
+    expect(env.PROBE_SPEC_INHERITED).toBe('kept');
   });
 
   it('resolves to stdout', async () => {
@@ -95,5 +108,55 @@ describe('shareInFlight', () => {
     await expect(a).rejects.toThrow('boom');
     shared(1);
     expect(fn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('attempt', () => {
+  it('resolves the value of the promise the thunk returns', async () => {
+    expect(await attempt(() => Promise.resolve('out'))).toBe('out');
+  });
+
+  it('gives null for a rejection', async () => {
+    expect(await attempt(() => Promise.reject(new Error('boom')))).toBeNull();
+  });
+
+  it('gives null for a synchronous throw', async () => {
+    expect(
+      await attempt(() => {
+        throw new Error('boom');
+      })
+    ).toBeNull();
+  });
+
+  it('calls the thunk synchronously', () => {
+    const fn = vi.fn(() => Promise.resolve('out'));
+    void attempt(fn);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('treesKey', () => {
+  const roots = [
+    { grantId: 'a', rootPid: 1, pgid: 1 },
+    { grantId: 'b', rootPid: 2, pgid: 2 }
+  ];
+
+  it('is equal for equal roots in a different array', () => {
+    expect(
+      treesKey(
+        roots.map((r) => ({ ...r })),
+        { footprint: true }
+      )
+    ).toBe(treesKey(roots, { footprint: true }));
+  });
+
+  it('differs for a different footprint', () => {
+    expect(treesKey(roots, { footprint: true })).not.toBe(treesKey(roots, { footprint: false }));
+  });
+
+  it('depends on the order of the roots', () => {
+    expect(treesKey([...roots].reverse(), { footprint: true })).not.toBe(
+      treesKey(roots, { footprint: true })
+    );
   });
 });

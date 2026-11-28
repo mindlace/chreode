@@ -210,6 +210,31 @@ describe('fakeSession', () => {
     await session.close();
     expect(session.closed).toBe(true);
   });
+
+  it('grants an acquire made after close like any other; closed stays true', async () => {
+    const session = fakeSession({ coRan: [false, true] });
+    const g1 = await session.acquire(0);
+    await session.close();
+    const g2 = await session.acquire(1, { attempt: 2, exclusive: true, maxWaitMs: 5 });
+    expect([g1.id, g2.id]).toEqual(['g1', 'g2']);
+    expect(session.acquired).toEqual([
+      { unitIndex: 0, attempt: 1, exclusive: false, maxWaitMs: null },
+      { unitIndex: 1, attempt: 2, exclusive: true, maxWaitMs: 5 }
+    ]);
+    expect(session.closed).toBe(true);
+    expect(await g1.release(PASSED)).toEqual({ coRan: false });
+    expect(await g2.release(PASSED)).toEqual({ coRan: true });
+    expect(session.closed).toBe(true);
+  });
+
+  it('rejects an acquire after close only when asked to with rejectAcquire', async () => {
+    const error = new Error('closed');
+    const session = fakeSession({ rejectAcquire: { at: 1, error } });
+    await session.acquire(0);
+    await session.close();
+    await expect(session.acquire(1)).rejects.toBe(error);
+    expect(session.closed).toBe(true);
+  });
 });
 
 describe('memoryJobs', () => {
@@ -380,5 +405,58 @@ describe('memoryJobs', () => {
     expect(ids({ active: true })).toEqual(['00000002', '00000003']);
     expect(ids({ cwd: '/repo', active: true })).toEqual(['00000003']);
     expect(ids({ cwd: '/re' })).toEqual([]);
+  });
+
+  it('watchJob resolves at once with the job as it is when its signal aborts', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    let done = false;
+    const watching = jobs
+      .watchJob('00000001', { ...watch, signal: controller.signal })
+      .then((record) => {
+        done = true;
+        return record;
+      });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    controller.abort();
+    const record = await watching;
+    expect(done).toBe(true);
+    expect(record).toMatchObject({ id: '00000001', state: 'running' });
+    expect(jobs.readJob('00000001')?.state).toBe('running');
+  });
+
+  it('watchJob with a signal that has already aborted resolves at once', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    controller.abort();
+    const record = await jobs.watchJob('00000001', { ...watch, signal: controller.signal });
+    expect(record).toMatchObject({ id: '00000001', state: 'running' });
+  });
+
+  it('a watcher resolved by its signal is not resolved again and other watchers still are', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    const aborted = jobs.watchJob('00000001', { ...watch, signal: controller.signal });
+    const other = jobs.watchJob('00000001', watch);
+    controller.abort();
+    expect((await aborted).state).toBe('running');
+    jobs.finish('00000001', { state: 'passed', exitCode: 0, finishedAt: 5 });
+    expect((await other).state).toBe('passed');
+    expect((await aborted).state).toBe('running');
+    controller.abort();
+  });
+
+  it('a signal that has not aborted does not stop finish from resolving the watcher', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    const watching = jobs.watchJob('00000001', { ...watch, signal: controller.signal });
+    jobs.finish('00000001', { state: 'passed', exitCode: 0 });
+    expect((await watching).state).toBe('passed');
+    controller.abort();
   });
 });
