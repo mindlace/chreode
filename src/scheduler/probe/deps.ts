@@ -8,13 +8,21 @@ export interface ProbeDeps {
   os: { loadavg(): number[]; freemem(): number };
 }
 
-/** execFile, utf8, timeout 5000 ms, maxBuffer 16 MiB; rejects on a non-zero exit. */
+/**
+ * execFile, utf8, timeout 5000 ms, maxBuffer 16 MiB; rejects on a non-zero exit. Runs with the
+ * process environment and LC_ALL=C so numbers print with a point; the parsers read C formats only.
+ */
 export const defaultRun: ProbeDeps['run'] = (file, args) =>
   new Promise((resolve, reject) => {
     execFile(
       file,
       [...args],
-      { encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 ** 2 },
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        maxBuffer: 16 * 1024 ** 2,
+        env: { ...process.env, LC_ALL: 'C' }
+      },
       (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout);

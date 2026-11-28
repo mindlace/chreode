@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { attempt, defaultRun, resolveDeps, shareInFlight, treesKey } from './deps.js';
 
@@ -9,6 +9,10 @@ const mockExec = vi.mocked(execFile) as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   mockExec.mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('defaultRun', () => {
@@ -25,6 +29,15 @@ describe('defaultRun', () => {
     expect(call[1]).toEqual(['-x']);
     expect(call[2]).toMatchObject({ encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 ** 2 });
     expect(typeof call[call.length - 1]).toBe('function');
+  });
+
+  it('runs the command with LC_ALL set to C over an inherited value, keeping the rest', () => {
+    vi.stubEnv('LC_ALL', 'de_DE.UTF-8');
+    vi.stubEnv('PROBE_SPEC_INHERITED', 'kept');
+    const { call } = start();
+    const env = (call[2] as { env: NodeJS.ProcessEnv }).env;
+    expect(env.LC_ALL).toBe('C');
+    expect(env.PROBE_SPEC_INHERITED).toBe('kept');
   });
 
   it('resolves to stdout', async () => {
