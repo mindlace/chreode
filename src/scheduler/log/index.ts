@@ -1,12 +1,8 @@
-import type { History, LogRecord, LogWriter } from '../contract/index.js';
+import type { History } from '../contract/index.js';
 
-export function openLog(_dir: string): LogWriter {
-  throw new Error('not implemented: openLog');
-}
-
-export function readLog(_dir: string, _opts?: { since?: number }): Iterable<LogRecord> {
-  throw new Error('not implemented: readLog');
-}
+export { openLog } from './writer.js';
+export { readLog } from './reader.js';
+export type { LogDeps } from './deps.js';
 
 export function loadHistory(_logDir: string, _opts?: { days?: number }): History {
   throw new Error('not implemented: loadHistory');
