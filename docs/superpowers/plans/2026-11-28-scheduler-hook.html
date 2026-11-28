@@ -198,7 +198,7 @@ export default defineConfig({ /* ... */ });</code></pre>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
@@ -411,6 +411,8 @@ export interface SimpleCommand {
   redirects: boolean;
   /** It sits inside a command substitution or a process substitution. */
   substituted: boolean;
+  /** The nesting depth it was found at, counted as the rules below say. */
+  depth: number;
 }
 
 export type Walk =
@@ -476,6 +478,7 @@ export function walkCommand(source: string, depth?: number): Walk;</code></pre>
           <li>Literals: for each of <code>'vitest' run</code>, <code>"vitest" run</code>, <code>vi\test run</code>, the first word's <code>literal</code> is <code>vitest</code>.</li>
           <li>Non-literals: for each of <code>$CMD</code>, <code>"$CMD"</code>, <code>${CMD}</code>, <code>$(which vitest)</code>, <code>"vi$X"</code>, <code>vi*</code>, the first command's first word has <code>literal</code> null.</li>
           <li>Redirections: <code>tsc > out.txt</code>, <code>tsc 2>&amp;1</code> and <code>> out.txt tsc</code> each give <code>redirects</code> true.</li>
+          <li><code>depth</code>: in <code>a; (b; echo $(c))</code> the depths of <code>a</code>, <code>b</code>, <code>echo</code> and <code>c</code> are 0, 1, 1 and 2; with <code>walkCommand('a', 7)</code> the depth of <code>a</code> is 7.</li>
           <li><code>substituted</code>: in <code>echo $(a)</code> it is false for <code>echo</code> and true for <code>a</code>; in <code>diff &lt;(a) x</code> it is true for <code>a</code>.</li>
           <li><code>sole</code>: true for <code>tsc --noEmit</code>, <code>FOO=1 tsc</code> and <code>tsc > x</code>; false for <code>a; b</code>, <code>a &amp;&amp; b</code>, <code>a | b</code>, <code>(a)</code>, <code>{ a; }</code>, <code>if a; then b; fi</code>, <code>! a</code>, <code>time a</code>, <code>a &amp;</code> and the empty string.</li>
           <li>Unparseable: <code>if true; then</code> and <code>echo $(if true; then)</code> give <code>{ parsed: false }</code>. Add the unterminated quote here only if step 1 showed it is reported.</li>
@@ -535,7 +538,7 @@ export function decideCommand(command: string, mediate: readonly MediatedCommand
       <li><code>inspect</code> walks the source and takes each simple command in order through <code>findProgram</code>.
         <ul>
           <li><code>hidden</code> adds a <code>hidden</code> finding.</li>
-          <li><code>shell</code> inspects the script as a command of its own, one level deeper than the command that holds it, and adds its findings in place. Every match found that way has <code>simple</code> false. If that script does not parse or is too deep, the whole inspection is not analysed.</li>
+          <li><code>shell</code> inspects the script as a command of its own, walked with <code>depth</code> one more than the <code>depth</code> of the command that holds it, and adds its findings in place. Every match found that way has <code>simple</code> false. If that script does not parse or is too deep, the whole inspection is not analysed.</li>
           <li><code>found</code> is matched against the list. The program <code>chreode</code> matches nothing. Otherwise the first entry in list order matches when its <code>match</code> is one word equal to the program, or is <code>npm run X</code> with <code>X</code> equal to the script. An entry of any other shape matches nothing.</li>
           <li>A match is <code>simple</code> when the walk's <code>sole</code> is true and the command has no leading assignment, no redirection, is not substituted, and its program's <code>shellWord</code> is false.</li>
         </ul>
