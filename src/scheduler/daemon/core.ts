@@ -186,17 +186,17 @@ export function createCore(deps: CoreDeps): Core {
     if (!cs.open) return;
     cs.open = false;
     state.conns.delete(cs);
-    try {
-      for (const request of state.requests.filter((r) => r.conn === cs)) {
-        state.requests.splice(state.requests.indexOf(request), 1);
-        const finished =
-          request.lastUnitReleased && request.want === null && request.grantId === null;
-        if (!finished) {
-          append({ type: 'cancel', requestId: request.spec.requestId, cause: 'disconnect' });
-        }
+    const removed = state.requests.filter((r) => r.conn === cs);
+    state.requests = state.requests.filter((r) => r.conn !== cs);
+    for (const request of removed) {
+      const finished =
+        request.lastUnitReleased && request.want === null && request.grantId === null;
+      if (finished) continue;
+      try {
+        append({ type: 'cancel', requestId: request.spec.requestId, cause: 'disconnect' });
+      } catch (err) {
+        ctx.report('close failed', err);
       }
-    } catch (err) {
-      ctx.report('close failed', err);
     }
     changed();
   }

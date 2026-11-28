@@ -272,6 +272,34 @@ describe('core messages', () => {
     expect(lastStatus(c.sent).waiting).toEqual([]);
   });
 
+  it('removes every request of a closed connection when a cancel record fails to log', () => {
+    const h = harness();
+    const c = h.client();
+    c.hello();
+    c.enqueue();
+    c.enqueue();
+    const append = h.log.append.bind(h.log);
+    let thrown = false;
+    h.log.append = (record) => {
+      if (record.type === 'cancel' && !thrown) {
+        thrown = true;
+        throw new Error('disk full');
+      }
+      append(record);
+    };
+    c.drop();
+    expect(h.errors).toHaveLength(1);
+    expect(h.records('cancel')).toHaveLength(1);
+    const other = h.client();
+    other.hello();
+    other.send({ type: 'status' });
+    expect(lastStatus(other.sent).waiting).toEqual([]);
+    c.take();
+    other.take();
+    other.enqueue(undefined, { requestId: 'r1' });
+    expect(other.sent).toEqual([]);
+  });
+
   it('reports a send that throws and carries on', () => {
     const h = harness();
     h.core
