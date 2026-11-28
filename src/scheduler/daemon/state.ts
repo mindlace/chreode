@@ -79,6 +79,7 @@ export interface CoreState {
   idleSince: number | null;
   recheck: { cancel(): void } | null; // the admission step's one recheck timer
   lastDecision: LoggedDecision | null; // the decision last logged
+  stallSince: number | null; // when the machine was first seen empty with a candidate waiting
 }
 
 export interface CoreCtx {

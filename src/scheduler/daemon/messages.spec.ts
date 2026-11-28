@@ -315,4 +315,44 @@ describe('core messages', () => {
     next.hello();
     expect(next.sent).toEqual([expect.objectContaining({ type: 'welcome' })]);
   });
+
+  it("answers a want and a cancel that name another connection's request with unknown-request", () => {
+    const h = harness({ ready: false });
+    const owner = h.client();
+    owner.hello();
+    const other = h.client();
+    other.hello();
+    const r = owner.enqueue();
+    owner.want(r, 0);
+    owner.take();
+    other.take();
+    other.want(r, 0);
+    other.send({ type: 'cancel', requestId: r });
+    expect(other.sent).toEqual([
+      { type: 'error', code: 'unknown-request', message: expect.any(String) },
+      { type: 'error', code: 'unknown-request', message: expect.any(String) }
+    ]);
+    expect(owner.sent).toEqual([]);
+    owner.send({ type: 'status' });
+    expect(lastStatus(owner.sent).waiting).toHaveLength(1);
+  });
+
+  it('answers a want with attempt 3 with bad-message and leaves no pending want', () => {
+    const h = harness({ ready: false });
+    const c = h.client();
+    c.hello();
+    const r = c.enqueue();
+    c.take();
+    c.send({
+      type: 'want',
+      requestId: r,
+      unitIndex: 0,
+      attempt: 3,
+      exclusive: false,
+      holderPid: null
+    });
+    expect(c.sent).toEqual([{ type: 'error', code: 'bad-message', message: expect.any(String) }]);
+    c.send({ type: 'status' });
+    expect(lastStatus(c.sent).waiting).toEqual([]);
+  });
 });

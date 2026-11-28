@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import type {
-  PolicyDecision,
-  PolicyInput,
-  RunningUnit,
-  WaitingUnit,
-  WaitReason
+import {
+  STALL_MS,
+  type PolicyDecision,
+  type PolicyInput,
+  type RunningUnit,
+  type WaitingUnit,
+  type WaitReason
 } from '../contract/index.js';
 import { makeGrant } from './grants.js';
 import { waitingId, type CoreCtx, type RequestEntry } from './state.js';
@@ -46,6 +47,24 @@ function sharedHold(ctx: CoreCtx, request: RequestEntry): WaitReason | null {
   return null;
 }
 
+/** Step 1: the first pending attempt-2 want runs alone, and the policy is not asked. */
+function rerunStep(ctx: CoreCtx, rerun: RequestEntry): void {
+  const { state } = ctx;
+  if (state.grants.size === 0) {
+    // Its grant is exclusive, whatever the want said.
+    (rerun.want as NonNullable<RequestEntry['want']>).exclusive = true;
+    makeGrant(ctx, rerun);
+    state.stallSince = null;
+  }
+  const running = state.grants.size;
+  const first = state.requests.find((r) => r.want?.attempt === 2);
+  for (const r of state.requests) {
+    if (r.want === null) continue;
+    const role = r === first ? 'self' : 'other';
+    giveReason(ctx, r, { kind: 'exclusive', role, running });
+  }
+}
+
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   const history = state.history;
@@ -58,7 +77,16 @@ export function admissionStep(ctx: CoreCtx): void {
       const want = r.want as NonNullable<RequestEntry['want']>;
       return { id: waitingId(r.spec.requestId, want.unitIndex, want.attempt), request: r };
     });
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) {
+    state.stallSince = null;
+    return;
+  }
+
+  const rerun = state.requests.find((r) => r.want?.attempt === 2);
+  if (rerun !== undefined) {
+    rerunStep(ctx, rerun);
+    return;
+  }
 
   const held = state.grants.size;
   const others: WaitReason = { kind: 'exclusive', role: 'other', running: held };
@@ -87,6 +115,9 @@ export function admissionStep(ctx: CoreCtx): void {
       candidates = candidates.slice(0, at);
     }
   }
+
+  // The stall note: the machine is empty and a candidate waits.
+  if (held === 0 && state.stallSince === null) state.stallSince = deps.now();
 
   // Step 7: ask the policy.
   const running: RunningUnit[] = [...state.grants.values()].map((g) => ({
@@ -153,7 +184,10 @@ export function admissionStep(ctx: CoreCtx): void {
     }
     // Step 9: grant the named unit.
     const chosen = candidates.find((c) => c.id === decision?.admit);
-    if (chosen !== undefined) makeGrant(ctx, chosen.request);
+    if (chosen !== undefined) {
+      makeGrant(ctx, chosen.request);
+      state.stallSince = null;
+    }
 
     // Step 10: the next step.
     state.recheck = deps.setTimer(() => {
@@ -164,5 +198,24 @@ export function admissionStep(ctx: CoreCtx): void {
         ctx.report('admission failed', err);
       }
     }, decision.recheckInMs);
+  }
+
+  // The stall rule: an empty machine and a policy that admitted nothing for STALL_MS.
+  const first = candidates[0];
+  if (
+    first !== undefined &&
+    state.grants.size === 0 &&
+    state.stallSince !== null &&
+    deps.now() - state.stallSince >= STALL_MS
+  ) {
+    deps.log.append({
+      v: 1,
+      at: deps.now(),
+      type: 'forced',
+      unitId: first.id,
+      rule: 'empty-machine'
+    });
+    makeGrant(ctx, first.request);
+    state.stallSince = null;
   }
 }
