@@ -89,6 +89,15 @@ describe('retire', () => {
     ]);
   });
 
+  it('retires on a higher-protocol hello whose other fields it does not know', async () => {
+    const h = harness();
+    const a = h.client();
+    a.send({ type: 'hello', protocol: PROTOCOL + 1, extra: { future: true }, chreodeVersion: 7 });
+    expect(a.sent).toEqual([{ type: 'retiring' }]);
+    expect(a.closed).toBe(true);
+    await expect(h.core.stopped).resolves.toBe('retired');
+  });
+
   it("a retiring core with a request stops when that request's connection closes", async () => {
     const h = harness();
     const a = h.client();

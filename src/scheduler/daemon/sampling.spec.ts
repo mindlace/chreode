@@ -374,6 +374,20 @@ describe('sampling', () => {
     expect(b.sent.some((m) => m.type === 'released')).toBe(false);
   });
 
+  it('sends no released when a holder-pid grant ends as exited on an open connection', async () => {
+    const h = harness();
+    const a = h.client();
+    a.hello();
+    h.alive.add(777);
+    a.want(a.enqueue(), 0, { holderPid: 777 });
+    a.take();
+    h.alive.delete(777);
+    await h.advance(2000);
+    expect(h.records('release')[0]?.outcome.state).toBe('exited');
+    expect(a.closed).toBe(false);
+    expect(a.sent.some((m) => m.type === 'released')).toBe(false);
+  });
+
   it("keeps a grant's tree root when another connection sends started for it", async () => {
     const rec = recordingProbe();
     const h = harness({ probe: rec.probe });
