@@ -71,3 +71,6 @@ export function queryStatus(_deps?: Partial<SessionDeps>): Promise<SchedulerStat
 export const stopCommand: CommandFn<Record<string, never>> = () => {
   throw new Error('not implemented: stopCommand');
 };
+
+export { resolveDeps, type ClientDeps } from './deps.js';
+export type { Channel, Transport } from './transport.js';
