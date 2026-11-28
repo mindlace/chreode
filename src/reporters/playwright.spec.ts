@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestCase, TestResult } from 'playwright/types/testReporter';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlakeEvent } from '../flakes/log.js';
 import type { TelemetryRecord } from '../scheduler/contract/index.js';
 import type { FlakeReporterOptions } from './options.js';
@@ -32,6 +32,11 @@ function collect(options: FlakeReporterOptions = {}) {
   const reporter = new PlaywrightFlakeReporter({ ...options, append: (e) => void events.push(e) });
   return { events, reporter };
 }
+
+beforeEach(() => {
+  // Keep reporter specs out of any CHREODE_TELEMETRY inherited from a gated run.
+  vi.stubEnv('CHREODE_TELEMETRY', '');
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -114,7 +114,6 @@ describe('readTelemetry', () => {
 
   it('skips a truncated last line and blank lines', () => {
     const path = join(tmp, 't.jsonl');
-    mkdirSync(tmp, { recursive: true });
     writeFileSync(path, `${JSON.stringify(r1)}\n\n${JSON.stringify(r2)}\n{"type":"fi`);
     expect(readTelemetry(path)).toEqual([r1, r2]);
   });
