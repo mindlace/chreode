@@ -56,6 +56,38 @@ function compute(samples: readonly Sample[]): UnitEstimate | null {
   };
 }
 
+type Grant = Extract<LogRecord, { type: 'grant' }>;
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isNumberOrNull = (v: unknown): boolean => v === null || isNumber(v);
+
+function isCompleteGrant(r: Grant): boolean {
+  const unit: unknown = r.unit;
+  const key = isObject(unit) ? unit.key : undefined;
+  return (
+    typeof r.grantId === 'string' &&
+    isObject(key) &&
+    typeof key.repo === 'string' &&
+    typeof key.label === 'string' &&
+    typeof key.variant === 'string'
+  );
+}
+
+function isCompleteRelease(r: Release): boolean {
+  const outcome: unknown = r.outcome;
+  return (
+    typeof r.grantId === 'string' &&
+    isObject(outcome) &&
+    typeof outcome.state === 'string' &&
+    isNumber(outcome.durationMs) &&
+    typeof r.coRan === 'boolean' &&
+    isNumberOrNull(r.peakFootprintBytes) &&
+    isNumberOrNull(r.peakRssBytes) &&
+    isNumberOrNull(r.cpuMs)
+  );
+}
+
 const keyString = (k: UnitKey): string => JSON.stringify([k.repo, k.label, k.variant]);
 
 export function createHistory(): History {
@@ -65,10 +97,11 @@ export function createHistory(): History {
   return {
     observe(record) {
       if (record.type === 'grant') {
+        if (!isCompleteGrant(record)) return;
         grants.set(record.grantId, record.unit.key);
         return;
       }
-      if (record.type !== 'release') return;
+      if (record.type !== 'release' || !isCompleteRelease(record)) return;
       const key = grants.get(record.grantId);
       if (key === undefined) return;
       grants.delete(record.grantId);

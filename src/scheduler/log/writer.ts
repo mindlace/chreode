@@ -8,17 +8,22 @@ export function openLog(dir: string, deps?: Partial<LogDeps>): LogWriter {
   let reported = false;
   return {
     append(record: LogRecord): void {
-      const file = join(dir, utcDay(record.at) + '.jsonl');
+      let file = dir;
       try {
+        file = join(dir, utcDay(record.at) + '.jsonl');
         if (!written) fs.mkdirSync(dir, { recursive: true });
         fs.appendFileSync(file, JSON.stringify(record) + '\n');
         written = true;
       } catch (e) {
         if (reported) return;
         reported = true;
-        error(
-          `[chreode] scheduler log: cannot write ${file}: ${e instanceof Error ? e.message : String(e)}`
-        );
+        try {
+          error(
+            `[chreode] scheduler log: cannot write ${file}: ${e instanceof Error ? e.message : String(e)}`
+          );
+        } catch {
+          // append never throws, even when the error sink does
+        }
       }
     },
     close(): Promise<void> {

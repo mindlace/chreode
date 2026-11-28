@@ -46,10 +46,18 @@ const config: ChreodeConfig = {
         path: 'src/timing/**/*.spec.ts',
         rule: 'skip',
         reason: 'rule fixtures: banned text as data'
+      },
+      {
+        path: 'test/integration/scheduler.spec.ts',
+        rule: 'timeout-raise',
+        reason: 'end-to-end cases start real scheduler, job runner and watcher processes'
       }
     ]
   },
-  afterMerge: 'npx -y npm@11.21.0 ci'
+  afterMerge: 'npx -y npm@11.21.0 ci',
+  // tsc is not mediated here: its script cannot be wrapped while chreode is not installed in
+  // its own node_modules, and a redirect to an unwrapped script would mislead.
+  mediate: [{ match: 'vitest', use: 'npm test' }]
 };
 
 export default config;
