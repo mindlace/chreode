@@ -694,6 +694,9 @@ describe('runSignoffReport', () => {
     expect(report.exitCode).toBe(1);
     expect(report.steps).toHaveLength(1);
     expect(h.events).toEqual(['open', 'run lint', 'close']);
+    expect(h.errors).toEqual([
+      '[chreode] signoff was cancelled before the push; nothing was pushed or posted'
+    ]);
   });
 
   it('cancelled while waiting for the first grant reports an interrupted step', async () => {
