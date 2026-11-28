@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { MachineLock } from '../../lock/machine-lock.js';
-import type { UnitOutcome } from '../contract/index.js';
+import type { UnitOutcome, UnitSpec } from '../contract/index.js';
+import { SchedulerCancelled } from '../contract/session.js';
+import { fakeScheduler, flush, manualClock, testDeps } from './fake-scheduler.js';
 import { openSession } from './index.js';
 
 const REQUEST = { origin: 'check' as const, units: [] };
 const PASSED: UnitOutcome = { state: 'passed', exitCode: 0, durationMs: 1 };
+
+/** An environment under which the scheduler is disabled, so no socket is ever tried. */
+const DISABLED = { CHREODE_NO_SCHEDULER: '1' };
 
 function harness(env: NodeJS.ProcessEnv, failWith?: Error) {
   const events: string[] = [];
@@ -31,9 +36,9 @@ function harness(env: NodeJS.ProcessEnv, failWith?: Error) {
   return { events, paths, logs, waits, deps };
 }
 
-describe('openSession (serial stand-in)', () => {
+describe('openSession (serial and inherited sessions)', () => {
   it('asks for the lock at leaderLock, takes it once, and releases it on close', async () => {
-    const h = harness({ CHREODE_SCHEDULER_DIR: '/s' });
+    const h = harness({ CHREODE_SCHEDULER_DIR: '/s', ...DISABLED });
     const session = await openSession(REQUEST, h.deps);
     expect(session.mode).toBe('serial-fallback');
     expect(h.events).toEqual([]);
@@ -55,7 +60,7 @@ describe('openSession (serial stand-in)', () => {
   });
 
   it('gives serial grants the id serial and CHREODE_GRANT=serial', async () => {
-    const session = await openSession(REQUEST, harness({}).deps);
+    const session = await openSession(REQUEST, harness(DISABLED).deps);
     const grants = [await session.acquire(0), await session.acquire(1)];
     expect(grants.map((g) => [g.id, g.env])).toEqual([
       ['serial', { CHREODE_GRANT: 'serial' }],
@@ -64,16 +69,16 @@ describe('openSession (serial stand-in)', () => {
   });
 
   it('releases nothing when closed before any acquire', async () => {
-    const h = harness({});
+    const h = harness(DISABLED);
     await (await openSession(REQUEST, h.deps)).close();
     expect(h.events).toEqual([]);
   });
 
-  it('is serial whatever schedulerEnabled says, and logs and reports nothing of its own', async () => {
+  it('is serial when the scheduler is disabled, and logs and reports nothing of its own', async () => {
     for (const env of [
-      { CHREODE_SCHEDULER_DIR: '/s' },
-      { CHREODE_NO_SCHEDULER: '1' },
-      { CHREODE_GRANT: '' }
+      { CHREODE_SCHEDULER_DIR: '/s', ...DISABLED },
+      DISABLED,
+      { CHREODE_GRANT: '', ...DISABLED }
     ]) {
       const h = harness(env);
       const session = await openSession(REQUEST, h.deps);
@@ -97,10 +102,154 @@ describe('openSession (serial stand-in)', () => {
 
   it("rejects an acquire with the lock's own error, and close then releases nothing", async () => {
     const error = new Error('timed out waiting for the signoff lock');
-    const h = harness({}, error);
+    const h = harness(DISABLED, error);
     const session = await openSession(REQUEST, h.deps);
     await expect(session.acquire(0)).rejects.toBe(error);
     await session.close();
     expect(h.events).toEqual([]);
+  });
+});
+
+function unit(label: string): UnitSpec {
+  return {
+    key: { repo: 'acme/app', label, variant: '' },
+    cwd: '/work/app',
+    command: `npm run ${label}`,
+    holds: []
+  };
+}
+
+const request = { origin: 'signoff' as const, units: [unit('unit'), unit('e2e')] };
+
+function setup(over: Parameters<typeof testDeps>[2] = {}) {
+  const sched = fakeScheduler();
+  const clock = manualClock();
+  return { sched, clock, deps: testDeps(sched, clock, over) };
+}
+
+describe('openSession', () => {
+  it('returns an inherited session when CHREODE_GRANT is set', async () => {
+    const { sched, deps } = setup({
+      env: { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_GRANT: 'g7' }
+    });
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('inherited');
+    expect(sched.connectCalls).toEqual([]);
+  });
+
+  it('does not treat an empty CHREODE_GRANT as a grant', async () => {
+    const { sched, deps } = setup({ env: { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_GRANT: '' } });
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('scheduled');
+    expect(sched.connectCalls).toEqual(['/tmp/s/sock']);
+  });
+
+  it('goes serial without a word when the scheduler is disabled', async () => {
+    const { sched, deps } = setup({
+      env: { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_NO_SCHEDULER: '1' }
+    });
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('serial-fallback');
+    expect([sched.connectCalls, deps.spawned, deps.logs]).toEqual([[], [], []]);
+  });
+
+  it('enqueues under a new id and returns a scheduled session', async () => {
+    const { sched, deps } = setup();
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('scheduled');
+    expect(sched.last().received[0]).toEqual({
+      type: 'hello',
+      protocol: 1,
+      chreodeVersion: '9.9.9',
+      pid: 100
+    });
+    expect(sched.last().received[1]).toEqual({
+      type: 'enqueue',
+      request: { requestId: 'r1', origin: 'signoff', jobId: null, units: request.units }
+    });
+    expect(deps.logs).toEqual([]);
+  });
+
+  it('takes jobId from CHREODE_JOB', async () => {
+    const jobIds: (string | null)[] = [];
+    for (const job of ['j-9', '']) {
+      const { sched, deps } = setup({ env: { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_JOB: job } });
+      await openSession(request, deps);
+      const enqueue = sched.last().received[1];
+      if (enqueue.type !== 'enqueue') throw new Error(`expected enqueue, got ${enqueue.type}`);
+      jobIds.push(enqueue.request.jobId);
+    }
+    expect(jobIds).toEqual(['j-9', null]);
+  });
+
+  it('falls back with one line when the scheduler does not start', async () => {
+    const { sched, clock, deps } = setup();
+    sched.listening = false;
+    const opening = openSession(request, deps);
+    await flush();
+    await clock.advance(10_000);
+    const session = await opening;
+    expect(session.mode).toBe('serial-fallback');
+    expect(deps.logs).toEqual([
+      '[chreode] scheduler unavailable (it did not start within 10 s); running serially'
+    ]);
+  });
+
+  it('falls back with one line when hello is not answered', async () => {
+    const { sched, clock, deps } = setup();
+    sched.respond = () => {};
+    const opening = openSession(request, deps);
+    await flush();
+    await clock.advance(5_000);
+    const session = await opening;
+    expect(session.mode).toBe('serial-fallback');
+    expect(deps.logs).toEqual([
+      '[chreode] scheduler unavailable (it did not answer within 5 s); running serially'
+    ]);
+  });
+
+  it('falls back when the scheduler is still retiring after maxWaitMs', async () => {
+    const { sched, clock, deps } = setup({ maxWaitMs: 6_000 });
+    sched.respond = (message, conn) => {
+      if (message.type === 'hello') conn.send({ type: 'retiring' });
+    };
+    const opening = openSession(request, deps);
+    await flush();
+    await clock.advance(6_000);
+    const session = await opening;
+    expect(session.mode).toBe('serial-fallback');
+    expect(deps.logs).toEqual([
+      '[chreode] scheduler unavailable (it was still retiring after the wait limit); running serially'
+    ]);
+  });
+
+  it('falls back when spawnScheduler throws, without rejecting', async () => {
+    const { sched, deps } = setup({
+      spawnScheduler: () => {
+        throw new Error('EACCES');
+      }
+    });
+    sched.listening = false;
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('serial-fallback');
+    expect(deps.logs).toEqual([
+      '[chreode] scheduler unavailable (it could not be started: EACCES); running serially'
+    ]);
+  });
+
+  it('resolves even when the signal is already aborted; the first acquire rejects', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { sched, deps } = setup({ signal: controller.signal });
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('scheduled');
+    await expect(session.acquire(0)).rejects.toBeInstanceOf(SchedulerCancelled);
+    expect(sched.last().received.at(-1)).toEqual({ type: 'cancel', requestId: 'r1' });
+    expect(sched.last().closedByClient).toBe(true);
+  });
+
+  it('gives real defaults for the fields a caller leaves out', async () => {
+    const session = await openSession(request, { env: { CHREODE_GRANT: 'g' } });
+    expect(session.mode).toBe('inherited');
   });
 });
