@@ -133,7 +133,7 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
         <li>Read <code>--wait</code> with <code>parseDuration</code>. A bad value writes the error and returns 1, before anything is submitted.</li>
         <li>Build the job spec.</li>
         <li>Submit it.</li>
-        <li>If the submission rejects with <code>JobRefused</code>, write its message to stderr and return 1.</li>
+        <li>If the submission rejects with <code>JobRefused</code>, write its message to stderr as a <code>[chreode]</code> line and return 1. The message itself comes without the prefix.</li>
         <li>If it rejects with anything else, write the third line below to stderr and return <code>inline</code>.</li>
         <li>Write one line to stderr saying the job was submitted or joined.</li>
         <li>Return <code>deps.watchToEnd</code> with the job id, the wait limit or null, and <code>json</code> set to <code>report</code> when <code>--json</code> was given.</li>

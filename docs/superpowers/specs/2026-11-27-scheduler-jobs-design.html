@@ -84,7 +84,7 @@ export const START_SLACK_MS = 5_000;</code></pre>
       <li>Delete every job directory whose record finished more than <code>JOB_RETENTION_MS</code> ago, and every one whose job reads <code>lost</code> and was created more than <code>JOB_RETENTION_MS</code> ago. A lost job never gets a <code>finishedAt</code>.</li>
       <li>List the active jobs.</li>
       <li>For a <code>signoff</code> or <code>check</code>: if an active job has the same kind, cwd, argv and head, release the lock and return it with <code>joined</code> true.</li>
-      <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with a <code>JobRefused</code> whose message names that job's id and kind.</li>
+      <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with a <code>JobRefused</code> whose message names that job's id and kind. It is the first text below.</li>
       <li>Create the job directory, write the record with state <code>queued</code> and a null <code>runnerPid</code>, create an empty <code>output.log</code>, and start the job runner.</li>
       <li>Write the runner's pid, as decimal text, to <code>runner.pid</code> in the job directory.</li>
       <li>Release the lock and return the job with <code>joined</code> false and the runner's pid as its <code>runnerPid</code>.</li>
@@ -102,6 +102,8 @@ export const START_SLACK_MS = 5_000;</code></pre>
       <li>Two <code>argv</code> arrays are the same when they have the same strings in the same order.</li>
       <li>A new id that already names a directory is drawn again.</li>
       <li><code>JobRefused</code> is thrown by step 6 and by nothing else.</li>
+      <li>No error this unit throws has <code>[chreode]</code> at the start of its message: not the refusal, not "no such job", not the lock, spawn and signal errors. Whoever prints an error's message writes it as <code>[chreode] </code> followed by the message, so the prefix appears once.</li>
+      <li>Step 3 is housekeeping and never fails a submission. A directory that cannot be removed is left where it is, the rest are still looked at, and the submission carries on. The next submission tries again.</li>
       <li>When any step throws something else, <code>submitJob</code> undoes what it did and rejects with that error.</li>
       <li>Undoing means, in order: send <code>SIGKILL</code> to the job runner if step 7 started one, remove the job directory if step 7 created it, and release the lock if it is held.</li>
       <li>Each part of the undoing is attempted even when an earlier part throws. The rejection carries the first error, not one from the undoing.</li>
@@ -124,6 +126,7 @@ child.on('error', () => {});
 child.unref();
 if (child.pid === undefined) throw new Error('could not start the job runner');
 return child.pid;</code></pre>
+    <pre><code data-lang="text">job &lt;id&gt; (&lt;kind&gt;) is already active in this worktree; wait for it with: npx chreode wait &lt;id&gt;</code></pre>
     <pre><code data-lang="text">could not start the job runner</code></pre>
     <pre><code data-lang="ts">// the default lock
 export const SUBMIT_LOCK_POLL_MS = 50;
@@ -163,6 +166,7 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>Finishing writes <code>exitCode</code>, <code>finishedAt</code> and a null <code>waitingFor</code>.</li>
       <li>Every record write goes to <code>job.json.tmp</code> and is renamed over <code>job.json</code>.</li>
       <li>From step 3 on, the runner is the only process that writes <code>job.json</code>.</li>
+      <li>The error of a rejecting <code>main</code> can come from any part of chreode, and some of those messages already start with <code>[chreode]</code>. The runner prints such a message as it is, and puts <code>[chreode] </code> before any other.</li>
       <li><code>runner.start</code> is written once, before the record first reads <code>running</code>, and only by the runner. A record that reads <code>running</code> therefore always has its <code>runner.start</code> beside it, where the start time could be read at all.</li>
       <li>If <code>runner.start</code> cannot be written, the runner carries on without it. The job is then told from another process by its pid alone.</li>
     </ul>
@@ -183,7 +187,10 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
   <section id="sec-watch">
     <h2>Watching</h2>
     <ul>
-      <li><code>watchJob</code> rejects when the job does not exist.</li>
+      <li>A job id is eight hex characters, digits and the lowercase letters <code>a</code> to <code>f</code>. An id of any other form names no job: the store never joins it onto <code>jobsDir</code> and never opens a file for it.</li>
+      <li>For such an id <code>readJob</code> gives null, and <code>watchJob</code> and <code>cancelJob</code> reject as for a job that does not exist. <code>listJobs</code> passes over a directory entry whose name is not a job id.</li>
+      <li>An id typed at the command line, such as <code>../x</code>, therefore cannot make chreode read a record or signal a pid outside the job store.</li>
+      <li><code>watchJob</code> rejects when the job does not exist. The message is <code>no such job: &lt;id&gt;</code>, the same for <code>cancelJob</code>.</li>
       <li>It copies <code>output.log</code> to <code>opts.out</code> from the first byte.</li>
       <li>It then checks every 250 ms for more output and for a change of state.</li>
       <li>When the job is in a final state, it copies what remains of the output and resolves with the record.</li>
@@ -303,6 +310,9 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
     <ul>
       <li>Submit: a new job, a join, the per-worktree refusal, <code>run</code> jobs never joining, retention cleanup, an id collision.</li>
       <li>Submit failing: the refusal is a <code>JobRefused</code>; a jobs directory that cannot be created, a runner that cannot be started and a <code>runner.pid</code> that cannot be written each reject with the original error, leave no job directory and no live runner, and release the lock.</li>
+      <li>Messages: the refusal, "no such job" and every other error this unit throws start with no <code>[chreode]</code>; the runner prints a rejecting <code>main</code>'s message with one prefix, whether or not the message came with one.</li>
+      <li>A retention sweep whose <code>rmSync</code> throws for one expired directory: the other expired directories are removed and the submission succeeds.</li>
+      <li>An id that is not eight hex characters, <code>../x</code> among them: <code>readJob</code> gives null without touching the file system, and <code>watchJob</code> and <code>cancelJob</code> reject with "no such job"; <code>listJobs</code> passes over an entry named <code>submit.lock</code>.</li>
       <li>The submit lock: with an injected <code>lock</code> whose <code>acquire</code> rejects, <code>submitJob</code> rejects with the "could not take the job store's lock" message and that error as its cause, is not a <code>JobRefused</code>, and creates no directory and starts no runner.</li>
       <li>The default <code>lock</code>, on a path in a temporary directory that the test already holds: a second <code>acquire</code> writes nothing to stdout or stderr while it waits, and resolves once the first is released. The test waits on the release, not on a time.</li>
       <li>The default <code>spawnRunner</code>, with a child that has no pid: it throws the "could not start the job runner" error, and the child has an <code>error</code> listener, so an <code>error</code> event emitted on it afterwards is not unhandled. With a child that has a pid, it returns the pid.</li>
