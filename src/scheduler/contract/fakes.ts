@@ -7,9 +7,12 @@ import type {
   PolicyDecision,
   PolicyInput,
   Probe,
+  Session,
+  SessionMode,
   TreeSample,
   UnitEstimate,
-  UnitKey
+  UnitKey,
+  UnitOutcome
 } from './index.js';
 
 const idle: MachineSample = {
@@ -85,4 +88,69 @@ export function fakeHistory(
       observed.push(record);
     }
   };
+}
+
+export interface FakeSession extends Session {
+  acquired: { unitIndex: number; attempt: 1 | 2; exclusive: boolean; maxWaitMs: number | null }[];
+  started: { grantId: string; rootPid: number; pgid: number | null }[];
+  released: { grantId: string; outcome: UnitOutcome }[];
+  closed: boolean;
+}
+
+export interface FakeSessionOptions {
+  mode?: SessionMode;
+  coRan?: boolean[];
+  env?: Record<string, string>;
+  rejectAcquire?: { at: number; error: Error };
+  onWait?: (text: string | null) => void;
+  waits?: string[];
+}
+
+/** A session that grants every acquire at once and records what was asked of it. */
+export function fakeSession(opts: FakeSessionOptions = {}): FakeSession {
+  let releases = 0;
+  let acquires = 0;
+  let grants = 0;
+  const session: FakeSession = {
+    mode: opts.mode ?? 'scheduled',
+    acquired: [],
+    started: [],
+    released: [],
+    closed: false,
+    acquire: (unitIndex, acquireOpts) => {
+      const at = acquires;
+      acquires += 1;
+      session.acquired.push({
+        unitIndex,
+        attempt: acquireOpts?.attempt ?? 1,
+        exclusive: acquireOpts?.exclusive ?? false,
+        maxWaitMs: acquireOpts?.maxWaitMs ?? null
+      });
+      if (opts.rejectAcquire !== undefined && opts.rejectAcquire.at === at) {
+        return Promise.reject(opts.rejectAcquire.error);
+      }
+      for (const text of opts.waits ?? []) opts.onWait?.(text);
+      if (opts.waits !== undefined && opts.waits.length > 0) opts.onWait?.(null);
+      grants += 1;
+      const id = `g${grants}`;
+      return Promise.resolve({
+        id,
+        env: { ...opts.env },
+        started: (rootPid, pgid) => {
+          session.started.push({ grantId: id, rootPid, pgid });
+        },
+        release: (outcome) => {
+          session.released.push({ grantId: id, outcome });
+          const coRan = opts.coRan?.[releases] ?? false;
+          releases += 1;
+          return Promise.resolve({ coRan });
+        }
+      });
+    },
+    close: () => {
+      session.closed = true;
+      return Promise.resolve();
+    }
+  };
+  return session;
 }
