@@ -1,0 +1,342 @@
+<article>
+  <header>
+    <h1>chreode status Implementation Plan</h1>
+    <p>Fills <code>statusCommand</code>: the S2 <code>SchedulerStatus</code> printed as text or JSON.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <dl>
+      <dt>Goal</dt><dd>Replace the <code>statusCommand</code> stub in <code>src/status/index.ts</code> with the real command: no-scheduler line, <code>--json</code>, and the three-block text form.</dd>
+      <dt>Architecture</dt><dd>A pure formatter <code>formatStatus(status, now)</code> in <code>src/status/format.ts</code> turns a <code>SchedulerStatus</code> into text; <code>statusCommand</code> in <code>src/status/index.ts</code> calls the injected <code>queryStatus</code>, picks the form and calls the injected <code>write</code>. No I/O outside the injected dependencies.</dd>
+      <dt>Tech Stack</dt><dd>TypeScript (ESM, Node 22.12+), Vitest, colocated <code>*.spec.ts</code>.</dd>
+      <dt>Spec</dt><dd><code>docs/superpowers/specs/2026-11-27-scheduler-commands-design.html</code> §sec-deps (<code>StatusDeps</code>, <code>statusCommand</code>), §sec-status, §sec-tests (the <code>status</code> case). Types come from <code>src/scheduler/contract/index.ts</code> (unit <code>contracts</code>); <code>queryStatus</code> from <code>src/scheduler/client/index.ts</code>.</dd>
+    </dl>
+    <aside data-kind="question"><strong>Question status-1</strong> The spec does not decide how absent values (<code>sample</code>, swap, footprint), sizes, elapsed times, JSON layout or a rejecting <code>queryStatus</code> are shown. This plan is written to option A of question <code>status-1</code> (ledger <code>questions/status-1.md</code>). The steps marked <em>(status-1)</em> are held until it is ruled and brought into line with the spec as it then reads.</aside>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>Copied verbatim from the commands spec: this unit's interface rows and the design's global constraints.</p>
+    <table id="tbl-interfaces">
+      <caption>Interface rows this unit consumes</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S6</th><td>client</td><td>decomposition choice</td><td>Open a session, acquire a grant, release it.</td><td><a href="#sec-if-s6">S6</a></td></tr>
+        <tr><th scope="row">S2</th><td>daemon</td><td>decomposition choice</td><td>Messages between a client and the scheduler over a socket.</td><td><a href="#sec-if-s2">S2</a></td></tr>
+      </tbody>
+    </table>
+    <section id="sec-if-s6">
+      <h3>S6 Client session</h3>
+      <pre><code data-lang="ts">export type SessionMode = 'scheduled' | 'inherited' | 'serial-fallback';
+
+export interface Grant {
+  id: string;
+  env: Record&lt;string, string&gt;;
+  started(rootPid: number, pgid: number | null): void;
+  release(outcome: UnitOutcome): Promise&lt;{ coRan: boolean }&gt;;
+}
+
+export interface Session {
+  mode: SessionMode;
+  acquire(unitIndex: number, opts?: { attempt?: 1 | 2; exclusive?: boolean; maxWaitMs?: number }): Promise&lt;Grant&gt;;
+  close(): Promise&lt;void&gt;;
+}
+
+export interface SessionDeps {
+  env: NodeJS.ProcessEnv;
+  log: (m: string) => void;
+  onWait: (text: string | null) => void;
+  maxWaitMs: number;
+  signal: AbortSignal | null;
+}
+
+export function describeWait(reason: WaitReason): string;
+
+export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;SessionDeps&gt;): Promise&lt;Session&gt;;
+export function queryStatus(deps?: Partial&lt;SessionDeps&gt;): Promise&lt;SchedulerStatus | null&gt;;
+
+export class SchedulerWaitTimeout extends Error {}
+export class SchedulerCancelled extends Error {}</code></pre>
+      <dl>
+        <dt><code>Grant.env</code></dt><dd>The variables the unit's process must be started with: <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> (S7).</dd>
+        <dt><code>inherited</code></dt><dd><code>CHREODE_GRANT</code> was already set, so this process is inside a grant. Every <code>acquire</code> resolves at once and nothing is sent to the scheduler.</dd>
+        <dt><code>serial-fallback</code></dt><dd>The scheduler could not be reached or started. The session holds the machine lock from its first <code>acquire</code> until <code>close</code>.</dd>
+        <dt><code>queryStatus</code></dt><dd>Null when no scheduler is running. It never starts one.</dd>
+        <dt><code>onWait</code></dt><dd>Called with the wait reason in words each time it changes, and with null when the unit is granted.</dd>
+        <dt><code>describeWait</code></dt><dd>The one place a wait reason becomes a sentence. It is implemented by <code>contracts</code>, with the wording below.</dd>
+        <dt><code>signal</code></dt><dd>When it aborts, a pending <code>acquire</code> rejects with <code>SchedulerCancelled</code> and the session closes.</dd>
+        <dt><code>maxWaitMs</code> on <code>acquire</code></dt><dd>A limit for this one wait, in place of the session's.</dd>
+      </dl>
+      <pre><code data-lang="text">ahead      waiting behind N other unit(s)
+no-room    waiting for memory: needs X GB, Y GB free
+ceiling    waiting: N units already running (limit M)
+holds      waiting for RESOURCE, held by LABEL in REPO
+exclusive  self:  waiting for N running unit(s) to finish, to run alone
+exclusive  other: waiting while another unit runs alone
+brake      waiting for the machine to recover (SIGNALS)
+settling   waiting for the machine to settle</code></pre>
+      <ul>
+        <li><code>openSession</code> never rejects because the scheduler is unavailable; it returns a <code>serial-fallback</code> session and logs one line saying so.</li>
+        <li>When <code>schedulerPaths(env).schedulerEnabled</code> is false, <code>openSession</code> returns a <code>serial-fallback</code> session without trying the scheduler and without logging.</li>
+        <li><code>openSession</code> sets the request's <code>jobId</code> from <code>CHREODE_JOB</code> in its environment, or null. No caller sets it.</li>
+        <li>Gigabytes in a wait sentence have one decimal place and are powers of 1000.</li>
+        <li>The default <code>log</code> writes to stdout.</li>
+        <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
+        <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
+        <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
+        <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
+      </ul>
+    </section>
+    <section id="sec-if-s2">
+      <h3>S2 Wire protocol</h3>
+      <pre><code data-lang="ts">export const PROTOCOL = 1;
+
+export type ClientMessage =
+  | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+  | { type: 'enqueue'; request: RequestSpec }
+  | { type: 'want'; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; holderPid: number | null }
+  | { type: 'started'; grantId: string; rootPid: number; pgid: number | null }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'status' };
+
+export type SchedulerMessage =
+  | { type: 'welcome'; protocol: number; chreodeVersion: string; schedulerPid: number }
+  | { type: 'retiring' }
+  | { type: 'queued'; requestId: string; ahead: number; reason: WaitReason }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; telemetryPath: string }
+  | { type: 'released'; grantId: string; coRan: boolean }
+  | { type: 'status'; status: SchedulerStatus }
+  | { type: 'error'; code: 'bad-message' | 'unknown-request' | 'unknown-grant' | 'protocol'; message: string };
+
+export interface UnitOutcome {
+  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export type WaitReason =
+  | { kind: 'ahead'; units: number }
+  | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'ceiling'; running: number; max: number }
+  | { kind: 'holds'; resource: string; heldBy: UnitKey }
+  | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
+  | { kind: 'brake'; signals: string[] }
+  | { kind: 'settling'; ms: number };
+
+export interface SchedulerStatus {
+  schedulerPid: number;
+  chreodeVersion: string;
+  policy: string;
+  braked: string[];
+  sample: MachineSample | null;
+  running: { grantId: string; unit: UnitSpec; origin: Origin; jobId: string | null; grantedAt: number; footprintBytes: number | null }[];
+  waiting: { requestId: string; unit: UnitSpec; origin: Origin; jobId: string | null; enqueuedAt: number; reason: WaitReason }[];
+}</code></pre>
+      <dl>
+        <dt><code>want</code></dt><dd>The client is ready to run unit <code>unitIndex</code> of its request.</dd>
+        <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
+        <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
+        <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
+        <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
+        <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
+        <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
+      </dl>
+      <ul>
+        <li>The transport is a Unix domain socket carrying one JSON object per line.</li>
+        <li>The first message on a connection is <code>hello</code>, answered by <code>welcome</code> or <code>retiring</code>.</li>
+        <li>A scheduler whose <code>PROTOCOL</code> is lower than the client's answers <code>retiring</code> and follows the retirement rules in S11.</li>
+        <li>A scheduler accepts every client protocol from 1 up to its own.</li>
+        <li>A request's place in arrival order is fixed when <code>enqueue</code> arrives.</li>
+        <li>A client sends <code>want</code> for one unit of a request at a time, in ascending order of index, and only after the previous unit's <code>released</code>.</li>
+        <li>The first <code>want</code> of a request may name any index. A client that enqueues its request again after losing its connection carries on where it was.</li>
+        <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
+        <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
+        <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
+        <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
+        <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
+        <li>A malformed message is answered with <code>error</code> and the connection stays open.</li>
+      </ul>
+    </section>
+    <section id="sec-design-constraints">
+      <h3>Design global constraints</h3>
+      <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ul>
+      <li>A scheduler that has not sampled yet (<code>sample: null</code>): status still prints the pid and policy and does not throw. Pinned in Task 1.</li>
+      <li>A running unit with no footprint yet, or a platform with no swap figure: printed as <code>unknown</code>, never <code>NaN</code> or <code>null</code>. Pinned in Task 1.</li>
+      <li>A <code>grantedAt</code> or <code>enqueuedAt</code> later than <code>now</code> (clock skew between processes): elapsed time prints <code>0s</code>, never a negative. Pinned in Task 1.</li>
+      <li>Several waiting units: printed in the order the scheduler sent them (arrival order), numbered from 1. Pinned in Task 1.</li>
+      <li>The wait reason text is exactly <code>describeWait</code>'s sentence, never a second wording. Pinned in Task 1.</li>
+    </ul>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: formatStatus</h2>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/status/format.ts</code></li>
+      <li>Test: <code>src/status/format.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>SchedulerStatus</code>, <code>WaitReason</code> types and <code>describeWait(reason: WaitReason): string</code> from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces: <code>formatStatus(status: SchedulerStatus, now: number): string</code> (lines joined with <code>\n</code>, no trailing newline); <code>formatBytes(bytes: number | null): string</code>; <code>formatElapsed(ms: number): string</code>.</li>
+    </ul>
+    <h3>Layout</h3>
+    <p>Fields on a line are separated by two spaces. Blocks are separated by one empty line. The output is a listing, so it carries no <code>[chreode]</code> prefix.</p>
+    <pre><code data-lang="text">scheduler pid 4242  policy fit-fifo  load 3.25  pressure warning  swap 1.2 GB  braked: swap, kernel
+
+running
+  acme/app  vitest  signoff  job j1  ran 3m12s  footprint 2.1 GB  /w/app
+
+waiting
+  1. acme/app  e2e  check  job j2  waited 45s  waiting behind 1 other unit(s)
+  2. acme/lib  unit  direct  waited 1h05m  waiting for the machine to settle</code></pre>
+    <ul>
+      <li>Scheduler line: <code>scheduler pid &lt;schedulerPid&gt;</code>, <code>policy &lt;policy&gt;</code>, then from <code>sample</code>: <code>load &lt;loadAvg1.toFixed(2)&gt;</code>, <code>pressure &lt;normal|warning|critical&gt;</code> for <code>pressureLevel</code> 1, 2, 4, <code>swap &lt;formatBytes(swapUsedBytes)&gt;</code>. With <code>sample</code> null, those three fields are replaced by the one field <code>no machine sample yet</code>. Then <code>braked: &lt;braked joined by ", "&gt;</code> only when <code>braked</code> is not empty. <em>(status-1)</em></li>
+      <li>Running block: the line <code>running</code>, then one line per entry indented two spaces: <code>unit.key.repo</code>, <code>unit.key.label</code>, <code>origin</code>, <code>job &lt;jobId&gt;</code> only when <code>jobId</code> is not null, <code>ran &lt;formatElapsed(now - grantedAt)&gt;</code>, <code>footprint &lt;formatBytes(footprintBytes)&gt;</code>, <code>unit.cwd</code>. With no entries the whole block is the one line <code>nothing running</code>.</li>
+      <li>Waiting block: the line <code>waiting</code>, then one line per entry in array order, indented two spaces, starting <code>&lt;position&gt;.</code> (from 1): repo, label, origin, <code>job &lt;jobId&gt;</code> when not null, <code>waited &lt;formatElapsed(now - enqueuedAt)&gt;</code>, <code>describeWait(reason)</code>. With no entries the whole block is the one line <code>nothing waiting</code>.</li>
+      <li><code>formatBytes</code>: null gives <code>unknown</code>; otherwise gigabytes, powers of 1000, one decimal place, suffix <code> GB</code> (as in <code>describeWait</code>). <em>(status-1)</em></li>
+      <li><code>formatElapsed</code>: negative is treated as 0; the largest two units among <code>d</code>, <code>h</code>, <code>m</code>, <code>s</code>, the second zero-padded to two digits; under a minute just seconds. <em>(status-1)</em></li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>src/status/format.spec.ts</code>. Build the status by hand (no fakes needed).
+        <pre><code data-lang="ts">it('formats a full status in three blocks', () => {
+  // status as in the Layout example: schedulerPid 4242, policy 'fit-fifo',
+  // braked ['swap', 'kernel'], sample { loadAvg1: 3.25, pressureLevel: 2, swapUsedBytes: 1_200_000_000, ... },
+  // running: [{ jobId: 'j1', grantedAt: now - 192_000, footprintBytes: 2_100_000_000, unit.cwd '/w/app', ... }],
+  // waiting: [{ jobId: 'j2', enqueuedAt: now - 45_000, reason: { kind: 'ahead', units: 1 } },
+  //           { jobId: null, enqueuedAt: now - 3_900_000, reason: { kind: 'settling', ms: 2000 }, origin 'direct' }]
+  expect(formatStatus(status, now)).toBe(EXPECTED); // EXPECTED = the Layout example verbatim
+});
+it('says so when there is no machine sample yet', () => {
+  const out = formatStatus({ ...status, sample: null, braked: [] }, now);
+  expect(out.split('\n')[0]).toBe('scheduler pid 4242  policy fit-fifo  no machine sample yet');
+});
+it('prints unknown for a null swap or footprint');      // 'swap unknown', 'footprint unknown'
+it('omits braked when nothing is braked');              // first line has no 'braked'
+it('omits the job field when jobId is null');           // waiting line 2 of the example
+it('prints nothing running / nothing waiting for empty blocks');
+  // running: [], waiting: [] -> lines[2] === 'nothing running', lines[4] === 'nothing waiting'
+it('maps pressure levels 1, 2, 4 to normal, warning, critical');
+it('uses describeWait for each reason');                // line ends with describeWait(reason)
+describe('formatElapsed', () => {
+  // 0 -> '0s', -5000 -> '0s', 45_000 -> '45s', 192_000 -> '3m12s',
+  // 3_900_000 -> '1h05m', 183_600_000 -> '2d03h'
+});
+describe('formatBytes', () => {
+  // null -> 'unknown', 2_100_000_000 -> '2.1 GB', 0 -> '0.0 GB'
+});</code></pre>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Run them and see them fail (module not found).
+        <pre><code data-lang="sh">npx vitest run src/status/format.spec.ts</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Implement <code>formatStatus</code>, <code>formatBytes</code> and <code>formatElapsed</code> in <code>src/status/format.ts</code> to the Layout above.</li>
+      <li id="t1-s4"><input type="checkbox"> Run the tests and the type check; all pass.
+        <pre><code data-lang="sh">npx vitest run src/status/format.spec.ts
+npm run typecheck
+npx prettier --check src/status &amp;&amp; npx eslint src/status</code></pre>
+      </li>
+      <li id="t1-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/status/format.ts src/status/format.spec.ts
+git commit -m "feat(status): format a scheduler status as text"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: statusCommand</h2>
+    <p>Delivers row real-status</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>src/status/index.ts</code> (the contracts stub: replace the throwing body, keep the exported signature)</li>
+      <li>Test: <code>src/status/index.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>formatStatus</code> (Task 1); <code>queryStatus</code> from <code>../scheduler/client/index.js</code>; <code>CommandFn</code>, <code>SchedulerStatus</code> from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces: <code>export interface StatusDeps { queryStatus: typeof queryStatus; now: () =&gt; number; write: (text: string) =&gt; void; }</code> and <code>export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;</code>, used by <code>src/cli.ts</code> (already wired by contracts).</li>
+    </ul>
+    <ul>
+      <li>Defaults: <code>queryStatus</code> is the real one, <code>now</code> is <code>Date.now</code>, <code>write</code> writes to <code>process.stdout</code>.</li>
+      <li>It calls <code>deps.queryStatus()</code> with no arguments; <code>ctx</code> is ignored.</li>
+      <li>Null: writes <code>[chreode] no scheduler is running\n</code>, returns 0.</li>
+      <li><code>json</code>: writes <code>JSON.stringify(status, null, 2) + '\n'</code>, returns 0. <em>(status-1)</em></li>
+      <li>Otherwise: writes <code>formatStatus(status, now()) + '\n'</code>, returns 0.</li>
+      <li>A rejection from <code>queryStatus</code> propagates. <em>(status-1)</em></li>
+      <li>Each case makes exactly one <code>write</code> call.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing tests in <code>src/status/index.spec.ts</code>, with a fake <code>queryStatus</code>, a fixed <code>now</code> and a <code>write</code> that collects into an array.
+        <pre><code data-lang="ts">it('reports no scheduler and returns 0', async () => {
+  const out: string[] = [];
+  const code = await statusCommand({}, null, { queryStatus: async () =&gt; null, write: (t) =&gt; out.push(t) });
+  expect(code).toBe(0);
+  expect(out).toEqual(['[chreode] no scheduler is running\n']);
+});
+it('writes the status as JSON with --json', async () =&gt; {
+  // out has one entry; JSON.parse(out[0]) toEqual(status); out[0].endsWith('\n'); code 0
+});
+it('writes the text form from a hand-built status', async () =&gt; {
+  // now: () =&gt; 1_000_000; out toEqual([formatStatus(status, 1_000_000) + '\n']); code 0
+});
+it('calls queryStatus with no arguments');
+it('lets a queryStatus rejection propagate', async () =&gt; {
+  await expect(statusCommand({}, null, { queryStatus: () =&gt; Promise.reject(new Error('boom')), write: () =&gt; {} }))
+    .rejects.toThrow('boom');
+});</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Run them and see them fail (the stub throws <code>not implemented: statusCommand</code>).
+        <pre><code data-lang="sh">npx vitest run src/status/index.spec.ts</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Implement <code>statusCommand</code> and <code>StatusDeps</code> in <code>src/status/index.ts</code> as listed above.</li>
+      <li id="t2-s4"><input type="checkbox"> Run the unit's tests, the full suite, the type check and lint; all pass.
+        <pre><code data-lang="sh">npx vitest run src/status
+npx vitest run
+npm run typecheck
+npx prettier --check src/status &amp;&amp; npx eslint src/status</code></pre>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/status/index.ts src/status/index.spec.ts
+git commit -m "feat(status): implement chreode status"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>
