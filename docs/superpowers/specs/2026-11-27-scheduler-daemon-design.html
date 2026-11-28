@@ -117,12 +117,16 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>Build the candidates: every pending want, in arrival order of its request.</li>
       <li>Remove each candidate that shares a <code>holds</code> entry with a held grant. Its reason is <code>holds</code>, naming the resource and the holder's key.</li>
       <li>If an exclusive grant is held, remove every candidate. Their reason is <code>exclusive</code> with role <code>other</code>.</li>
+      <li>If any grant is held, find the first remaining candidate whose want is <code>exclusive</code>. Remove it, with the reason <code>exclusive</code>, role <code>self</code> and the number of held grants.</li>
+      <li>Remove every candidate behind that one too. Their reason is <code>exclusive</code> with role <code>other</code>.</li>
       <li>Call <code>policy.decide</code> with what remains, each unit given its estimate from the history.</li>
       <li>If the policy throws, or names an id that is not a candidate, admit nothing and report it through <code>error</code>.</li>
       <li>Otherwise grant the named unit, if any.</li>
       <li>Schedule the next step after <code>recheckInMs</code>.</li>
     </ol>
     <ul>
+      <li>The core honours <code>exclusive</code> on a want of either attempt. An exclusive want with <code>attempt</code> 1 keeps its place in arrival order: candidates ahead of it are still admitted, and it reaches the policy only when no grant is held.</li>
+      <li>A grant made from an exclusive want is an exclusive grant, whichever step made it, the stall rule included.</li>
       <li>The policy is given <code>deps.params</code> as they are. The policy applies its own defaults.</li>
       <li>A <code>decision</code> record is logged when the policy admitted a unit.</li>
       <li>A <code>decision</code> record is also logged when its <code>admit</code>, its <code>braked</code> or its set of candidate ids differs from the last logged decision.</li>
@@ -140,7 +144,7 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
         <li>It is granted as soon as no grant is held. The policy is not called.</li>
         <li>Its own reason while it waits is <code>exclusive</code> with role <code>self</code> and the number of held grants.</li>
         <li>Every other pending want has the reason <code>exclusive</code> with role <code>other</code>.</li>
-        <li>Its grant is exclusive, so step 4 keeps everything else out while it runs.</li>
+        <li>Its grant is exclusive, so step 4 of the admission step keeps everything else out while it runs.</li>
         <li>If its request is cancelled or its connection closes, admission returns to normal.</li>
         <li>With two such wants pending, the one whose request arrived first goes first.</li>
       </ul>
@@ -216,6 +220,7 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>Against the core, with fake connections, <code>fakeProbe</code>, <code>memoryLog</code>, <code>fakeHistory</code>, <code>fakePolicy</code> and injected timers.</li>
       <li>Arrival order is kept across several requests and several units per request.</li>
       <li>Each invariant: <code>holds</code>, an exclusive grant, one grant per request, a policy that throws, a policy that names an unknown id, the stall rule and its clock.</li>
+      <li>An exclusive want with <code>attempt</code> 1: it is not granted while a grant is held, candidates ahead of it are, candidates behind it are not, and it is granted once nothing is held.</li>
       <li>The rerun: it drains the running set, runs alone, blocks other admissions meanwhile, and releases them when cancelled.</li>
       <li>Each way a grant ends, with the right log records and telemetry handling.</li>
       <li>A holder-pid grant is sampled without <code>started</code>.</li>
