@@ -26,6 +26,9 @@
     <p>The test file is <code>test/integration/scheduler.spec.ts</code>.</p>
     <ul>
       <li>Every case runs the built CLI as child processes.</li>
+      <li>The file needs <code>dist/cli.js</code>. When it is missing, a <code>beforeAll</code> at the top of the file throws the error below, so every case fails with it and none starts a process.</li>
+      <li>The cases are not skipped and the file does not build. A skipped end-to-end test would pass a run that tested nothing, and a build inside a test would race another build of the same checkout.</li>
+      <li><code>npm test</code> builds first, so it never meets this error.</li>
       <li>Every case sets <code>CHREODE_SCHEDULER_DIR</code> to a fresh temporary directory.</li>
       <li>Every case removes <code>CHREODE_GRANT</code>, <code>CHREODE_TELEMETRY</code>, <code>CHREODE_JOB</code>, <code>CHREODE_LOCK_PATH</code> and <code>CHREODE_NO_SCHEDULER</code> from the environment.</li>
       <li>The temporary directory is made directly under <code>os.tmpdir()</code> with a short name, so the socket path stays under 100 bytes. The test asserts that it does.</li>
@@ -38,6 +41,7 @@
       <li>The limit is a ceiling for a case that hangs, not a wait: a case still ends as soon as its last event arrives.</li>
       <li><code>chreode.config.ts</code> gains the timing allow entry below, so chreode's own timing check passes the file. The entry names this one file and this one rule.</li>
     </ul>
+    <pre><code data-lang="text">test/integration/scheduler.spec.ts needs the built CLI (dist/cli.js). Run `npm test`, which builds first.</code></pre>
     <pre><code data-lang="ts">// test/integration/scheduler.spec.ts
 describe('scheduler, end to end', { timeout: 60_000 }, () => { /* ... */ });
 
@@ -210,7 +214,8 @@ if (existsSync(built)) {
       <li>The whole suite passes with <code>CHREODE_NO_SCHEDULER=1</code> as well.</li>
       <li>The whole suite passes with <code>CI=true</code> as well.</li>
       <li><code>npm run typecheck</code> passes on a checkout with no <code>dist</code> directory.</li>
-      <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate.</li>
+      <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate. Every file but <code>test/integration/scheduler.spec.ts</code> passes; that one fails with its missing-build error and nothing else.</li>
+      <li>These two checks are made on a checkout that has never been built, which a fresh worktree is. They exercise only <code>vitest.config.ts</code>, the tooling config and the end-to-end file's missing-build error, so they are made once those exist and before the checkout's first build.</li>
     </ul>
   </section>
 
