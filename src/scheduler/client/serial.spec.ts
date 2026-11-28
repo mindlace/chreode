@@ -108,6 +108,39 @@ describe('serialSession', () => {
     expect(lateReleases).toBe(1);
   });
 
+  it('a late lock whose release rejects leaves no unhandled rejection', async () => {
+    let resolveLock: (release: Release) => void = () => {};
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    const { deps } = setup({
+      lock: () => ({
+        acquire: () =>
+          new Promise<Release>((resolve) => {
+            resolveLock = resolve;
+          })
+      })
+    });
+    const session = serialSession(deps);
+    const acquiring = session.acquire(0);
+    const settled = acquiring.then(
+      () => 'resolved',
+      (e: unknown) => e
+    );
+    await session.close();
+    expect(await settled).toBeInstanceOf(SchedulerCancelled);
+    process.on('unhandledRejection', note);
+    try {
+      resolveLock(() => Promise.reject(new Error('unlink EACCES')));
+      await flush();
+      await flush();
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   it('rejects an acquire made after close, taking no lock', async () => {
     const { deps } = setup();
     const session = serialSession(deps);

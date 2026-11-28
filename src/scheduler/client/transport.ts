@@ -15,7 +15,8 @@ export interface Transport {
 
 export interface SocketLike {
   write(data: string): unknown;
-  end(): unknown;
+  /** Destroys the socket once its pending writes are flushed, without waiting for the peer. */
+  destroySoon(): unknown;
   on(event: 'data', fn: (chunk: Buffer) => void): unknown;
   on(event: 'close', fn: () => void): unknown;
   on(event: 'error', fn: (err: Error) => void): unknown;
@@ -37,12 +38,14 @@ function makeChannel(socket: SocketLike): Channel {
 
   const dispatch = (line: string): void => {
     if (line.trim() === '') return;
-    let message: SchedulerMessage;
+    let parsed: unknown;
     try {
-      message = JSON.parse(line) as SchedulerMessage;
+      parsed = JSON.parse(line);
     } catch {
       return;
     }
+    if (typeof parsed !== 'object' || parsed === null) return;
+    const message = parsed as SchedulerMessage;
     for (const fn of messageListeners) fn(message);
   };
 
@@ -71,7 +74,7 @@ function makeChannel(socket: SocketLike): Channel {
     },
     close() {
       if (closed) return;
-      socket.end();
+      socket.destroySoon();
       finish();
     }
   };

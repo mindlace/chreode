@@ -35,7 +35,7 @@ export function serialSession(deps: ClientDeps): Session {
     ]);
     if (winner === cancelled) {
       arriving.then(
-        (release) => release(),
+        (release) => release().catch(() => {}),
         () => {}
       );
       throw new SchedulerCancelled('the run was cancelled');

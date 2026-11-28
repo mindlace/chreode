@@ -1,6 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveDeps } from './deps.js';
 
+const fs = vi.hoisted(() => ({ reads: 0, fail: false }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) => {
+    fs.reads++;
+    if (fs.fail) throw new Error('EACCES');
+    return actual.readFileSync(...args);
+  }) as typeof actual.readFileSync;
+  return { ...actual, readFileSync };
+});
+
 describe('resolveDeps', () => {
   it('gives real defaults', () => {
     const deps = resolveDeps();
@@ -31,5 +43,20 @@ describe('resolveDeps', () => {
   it('builds the default lock with the resolved log', () => {
     const lock = resolveDeps({ log: () => {} }).lock('/tmp/x.lock');
     expect(typeof lock.acquire).toBe('function');
+  });
+
+  it('keeps a given chreodeVersion without reading the package file', () => {
+    const before = fs.reads;
+    expect(resolveDeps({ chreodeVersion: '1.2.3' }).chreodeVersion).toBe('1.2.3');
+    expect(fs.reads).toBe(before);
+  });
+
+  it('falls back to 0.0.0 when the package file cannot be read', () => {
+    fs.fail = true;
+    try {
+      expect(resolveDeps().chreodeVersion).toBe('0.0.0');
+    } finally {
+      fs.fail = false;
+    }
   });
 });

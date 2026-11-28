@@ -17,9 +17,15 @@ export interface ClientDeps extends SessionDeps {
   chreodeVersion: string;
 }
 
+/** The installed package's version; `0.0.0` when its package file cannot be read or parsed. */
 function packageVersion(): string {
-  const file = new URL('../../../package.json', import.meta.url);
-  return (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
+  try {
+    const file = new URL('../../../package.json', import.meta.url);
+    const { version } = JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown };
+    return typeof version === 'string' ? version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
 }
 
 export function resolveDeps(over: Partial<ClientDeps> = {}): ClientDeps {
@@ -45,7 +51,7 @@ export function resolveDeps(over: Partial<ClientDeps> = {}): ClientDeps {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     newId: randomUUID,
     pid: process.pid,
-    chreodeVersion: packageVersion(),
+    chreodeVersion: given.chreodeVersion ?? packageVersion(),
     ...given,
     log
   };

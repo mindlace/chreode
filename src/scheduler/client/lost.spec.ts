@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SchedulerMessage, UnitOutcome } from '../contract/protocol.js';
-import { SchedulerWaitTimeout, type Session } from '../contract/session.js';
+import { SchedulerCancelled, SchedulerWaitTimeout, type Session } from '../contract/session.js';
 import type { UnitSpec } from '../contract/units.js';
 import { fakeScheduler, flush, manualClock, testDeps } from './fake-scheduler.js';
 import { openSession } from './index.js';
@@ -131,8 +131,8 @@ describe('losing the scheduler while an acquire is pending', () => {
     expect(sched.connections[1].received.at(-1)).toEqual({ type: 'cancel', requestId: 'r2' });
     expect(sched.connections[1].closedByClient).toBe(true);
   });
-  it('an acquire that ends while reconnecting withdraws the request it reconnected with', async () => {
-    const { session, sched, clock } = await open();
+  it('an acquire that ends while reconnecting connects to and enqueues nothing more', async () => {
+    const { session, sched, clock, deps } = await open();
     const acquiring = session.acquire(0, { maxWaitMs: 1_000 });
     const assertion = expect(acquiring).rejects.toBeInstanceOf(SchedulerWaitTimeout);
     await flush();
@@ -141,17 +141,33 @@ describe('losing the scheduler while an acquire is pending', () => {
     await flush();
     await clock.advance(1_000);
     await assertion;
+    const calls = sched.connectCalls.length;
     sched.listening = true;
-    await clock.advance(100);
-    expect(sched.connections).toHaveLength(2);
-    expect(sched.connections[1].received.slice(1)).toEqual([
-      {
-        type: 'enqueue',
-        request: { requestId: 'r2', origin: 'signoff', jobId: null, units: request.units }
-      },
-      { type: 'cancel', requestId: 'r2' }
-    ]);
-    expect(sched.connections[1].closedByClient).toBe(true);
+    await clock.advance(20_000);
+    expect(sched.connectCalls).toHaveLength(calls);
+    expect(sched.connections).toHaveLength(1);
+    expect(deps.spawned).toHaveLength(1);
+  });
+
+  it('an abort during a reconnection rejects with SchedulerCancelled and connects to nothing more', async () => {
+    const controller = new AbortController();
+    const { session, sched, clock, deps } = await open({ signal: controller.signal });
+    const acquiring = session.acquire(0);
+    const assertion = expect(acquiring).rejects.toBeInstanceOf(SchedulerCancelled);
+    await flush();
+    sched.listening = false;
+    sched.connections[0].drop();
+    await flush();
+    await clock.advance(300);
+    controller.abort();
+    await assertion;
+    const calls = sched.connectCalls.length;
+    sched.listening = true;
+    await clock.advance(20_000);
+    expect(sched.connectCalls).toHaveLength(calls);
+    expect(sched.connections).toHaveLength(1);
+    expect(deps.locks).toEqual([]);
+    expect(session.mode).toBe('scheduled');
   });
 });
 
@@ -240,5 +256,20 @@ describe('losing the scheduler while idle', () => {
     sched.connections[2].send(grantFor(1, { requestId: 'r3', grantId: 'g3' }));
     expect((await acquiring).id).toBe('g3');
     expect(session.mode).toBe('scheduled');
+  });
+
+  it('the next acquire after a loss falls back when the scheduler cannot be reached', async () => {
+    const { session, sched, clock, deps, grant } = await granted();
+    sched.connections[0].drop();
+    expect(await grant.release(outcome)).toEqual({ coRan: false });
+    sched.listening = false;
+    const acquiring = session.acquire(1);
+    await flush();
+    await clock.advance(10_000);
+    expect(deps.logs).toContain(
+      '[chreode] scheduler unavailable (it did not start within 10 s); running serially'
+    );
+    expect((await acquiring).id).toBe('serial');
+    expect(session.mode).toBe('serial-fallback');
   });
 });

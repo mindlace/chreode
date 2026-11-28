@@ -24,9 +24,10 @@ export interface Established {
 export async function establish(
   request: Pick<RequestSpec, 'origin' | 'units'>,
   deps: ClientDeps,
-  deadline: number
+  deadline: number,
+  stopped?: () => boolean
 ): Promise<Established> {
-  const connected = await connectScheduler(deps, { start: true, deadline });
+  const connected = await connectScheduler(deps, { start: true, deadline, stopped });
   const job = deps.env[ENV.job];
   const spec: RequestSpec = {
     requestId: deps.newId(),
@@ -142,15 +143,17 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
 
   /** Opens a new connection, enqueues the whole request under a new id, and sends the want. */
   async function connectFor(pending: PendingWant): Promise<void> {
+    // Once the acquire has ended (limit, abort or close), the connection stops and opens nothing.
+    const ended = (): boolean => closed || want !== pending;
     let next: Established;
     try {
-      next = await establish(request, deps, pending.deadline);
+      next = await establish(request, deps, pending.deadline, ended);
     } catch (error) {
-      if (want === pending) fallBack(unavailableLine(errorText(error)));
+      if (!ended()) fallBack(unavailableLine(errorText(error)));
       return;
     }
-    if (want !== pending) {
-      // The acquire ended (limit, abort or close) while connecting: withdraw the new request.
+    if (ended()) {
+      // The acquire ended just as the connection was made: withdraw the new request.
       next.connected.channel.send({ type: 'cancel', requestId: next.request.requestId });
       next.connected.channel.close();
       return;

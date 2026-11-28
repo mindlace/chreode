@@ -9,7 +9,8 @@ import {
   type ManualClock,
   type TestDeps
 } from './fake-scheduler.js';
-import { connectScheduler } from './connect.js';
+import { connectScheduler, SchedulerUnavailable } from './connect.js';
+import type { Channel } from './transport.js';
 
 const deadline = 3_600_000;
 
@@ -160,5 +161,99 @@ describe('connectScheduler', () => {
     await flush();
     await clock.advance(6_000);
     await assertion;
+  });
+
+  describe('when told to stop', () => {
+    it('ends the start retries with no further connect', async () => {
+      sched.listening = false;
+      let stop = false;
+      const connecting = connectScheduler(deps, { start: true, deadline, stopped: () => stop });
+      const assertion = expect(connecting).rejects.toBeInstanceOf(SchedulerUnavailable);
+      await flush();
+      await clock.advance(100);
+      expect(sched.connectCalls).toHaveLength(2);
+      stop = true;
+      sched.listening = true;
+      await clock.advance(10_000);
+      await assertion;
+      expect(sched.connectCalls).toHaveLength(2);
+      expect(sched.connections).toHaveLength(0);
+      expect(deps.spawned).toHaveLength(1);
+    });
+
+    it('starts no scheduler once stopped during the first connect', async () => {
+      let stop = false;
+      deps = testDeps(sched, clock, {
+        transport: {
+          connect: (socketPath) => {
+            stop = true;
+            return Promise.reject(new Error(`connect ECONNREFUSED ${socketPath}`));
+          }
+        }
+      });
+      await expect(
+        connectScheduler(deps, { start: true, deadline, stopped: () => stop })
+      ).rejects.toBeInstanceOf(SchedulerUnavailable);
+      expect(deps.spawned).toHaveLength(0);
+    });
+
+    it('closes a channel it gets once stopped', async () => {
+      let stop = false;
+      sched.respond = (message, conn) => {
+        if (message.type !== 'hello') return;
+        stop = true;
+        conn.send(WELCOME);
+      };
+      await expect(
+        connectScheduler(deps, { start: true, deadline, stopped: () => stop })
+      ).rejects.toBeInstanceOf(SchedulerUnavailable);
+      expect(sched.connections).toHaveLength(1);
+      expect(sched.last().closedByClient).toBe(true);
+    });
+
+    it('ends the retiring loop with no further connect', async () => {
+      let stop = false;
+      sched.respond = (_message, conn) => {
+        stop = true;
+        conn.send({ type: 'retiring' });
+      };
+      const connecting = connectScheduler(deps, { start: true, deadline, stopped: () => stop });
+      const assertion = expect(connecting).rejects.toBeInstanceOf(SchedulerUnavailable);
+      await flush();
+      await clock.advance(10_000);
+      await assertion;
+      expect(sched.connections).toHaveLength(1);
+      expect(sched.last().closedByClient).toBe(true);
+      expect(deps.spawned).toHaveLength(0);
+    });
+  });
+
+  it('closes a connect that resolves after the start limit', async () => {
+    let calls = 0;
+    let arrive: () => void = () => {};
+    deps = testDeps(sched, clock, {
+      transport: {
+        connect: (socketPath) => {
+          calls++;
+          if (calls === 1) return Promise.reject(new Error('connect ECONNREFUSED'));
+          return new Promise<Channel>((resolve) => {
+            arrive = () => resolve(sched.transport.connect(socketPath));
+          });
+        }
+      }
+    });
+    const connecting = connectScheduler(deps, { start: true, deadline });
+    const assertion = expect(connecting).rejects.toMatchObject({
+      kind: 'no-start',
+      message: 'it did not start within 10 s'
+    });
+    await flush();
+    await clock.advance(10_000);
+    await assertion;
+    expect(calls).toBe(2);
+    arrive();
+    await flush();
+    expect(sched.connections).toHaveLength(1);
+    expect(sched.last().closedByClient).toBe(true);
   });
 });

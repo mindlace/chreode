@@ -64,4 +64,21 @@ describe('stopCommand', () => {
     expect(killed).toEqual([4242]);
     expect(written).toEqual(['[chreode] sent SIGTERM to the scheduler (pid 4242)']);
   });
+
+  it('says no scheduler is running when it exits before the signal reaches it', async () => {
+    const gone = (): void => {
+      throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    };
+    expect(await stopCommand({}, null, { ...deps, kill: gone, write })).toBe(0);
+    expect(written).toEqual(['[chreode] no scheduler is running']);
+  });
+
+  it('passes any other kill failure through', async () => {
+    const failure = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    const denied = (): void => {
+      throw failure;
+    };
+    await expect(stopCommand({}, null, { ...deps, kill: denied, write })).rejects.toBe(failure);
+    expect(written).toEqual([]);
+  });
 });

@@ -5,13 +5,13 @@ import { socketTransport, type SocketLike } from './transport.js';
 
 class FakeSocket extends EventEmitter {
   written: string[] = [];
-  ended = false;
+  destroyedSoon = 0;
   write(data: string): boolean {
     this.written.push(data);
     return true;
   }
-  end(): void {
-    this.ended = true;
+  destroySoon(): void {
+    this.destroyedSoon++;
   }
 }
 
@@ -108,14 +108,24 @@ describe('socketTransport', () => {
     expect(closes).toBe(2);
   });
 
-  it('close() ends the socket and runs close listeners once', async () => {
+  it('close() destroys the socket once its writes are out and runs close listeners once', async () => {
     const { socket, channel } = await connected();
     let closes = 0;
     channel.onClose(() => closes++);
+    channel.send({ type: 'cancel', requestId: 'r1' });
     channel.close();
     socket.emit('close');
     channel.close();
-    expect(socket.ended).toBe(true);
+    expect(socket.written).toEqual(['{"type":"cancel","requestId":"r1"}\n']);
+    expect(socket.destroyedSoon).toBe(1);
     expect(closes).toBe(1);
+  });
+
+  it('drops a line that holds JSON but not an object', async () => {
+    const { socket, channel } = await connected();
+    const seen: SchedulerMessage[] = [];
+    channel.onMessage((m) => seen.push(m));
+    socket.emit('data', Buffer.from('{"type":"retiring"}\nnull\n5\n"x"\n{"type":"retiring"}\n'));
+    expect(seen).toEqual([{ type: 'retiring' }, { type: 'retiring' }]);
   });
 });
