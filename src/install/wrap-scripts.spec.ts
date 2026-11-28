@@ -179,6 +179,17 @@ describe('wrapScriptsCommand: wrong shapes', () => {
 });
 
 describe('wrapScriptsCommand: errors from the plan', () => {
+  it('rejects when readFile rejects, logging and writing nothing', async () => {
+    const m = setup(ONE, {
+      readFile: async () => {
+        throw new Error(`EACCES: ${PKG}`);
+      }
+    });
+    await expect(wrapScriptsCommand({}, null, m.deps)).rejects.toThrow(`EACCES: ${PKG}`);
+    expect(m.lines).toEqual([]);
+    expect(m.writes).toEqual([]);
+  });
+
   it('rejects with an error thrown by analyse, without blaming the config or writing', async () => {
     const m = setup(ONE, {
       analyse: () => {

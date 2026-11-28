@@ -58,6 +58,20 @@ describe('hookInstallCommand', () => {
     expect(m.writes).toEqual([]);
   });
 
+  it('rejects when readFile rejects, logging and writing nothing', async () => {
+    const m = memoryInstall(
+      {},
+      {
+        readFile: async () => {
+          throw new Error(`EACCES: ${SETTINGS}`);
+        }
+      }
+    );
+    await expect(hookInstallCommand({}, null, m.deps)).rejects.toThrow(`EACCES: ${SETTINGS}`);
+    expect(m.lines).toEqual([]);
+    expect(m.writes).toEqual([]);
+  });
+
   it('--dry-run says what it would add and writes nothing', async () => {
     const m = memoryInstall();
     expect(await hookInstallCommand({ dryRun: true }, null, m.deps)).toBe(0);

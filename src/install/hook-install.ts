@@ -29,13 +29,7 @@ export const hookInstallCommand: CommandFn<HookInstallFlags, InstallDeps> = asyn
   const d = resolveDeps(deps);
   const file = join(await d.root(), '.claude', 'settings.json');
 
-  let text: string | null;
-  try {
-    text = await d.readFile(file);
-  } catch (error) {
-    d.log(`[chreode] .claude/settings.json could not be read: ${(error as Error).message}`);
-    return 1;
-  }
+  const text = await d.readFile(file);
   let settings: unknown = {};
   if (text !== null) {
     try {

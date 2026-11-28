@@ -46,13 +46,7 @@ export const wrapScriptsCommand: CommandFn<WrapScriptsFlags, InstallDeps> = asyn
   const d = resolveDeps(deps);
   const file = join(await d.root(), 'package.json');
 
-  let text: string | null;
-  try {
-    text = await d.readFile(file);
-  } catch (error) {
-    d.log(`[chreode] package.json could not be read: ${(error as Error).message}`);
-    return 1;
-  }
+  const text = await d.readFile(file);
   if (text === null) {
     d.log('[chreode] package.json not found');
     return 1;
