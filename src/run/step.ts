@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import type { AllowlistEntry } from '../config/types.js';
-import type { MachineLock } from '../lock/machine-lock.js';
 import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { PlannedStep } from '../signoff/plan.js';
 import { decidePolicedOutcome } from './stderr.js';
@@ -125,16 +124,6 @@ export function runWithTimeout(
   });
 }
 
-export class StepFailure extends Error {
-  constructor(
-    readonly label: string,
-    message: string
-  ) {
-    super(message);
-    this.name = 'StepFailure';
-  }
-}
-
 function formatDuration(ms: number): string {
   return ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`;
 }
@@ -157,69 +146,8 @@ export interface StepRunOptions {
   now?: () => number;
 }
 
-/** How a step passed: 'allowed-stderr' means it would have failed stderr policing but for
- *  --allow-stderr, which makes the run partial. */
-export type StepOutcome = 'passed' | 'allowed-stderr';
-
-/** Run one planned step. Every failure throws StepFailure so the caller's `finally`
- *  releases the lock before the run exits. */
-export async function runStep(step: PlannedStep, opts: StepRunOptions): Promise<StepOutcome> {
-  const log = opts.log ?? ((m: string) => console.log(m));
-  const error = opts.error ?? ((m: string) => console.error(m));
-  const writeStderr = opts.writeStderr ?? ((s: string) => void process.stderr.write(s));
-  const runImpl = opts.runImpl ?? runWithTimeout;
-
-  log(`\n[chreode] ${step.label}: ${step.command}`);
-  const r = await runImpl(step.command, step.timeoutMs, {
-    captureStderr: step.policeStderr,
-    env: { ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1' }
-  });
-
-  if (r.timedOut) {
-    if (r.stderr) writeStderr(r.stderr);
-    error(timeoutMessage(step.label, step.timeoutMs));
-    throw new StepFailure(step.label, `${step.label} timed out`);
-  }
-  if (r.interrupted) {
-    if (r.stderr) writeStderr(r.stderr);
-    error(`\n[chreode] INTERRUPTED at: ${step.label}`);
-    throw new StepFailure(step.label, `${step.label} interrupted`);
-  }
-  if (!step.policeStderr) {
-    if (r.code !== 0) {
-      error(`\n[chreode] FAILED at: ${step.label} (exit ${r.code})`);
-      throw new StepFailure(step.label, `${step.label} failed`);
-    }
-    return 'passed';
-  }
-
-  const outcome = decidePolicedOutcome({ code: r.code, stderr: r.stderr }, opts.allowlist);
-  if (outcome.kind === 'fail-exit') {
-    if (outcome.rawStderr) writeStderr(outcome.rawStderr);
-    error(`\n[chreode] FAILED at: ${step.label} (exit ${r.code})`);
-    throw new StepFailure(step.label, `${step.label} failed`);
-  }
-  if (outcome.kind === 'fail-stderr') {
-    if (opts.allowStderr) {
-      error(`\n[chreode] ${step.label} wrote unexpected stderr, allowed by --allow-stderr:`);
-      for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
-      return 'allowed-stderr';
-    }
-    error(
-      `\n[chreode] FAILED at: ${step.label}: it exited 0 but wrote unexpected stderr.\n` +
-        `[chreode] A passing step that logs errors is still a failure: fix it at the source.\n` +
-        `[chreode] Allowlisting genuinely benign noise is a reviewed change to stderrAllowlist\n` +
-        `[chreode] in chreode.config.ts, with a reason. --allow-stderr bypasses for one run.\n` +
-        `[chreode] Offending lines:`
-    );
-    for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
-    throw new StepFailure(step.label, `${step.label} wrote unexpected stderr`);
-  }
-  return 'passed';
-}
-
-/** Run one planned step and describe the attempt instead of throwing. Prints what runStep
- *  prints. `env` overlays the child's environment; `onSpawn` gets the child's pid. */
+/** Run one planned step and describe the attempt instead of throwing. Prints what the
+ *  signoff run has always printed. `env` overlays the child's environment; `onSpawn` gets the child's pid. */
 export async function runStepAttempt(
   step: PlannedStep,
   opts: StepRunOptions,
@@ -287,24 +215,4 @@ export async function runStepAttempt(
     return attempt('failed-stderr');
   }
   return attempt('passed');
-}
-
-/** Run the plan holding the machine lock; an empty plan touches no lock. The lock is
- *  released on every exit path. Returns the labels whose stderr --allow-stderr waived. */
-export async function runSteps(
-  steps: readonly PlannedStep[],
-  lock: MachineLock,
-  run: (step: PlannedStep) => Promise<StepOutcome>
-): Promise<string[]> {
-  if (steps.length === 0) return [];
-  const release = await lock.acquire();
-  const allowed: string[] = [];
-  try {
-    for (const step of steps) {
-      if ((await run(step)) === 'allowed-stderr') allowed.push(step.label);
-    }
-    return allowed;
-  } finally {
-    await release();
-  }
 }
