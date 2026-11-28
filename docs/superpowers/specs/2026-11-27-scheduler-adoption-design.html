@@ -134,6 +134,13 @@ if (existsSync(built)) {
         <li>Where things live: the scheduler directory, the log and how fast it grows, the daemon log.</li>
         <li>When it goes wrong: serial fallback, <code>CHREODE_NO_SCHEDULER</code>, <code>scheduler stop</code>, a lost job.</li>
       </ol>
+      <p>For the log's growth, item 11 gives what makes the log grow and no figure. No size has been measured, and one would depend on how many units run.</p>
+      <ul>
+        <li>The log is one file per UTC day.</li>
+        <li>While any unit is running or waiting, it gains one sample record every two seconds, with an entry for each running unit's process tree. An idle machine adds nothing.</li>
+        <li>It also gains a record for each request, grant, release and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest.</li>
+        <li>chreode never deletes or rewrites a log file. Estimates read the last 30 days, so a person may delete older day files without changing how work is scheduled; <code>scheduler report</code> and <code>scheduler replay</code> can then no longer look back past them.</li>
+      </ul>
       <pre><code data-lang="json">{
   "hooks": {
     "PreToolUse": [
