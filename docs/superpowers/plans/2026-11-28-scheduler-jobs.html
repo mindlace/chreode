@@ -623,9 +623,10 @@ export function cancelJob(deps: JobsDeps, id: string): Promise&lt;JobRecord&gt;;
       <li>A job that does not exist rejects with <code>new Error(`[chreode] no such job: ${id}`)</code>, from both functions, and from <code>watchJob</code> also when the job's directory disappears during the watch.</li>
       <li>Each round of <code>watchJob</code>: read the job with <code>readJob</code>, then copy every byte of <code>output.log</code> past the last one copied, then resolve if the state is final, then resolve if <code>waitMs</code> is not null and <code>now()</code> has reached the start time plus <code>waitMs</code>, then <code>sleep(WATCH_POLL_MS)</code>. Reading the state before the output means output written before a final state is always copied.</li>
       <li>Output is copied as bytes: <code>statSync</code> for the size, <code>openSync(path, 'r')</code>, <code>readSync</code> from the offset, <code>closeSync</code>, and the <code>Buffer</code> written to <code>opts.out</code> undecoded. A missing <code>output.log</code> is empty output.</li>
-      <li><code>cancelJob</code> copies no output. For an active job it sends <code>SIGTERM</code> with <code>deps.kill</code>, ignores an error from that call, then polls as <code>watchJob</code> does for up to <code>CANCEL_WAIT_MS</code> and returns the record.</li>
+      <li><code>cancelJob</code> copies no output. For an active job it reads the job every <code>WATCH_POLL_MS</code> for up to <code>CANCEL_WAIT_MS</code> and returns the record as it reads when the state is final or the time has passed.</li>
+      <li>It sends <code>SIGTERM</code> with <code>deps.kill</code> once: before the first sleep when the job already has a runner pid, otherwise at the first reading whose <code>runnerPid</code> is not null. An error from <code>deps.kill</code> is ignored and counts as the one signal; the watch carries on.</li>
+      <li>A job with no runner pid for the whole ten seconds is sent no signal and is returned still active, without rejecting.</li>
     </ul>
-    <aside data-kind="question"><strong>Question jobs-1</strong> What <code>cancelJob</code> does for an active job with no runner pid is not decided by the spec. That one case, and its test, wait for the ruling; write them from the spec text as it reads when this task starts.</aside>
     <ol>
       <li id="t4-s1"><input type="checkbox"> Write the failing tests in <code>src/jobs/watch.spec.ts</code>
         <pre><code data-lang="ts">describe('watchJob', () => {
@@ -664,6 +665,12 @@ describe('cancelJob', () => {
   it('uses the pid from runner.pid for a queued job', ...);
   it('returns the still-active record after ten seconds', ...);      // never finishes -> state 'running', clock advanced by 10_000
   it('does not reject when kill throws ESRCH', ...);                 // deps.kill throws; alive emptied -> resolves with state 'lost'
+  it('signals once however many polls the watch takes', ...);        // running for three polls, then 'cancelled' -> killed has length 1
+  it('signals a pid that appears during the watch, once', ...);
+    // put({id}) with no runner.pid; the second sleep writes runner.pid '4001' (alive has 4001); a later sleep writes 'cancelled'
+    // -> killed [{ pid: 4001, signal: 'SIGTERM' }]
+  it('sends no signal and returns the job still active when no pid appears in ten seconds', ...);
+    // put({id}) with no runner.pid -> resolves with state 'queued', killed [], clock advanced by 10_000
 });</code></pre>
       </li>
       <li id="t4-s2"><input type="checkbox"> Run them and see them fail
