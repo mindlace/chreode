@@ -63,7 +63,7 @@
         <tr><th scope="row"><code>src/scheduler/daemon/index.ts</code></th><td><code>startDaemon</code></td><td>daemon</td></tr>
         <tr><th scope="row"><code>src/scheduler/main.ts</code></th><td>The scheduler process entry point.</td><td>daemon</td></tr>
         <tr><th scope="row"><code>src/scheduler/client/index.ts</code></th><td><code>openSession</code>, <code>queryStatus</code>, <code>stopCommand</code></td><td>client</td></tr>
-        <tr><th scope="row"><code>src/gate/index.ts</code></th><td><code>gate</code></td><td>client</td></tr>
+        <tr><th scope="row"><code>src/gate/index.ts</code></th><td><code>gate</code>, and the type <code>GateOptions</code></td><td>client</td></tr>
         <tr><th scope="row"><code>src/telemetry/index.ts</code></th><td><code>appendTelemetry</code>, <code>readTelemetry</code></td><td>telemetry</td></tr>
         <tr><th scope="row"><code>src/run/scheduled.ts</code></th><td><code>unitsFor</code>, <code>runScheduledSteps</code>, <code>stepRunner</code></td><td>runner</td></tr>
         <tr><th scope="row"><code>src/jobs/index.ts</code></th><td><code>submitJob</code>, <code>watchJob</code>, <code>cancelJob</code>, <code>readJob</code>, <code>listJobs</code>, <code>runJob</code>, <code>jobs</code></td><td>jobs</td></tr>
@@ -81,6 +81,8 @@
       <li>A stub's body is one statement that throws <code>new Error('not implemented: &lt;name&gt;')</code>.</li>
       <li>Five of these do not throw. They are described under <a href="#sec-live-stubs">Stand-ins that work</a>.</li>
       <li>Every stub has the full signature its row or the code below gives it, including the optional dependencies parameter.</li>
+      <li><code>src/gate/index.ts</code> is what <code>@mindlace/chreode/gate</code> gives a consumer: <code>gate</code> and the type <code>GateOptions</code>, and nothing else.</li>
+      <li><code>ENV</code> is not exported from it. chreode's own modules import <code>ENV</code> from the contract; a consumer's config needs only <code>gate</code>.</li>
       <li>This unit also creates <code>src/signoff/flags.ts</code>, which holds <code>SignoffFlags</code>, with the job flags, and <code>resolveSignoffOptions</code>. It is complete as created; no later unit fills it.</li>
     </ul>
   </section>
@@ -171,12 +173,21 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
       <li><code>resolveSignoffOptions</code> keeps its body and its result. It does not read the three job flags.</li>
       <li><code>src/signoff/command.ts</code> imports them from <code>src/signoff/flags.ts</code>, so it and <code>src/cli.ts</code> do not import each other.</li>
       <li><code>--skip</code> and <code>--holds</code> repeat.</li>
+      <li><code>run</code> takes its command after <code>--</code>, which is required. <code>RunFlags.command</code> is every word after the first <code>--</code>.</li>
+      <li>The <code>--</code> keeps the command's own flags from being read as chreode's. Without it, <code>chreode run vitest --json</code> would take <code>--json</code> for itself.</li>
+      <li>A <code>run</code> with no <code>--</code>, or with a word before the <code>--</code> that is not one of its own options, is an error. <code>main</code> prints a <code>[chreode]</code> line that gives the form below, returns 1 and calls no action.</li>
+      <li>The first <code>--</code> always ends the options of <code>run</code>, wherever it stands. An option that takes a value, such as <code>--label</code>, and has the <code>--</code> where its value should be has no value, and that is the same error. <code>chreode run --label -- x</code> prints the form and returns 1.</li>
+      <li>A <code>run</code> with nothing after the <code>--</code> has no command, and that is the same error too. <code>main</code> makes these checks itself, before the program parses the arguments, so each of them ends in the one <code>[chreode]</code> line and a returned 1, never in the parser's own message or a process exit.</li>
+      <li><code>--help</code> or <code>-h</code> among the words before the first <code>--</code>, or anywhere when there is no <code>--</code>, is a request for help, not an error. <code>main</code> makes none of the checks above and leaves the arguments to the program, which shows the help of <code>run</code> as it does for every other command.</li>
+      <li>After a <code>--</code>, <code>--help</code> is a word of the command like any other.</li>
+      <li>The arguments of a <code>run</code> that reaches its action therefore always hold a <code>--</code> with at least one word after it, and every option of <code>run</code> stands before it. A job runner splits them at the first <code>--</code> and puts <code>--no-detach</code> before it.</li>
       <li><code>--no-detach</code> is the commander negation that sets <code>detach</code> to false.</li>
       <li><code>signoff</code>, <code>check</code> and <code>run</code> all take <code>--json</code>, <code>--wait</code> and <code>--no-detach</code>.</li>
       <li><code>repoConfigLoader</code> is today's private function of that name, moved unchanged. It changes directory to the repository root.</li>
       <li>The existing commands <code>protect</code>, <code>flake-report</code>, <code>burn-in</code> and <code>timing-check</code> are unchanged.</li>
       <li><code>buildProgram</code> keeps taking its actions as a parameter, so <code>src/cli.spec.ts</code> tests each new command's flags with fake actions.</li>
     </ul>
+    <pre><code data-lang="text">chreode run [options] -- &lt;command...&gt;</code></pre>
   </section>
 
   <section id="sec-live-stubs">
@@ -197,6 +208,8 @@ export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;
       <li>The stand-in gets its lock by calling <code>deps.lock</code> with that path. A caller that passes only <code>SessionDeps</code> fields gets the default.</li>
       <li>The default <code>lock</code> is <code>fileLock</code> from <code>src/lock/machine-lock.ts</code> with the label <code>signoff</code>, the hint <code>signoffLock</code> gives, and the session's <code>log</code> as its log. A waiter therefore prints what a signoff waiting for the lock prints today.</li>
       <li>Later <code>acquire</code> calls resolve at once. <code>close</code> is safe to call twice, and releases nothing when no <code>acquire</code> was made.</li>
+      <li>The stand-in does not carry S6's rule for a closed session: its <code>acquire</code> after <code>close</code> takes the lock again, and the next <code>close</code> releases it. No caller in this package acquires on a closed session.</li>
+      <li>The rule arrives with the <code>client</code> unit, whose sessions replace the stand-in and whose tests replace the stand-in's in <code>src/scheduler/client/index.spec.ts</code>.</li>
       <li>A serial grant has the id <code>serial</code> and the environment S6 gives for <code>serial-fallback</code> mode.</li>
       <li>With <code>CHREODE_GRANT</code> set and not empty, the stand-in <code>openSession</code> returns a session of mode <code>inherited</code> that takes no lock.</li>
       <li>An inherited grant has the value of <code>CHREODE_GRANT</code> as its id and an empty environment.</li>
@@ -220,6 +233,8 @@ export function describeWait(reason: WaitReason): string;</code></pre>
       <li>The URL is read by its end: trailing slashes are dropped, then one <code>.git</code> suffix, and the last two parts of what remains are the owner and the name. Parts are separated by <code>/</code>, and by the <code>:</code> of the <code>git@host:owner/name</code> form.</li>
       <li>A scheme, a user, a host and a port are never parts. <code>ssh://git@host:2222/owner/name.git</code> and <code>https://host/owner/name/</code> both give <code>owner/name</code>, and <code>https://host/group/sub/name</code> gives <code>sub/name</code>.</li>
       <li>A URL with fewer than two parts, such as <code>git@host:name.git</code>, is treated as no <code>origin</code>.</li>
+      <li>An <code>origin</code> that is a local path is read the same way: <code>/srv/git/owner/name.git</code> gives <code>owner/name</code>.</li>
+      <li><code>.</code> and <code>..</code> are never parts. <code>../../owner/name.git</code> gives <code>owner/name</code>, and <code>../name.git</code> has one part, so it is treated as no <code>origin</code>.</li>
       <li>When there is no <code>origin</code>, <code>repoId</code> returns the base name of the directory that holds the repository's common git directory.</li>
       <li>When git fails altogether, <code>repoId</code> returns the base name of the current directory.</li>
       <li><code>variantOf(argv)</code> returns the empty string for an empty array.</li>
@@ -283,10 +298,12 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li>The n-th <code>release</code> resolves with the n-th entry of <code>coRan</code>, or false.</li>
       <li>With <code>rejectAcquire</code>, the <code>acquire</code> call numbered <code>at</code>, counting from 0, rejects with the error.</li>
       <li>With <code>waits</code>, each <code>acquire</code> first calls <code>onWait</code> with each text, then with null.</li>
+      <li>With no <code>waits</code>, or an empty list, <code>acquire</code> never calls <code>onWait</code>, not even with null. A test that wants the null gives at least one text.</li>
       <li>The default <code>mode</code> of a <code>fakeSession</code> is <code>scheduled</code>, and the default <code>env</code> is empty.</li>
       <li>Every <code>acquire</code> call is recorded in <code>acquired</code>, a rejected one included. An option the caller left out is recorded as <code>attempt</code> 1, <code>exclusive</code> false and a null <code>maxWaitMs</code>.</li>
       <li>A rejected <code>acquire</code> calls no <code>onWait</code> and uses up no grant id: the next grant has the next number.</li>
       <li>A grant's <code>started</code> and <code>release</code> are recorded in <code>started</code> and <code>released</code>. <code>close</code> sets <code>closed</code>.</li>
+      <li>A <code>fakeSession</code> grants an <code>acquire</code> made after <code>close</code> like any other. A test that needs the rejection S6 gives a closed session asks for it with <code>rejectAcquire</code>.</li>
       <li><code>fakeProbe</code> returns its scripted samples in order and repeats the last one.</li>
       <li>With no <code>machine</code> script, or an empty one, <code>machine()</code> returns the idle sample below. With no <code>trees</code> script, or an empty one, <code>trees()</code> returns an empty array.</li>
       <li><code>fakePolicy</code> fills the fields its function leaves out: no admission, no brake, no reasons, a recheck of 5000.</li>
@@ -297,7 +314,10 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li>A <code>memoryJobs</code> job id is eight digits counting from <code>00000001</code>, so a test can name it.</li>
       <li>A new job has its <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code> from the spec, <code>createdAt</code> and <code>startedAt</code> 0, an empty <code>steps</code>, and null in every other field.</li>
       <li><code>finish</code> lays its patch over the record and resolves every watcher of that job.</li>
+      <li><code>finish</code> is the only way a test changes a record. It resolves the watchers whatever the patch, one that leaves the job active included; the watcher then gets an active record, as a real watcher does when its <code>waitMs</code> passes.</li>
+      <li>Every record <code>memoryJobs</code> gives out is a copy of the record as it was at that moment, as a record read from the real store is. A record held from <code>submitJob</code> does not show a later <code>finish</code>; a test reads it again with <code>readJob</code>.</li>
       <li><code>memoryJobs.watchJob</code> resolves when <code>finish</code> is called for that job. With a <code>waitMs</code>, it resolves at once with the job as it is.</li>
+      <li>When the <code>signal</code> of its options aborts, <code>memoryJobs.watchJob</code> resolves at once with the job as it is. With a <code>signal</code> that has already aborted, it resolves at once too.</li>
       <li><code>watchJob</code> on a job whose state is already final resolves at once. It writes nothing to <code>out</code>.</li>
       <li><code>memoryJobs.cancelJob</code> on an active job sets its state to <code>cancelled</code>, its <code>exitCode</code> to 130 and its <code>finishedAt</code> to 0, resolves its watchers and returns the record. On a job in a final state it returns the record unchanged.</li>
       <li><code>watchJob</code> and <code>cancelJob</code> reject for an unknown id, and <code>finish</code> throws. <code>readJob</code> returns null.</li>
@@ -324,6 +344,7 @@ const idle: MachineSample = {
       <li>The whole repo type-checks and the existing suite passes.</li>
       <li><code>repoId</code>: SSH URL, HTTPS URL, <code>.git</code> suffix, no remote, git failure.</li>
       <li><code>repoId</code>: an <code>ssh://</code> URL with a port, a trailing slash, a path of three parts, and a URL with no owner part.</li>
+      <li><code>repoId</code>: a local path of several parts, a relative path whose dot segments are passed over, and <code>../name.git</code>, which gives the directory name.</li>
       <li><code>variantOf</code>: empty array, one argument, and that argument order changes the result.</li>
       <li><code>schedulerPaths</code>: defaults, <code>CHREODE_SCHEDULER_DIR</code>, <code>CHREODE_LOCK_PATH</code> with and without it, and each way <code>schedulerEnabled</code> becomes false.</li>
       <li><code>schedulerPaths</code> with <code>CI</code>: <code>true</code>, <code>1</code>, an empty string, <code>false</code>, <code>0</code>, and <code>true</code> beside <code>CHREODE_SCHEDULER_DIR</code>.</li>
@@ -334,7 +355,10 @@ const idle: MachineSample = {
       <li>Validator: <code>holds</code> and <code>mediate</code> accepted and defaulted; whitespace in <code>holds</code>, an empty <code>use</code>, and a duplicate <code>match</code> rejected.</li>
       <li><code>planSignoff</code> copies <code>holds</code>.</li>
       <li>CLI: each command in the table parses its flags and calls its action; <code>main</code> hands its context through, and its <code>env</code> to the three job commands.</li>
-      <li>The stand-in <code>openSession</code>, with <code>deps.lock</code> injected: the lock is asked for at <code>leaderLock</code>, taken once across several <code>acquire</code> calls and released on <code>close</code>; a second <code>close</code> does nothing.</li>
+      <li>CLI, <code>run</code>: a command's own flags after <code>--</code> reach <code>RunFlags.command</code> untouched; with no <code>--</code>, and with a stray word before it, <code>main</code> returns 1, prints the form and calls no action.</li>
+      <li>CLI, <code>run</code>: <code>run --</code> with nothing after it, and <code>run --label -- x</code>, each make <code>main</code> return 1, print the form and call no action, without the process exiting; <code>run --label a -- x</code> gives the label <code>a</code> and the command <code>x</code>.</li>
+      <li>CLI, <code>run</code>: <code>run --help</code> and <code>run -h</code> with no <code>--</code>, and <code>run --help -- x</code>, print no form line and reach the program's help; <code>run -- x --help</code> calls the action with <code>--help</code> in the command.</li>
+      <li>The stand-in <code>openSession</code>, with <code>deps.lock</code> injected: the lock is asked for at <code>leaderLock</code>, taken once across several <code>acquire</code> calls and released on <code>close</code>; a second <code>close</code> does nothing; an <code>acquire</code> after <code>close</code> takes the lock again.</li>
       <li>The stand-in's grants: the id and environment in each mode, and no lock taken in <code>inherited</code> mode.</li>
       <li>Each fake behaves as described above.</li>
     </ul>
@@ -704,8 +728,11 @@ settling   waiting for the machine to settle</code></pre>
         <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
         <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
         <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
       </ul>
     </section>
@@ -1097,6 +1124,7 @@ export interface JobSpec {
 export interface WatchOptions {
   waitMs: number | null;
   out: NodeJS.WritableStream;
+  signal?: AbortSignal;
 }
 
 export interface RunContext {
@@ -1146,7 +1174,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
         <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
         <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
-        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
         <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
         <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
         <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
@@ -1155,10 +1183,11 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
       </dl>
       <ul>
-        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code>, <code>runner.pid</code> and <code>runner.start</code> (S11).</li>
         <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
         <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
         <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>The job runner writes the time its own process started to <code>runner.start</code>, once, before it first writes <code>job.json</code>. It is the only writer of that file, and writes none where that time cannot be read.</li>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
@@ -1175,12 +1204,20 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
         <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
         <li>A signoff cancelled before its tail begins never pushes or posts.</li>
         <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
-        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A reader that finds an active job whose runner is gone reports it as <code>lost</code>. The runner is gone in three cases.
+          <ul>
+            <li>No process has its <code>runnerPid</code>.</li>
+            <li>The process that has its <code>runnerPid</code> did not start at the time in <code>runner.start</code>: the number now belongs to another process.</li>
+            <li>The record still reads <code>queued</code> five minutes after the job was created.</li>
+          </ul>
+        </li>
         <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>

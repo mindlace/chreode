@@ -131,4 +131,17 @@ describe('darwinMachine', () => {
     expect(await machine()).toEqual(expected);
     expect(await machine()).toEqual(expected);
   });
+
+  it.each([2, 4])('reports pressure level %i from sysctl', async (level) => {
+    const { machine } = setup({ sysctl: SYSCTL.replace(/^1/, String(level)), vm_stat: VM_STAT });
+    expect(await machine()).toEqual({ ...FULL, pressureLevel: level });
+  });
+
+  it('resolves with the defaults when run throws synchronously', async () => {
+    const run: ProbeDeps['run'] = () => {
+      throw new Error('sync');
+    };
+    const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernelState());
+    expect(await machine()).toEqual(NEITHER);
+  });
 });

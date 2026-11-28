@@ -116,8 +116,6 @@ function setup(init: Partial<Record<'ps' | 'top' | 'sysctl' | 'vm_stat', Answer>
   };
 }
 
-const withTop = (fn: (top: string) => string) => fn(TOP);
-
 describe('darwinProbe trees', () => {
   it('runs only ps without footprint', async () => {
     const { probe, calls } = setup();
@@ -139,11 +137,10 @@ describe('darwinProbe trees', () => {
   });
 
   it('reports an empty tree when ps rejects, and still records kernel_task', async () => {
-    const { probe, answers } = setup({ ps: new Error('boom') });
+    const { probe } = setup({ ps: new Error('boom') });
     expect(await probe.trees([root], { footprint: true })).toEqual([
       { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
     ]);
-    answers.ps = PS;
     expect((await probe.machine()).kernelCpuMs).toBe(45_842_000);
   });
 
@@ -236,7 +233,7 @@ describe('darwinProbe kernel_task readings', () => {
   });
 
   it('records the reading when pid 0 has a null MEM cell', async () => {
-    const s = setup({ top: withTop((top) => top.replace('94M ', 'N/A')) });
+    const s = setup({ top: TOP.replace('94M ', 'N/A') });
     s.setTime(1_000);
     await s.probe.trees([root], { footprint: true });
     expect((await s.probe.machine()).kernelCpuMs).toBe(45_842_000);
@@ -273,5 +270,16 @@ describe('darwinProbe sharing', () => {
     expect(calls.filter(([f]) => f === 'ps')).toHaveLength(1);
     release();
     expect(await a).toBe(await b);
+  });
+
+  it('reports empty trees and machine defaults when run throws synchronously', async () => {
+    const run: ProbeDeps['run'] = () => {
+      throw new Error('sync');
+    };
+    const probe = darwinProbe({ run, now: () => 1_000, os: OS });
+    expect(await probe.trees([root], { footprint: true })).toEqual([
+      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+    ]);
+    expect((await probe.machine()).loadAvg1).toBe(9.5);
   });
 });

@@ -3,20 +3,98 @@ import { mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import type { Command } from 'commander';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildProgram,
   isInvokedDirectly,
+  main,
   resolveSignoffOptions,
   type BurnInFlags,
   type FlakeReportFlags,
   type SignoffFlags,
   type TimingCheckFlags
 } from './cli.js';
+import type { RunContext } from './scheduler/contract/index.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'src/cli.ts');
 const TSX = join(ROOT, 'node_modules/.bin/tsx');
+
+type Actions = Parameters<typeof buildProgram>[0];
+
+const ACTION_NAMES = [
+  'signoff',
+  'protect',
+  'flakeReport',
+  'burnIn',
+  'timingCheck',
+  'check',
+  'run',
+  'wait',
+  'cancel',
+  'jobs',
+  'status',
+  'schedulerReport',
+  'schedulerReplay',
+  'schedulerStop',
+  'hook',
+  'hookInstall',
+  'wrapScripts',
+  'install'
+] as const;
+
+function fakeActions(over: Partial<Actions> = {}): Actions {
+  const base = Object.fromEntries(ACTION_NAMES.map((name) => [name, async () => 0]));
+  return { ...(base as unknown as Actions), ...over };
+}
+
+/** Parses argv with every action recording its name and flags. */
+async function parsed(argv: string[]): Promise<{ name: string; flags: Record<string, unknown> }[]> {
+  const seen: { name: string; flags: Record<string, unknown> }[] = [];
+  const recording = Object.fromEntries(
+    ACTION_NAMES.map((name) => [
+      name,
+      async (flags: Record<string, unknown>) => {
+        seen.push({ name, flags });
+        return 0;
+      }
+    ])
+  ) as unknown as Actions;
+  const program = buildProgram(recording, () => {});
+  const quiet = (c: Command): void => {
+    c.exitOverride().configureOutput({ writeErr: () => {} });
+    c.commands.forEach(quiet);
+  };
+  quiet(program);
+  await program.parseAsync(argv, { from: 'user' });
+  return seen;
+}
+
+const commandCalls = vi.hoisted(() => [] as { name: string; args: unknown[] }[]);
+const recordAs = vi.hoisted(() => (name: string) => async (...args: unknown[]) => {
+  commandCalls.push({ name, args });
+  return 0;
+});
+vi.mock('./signoff/command.js', () => ({ signoffCommand: recordAs('signoff') }));
+vi.mock('./check/index.js', () => ({ checkCommand: recordAs('check') }));
+vi.mock('./run-command/index.js', () => ({ runCommand: recordAs('run') }));
+vi.mock('./status/index.js', () => ({ statusCommand: recordAs('status') }));
+// Tripwires: if the mocks above stop reaching `main`, fail rather than run a real signoff.
+vi.mock('./signoff/run.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./signoff/run.js')>()),
+  runSignoff: () => {
+    throw new Error('test reached real runSignoff');
+  },
+  runSignoffReport: () => {
+    throw new Error('test reached real runSignoffReport');
+  }
+}));
+vi.mock('./config/repo.js', () => ({
+  repoConfigLoader: () => {
+    throw new Error('test reached real repoConfigLoader');
+  }
+}));
 
 function linkToCli(): string {
   const link = join(mkdtempSync(join(tmpdir(), 'chreode-bin-')), 'chreode.ts');
@@ -61,16 +139,12 @@ describe('buildProgram', () => {
   it('parses repeatable --skip and the negated flags', async () => {
     let seen: SignoffFlags | null = null;
     const program = buildProgram(
-      {
+      fakeActions({
         signoff: async (flags) => {
           seen = flags;
           return 0;
-        },
-        protect: async () => 0,
-        flakeReport: async () => 0,
-        burnIn: async () => 0,
-        timingCheck: async () => 0
-      },
+        }
+      }),
       () => {}
     );
     program.exitOverride();
@@ -92,9 +166,7 @@ describe('buildProgram', () => {
     timingCheck?: TimingCheckFlags;
   }) {
     const p = buildProgram(
-      {
-        signoff: async () => 0,
-        protect: async () => 0,
+      fakeActions({
         flakeReport: async (flags) => {
           seen.flakeReport = flags;
           return 0;
@@ -107,7 +179,7 @@ describe('buildProgram', () => {
           seen.timingCheck = flags;
           return 0;
         }
-      },
+      }),
       () => {}
     );
     // Subcommands copy settings at creation, so silence and trap each one directly.
@@ -172,9 +244,287 @@ describe('invocation', () => {
   it('exits 1 on a config error, via the top-level catch', () => {
     const r = spawnSync(TSX, [CLI, 'signoff', '--config', '/nonexistent/chreode.config.ts'], {
       encoding: 'utf8',
-      cwd: ROOT
+      cwd: ROOT,
+      env: { ...process.env, CHREODE_NO_SCHEDULER: '1' }
     });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('[chreode]');
+  });
+});
+
+describe('command table', () => {
+  it.each<[string[], string, Record<string, unknown>]>([
+    [['signoff'], 'signoff', { detach: true, merge: true, push: true }],
+    [
+      ['signoff', '--json', '--wait', '5m', '--no-detach', '--full'],
+      'signoff',
+      { json: true, wait: '5m', detach: false, full: true }
+    ],
+    [
+      [
+        'check',
+        '--base',
+        'abc',
+        '--full',
+        '--skip',
+        'lint',
+        '--skip',
+        'test',
+        '--allow-stderr',
+        '--json',
+        '--config',
+        'c.ts',
+        '--wait',
+        '10m',
+        '--no-detach'
+      ],
+      'check',
+      {
+        base: 'abc',
+        full: true,
+        skip: ['lint', 'test'],
+        allowStderr: true,
+        json: true,
+        config: 'c.ts',
+        wait: '10m',
+        detach: false
+      }
+    ],
+    [['check'], 'check', { skip: [], detach: true }],
+    [
+      [
+        'run',
+        '--label',
+        't',
+        '--holds',
+        'port:1',
+        '--holds',
+        'db',
+        '--wait',
+        '1h',
+        '--',
+        'tsc',
+        '-p',
+        'x'
+      ],
+      'run',
+      { label: 't', holds: ['port:1', 'db'], wait: '1h', detach: true, command: ['tsc', '-p', 'x'] }
+    ],
+    [
+      ['run', '--json', '--no-detach', '--', 'true'],
+      'run',
+      { json: true, detach: false, command: ['true'] }
+    ],
+    [
+      ['wait', 'ab12cd34', '--wait', '30s', '--json'],
+      'wait',
+      { job: 'ab12cd34', wait: '30s', json: true }
+    ],
+    [['cancel', 'ab12cd34'], 'cancel', { job: 'ab12cd34' }],
+    [['jobs', '--all', '--json'], 'jobs', { all: true, json: true }],
+    [['status', '--json'], 'status', { json: true }],
+    [
+      ['scheduler', 'report', '--since', '7d', '--json'],
+      'schedulerReport',
+      { since: '7d', json: true }
+    ],
+    [
+      ['scheduler', 'replay', '--policy', 'fit-fifo', '--params', 'p.json', '--since', '1d'],
+      'schedulerReplay',
+      { policy: 'fit-fifo', params: 'p.json', since: '1d' }
+    ],
+    [['hook', 'install', '--dry-run'], 'hookInstall', { dryRun: true }],
+    [
+      ['wrap-scripts', '--dry-run', '--check', '--config', 'c.ts'],
+      'wrapScripts',
+      { dryRun: true, check: true, config: 'c.ts' }
+    ],
+    [
+      ['install', '--dry-run', '--no-protect', '--repo', 'o/n', '--config', 'c.ts'],
+      'install',
+      { dryRun: true, protect: false, repo: 'o/n', config: 'c.ts' }
+    ],
+    [['install'], 'install', { protect: true }]
+  ])('%j calls %s', async (argv, name, flags) => {
+    const seen = await parsed(argv);
+    expect(seen.map((s) => s.name)).toEqual([name]);
+    expect(seen[0]!.flags).toMatchObject(flags);
+  });
+
+  it('hook and scheduler stop get an empty object', async () => {
+    expect(await parsed(['hook'])).toEqual([{ name: 'hook', flags: {} }]);
+    expect(await parsed(['scheduler', 'stop'])).toEqual([{ name: 'schedulerStop', flags: {} }]);
+  });
+
+  it('run keeps every word after -- for the command', async () => {
+    const [call] = await parsed(['run', '--', 'vitest', '--json', '--wait', '5m', '--no-detach']);
+    expect(call!.flags).toMatchObject({
+      command: ['vitest', '--json', '--wait', '5m', '--no-detach'],
+      detach: true
+    });
+    expect(call!.flags.json).toBeUndefined();
+    expect(call!.flags.wait).toBeUndefined();
+  });
+
+  it('scheduler replay requires --policy', async () => {
+    await expect(parsed(['scheduler', 'replay'])).rejects.toThrow(
+      "required option '--policy <name>' not specified"
+    );
+  });
+
+  it('wait and cancel without a job id, and run without a command, call no action', async () => {
+    for (const argv of [['wait'], ['cancel'], ['run']]) {
+      await expect(parsed(argv)).rejects.toThrow('missing required argument');
+    }
+  });
+});
+
+describe('main', () => {
+  const ctx: RunContext = {
+    signal: new AbortController().signal,
+    onWait: () => {},
+    onStep: () => {}
+  };
+  const env = {
+    CHREODE_FULL: '1',
+    CHREODE_NO_MERGE: '1',
+    CHREODE_NO_PUSH: '1',
+    CHREODE_NO_SCHEDULER: '1'
+  };
+  const argv = (...words: string[]) => ['node', 'chreode', ...words];
+
+  beforeEach(() => {
+    commandCalls.length = 0;
+  });
+
+  it('hands its context to signoff, check and run', async () => {
+    expect(await main(argv('signoff', '--no-detach'), env, ctx)).toBe(0);
+    expect(await main(argv('check'), env, ctx)).toBe(0);
+    expect(await main(argv('run', '--', 'true'), env, ctx)).toBe(0);
+    expect(commandCalls.map((c) => [c.name, c.args[1]])).toEqual([
+      ['signoff', ctx],
+      ['check', ctx],
+      ['run', ctx]
+    ]);
+    expect(commandCalls[2]!.args[0]).toMatchObject({ command: ['true'] });
+  });
+
+  it('hands its env, and nothing else, to those three as their dependencies', async () => {
+    await main(argv('signoff'), env, ctx);
+    await main(argv('check'), env);
+    await main(argv('run', '--', 'true'), env);
+    for (const call of commandCalls) {
+      expect(call.args).toHaveLength(3);
+      expect(call.args[2]).toEqual({ env });
+      expect((call.args[2] as { env: unknown }).env).toBe(env);
+    }
+    expect(commandCalls.map((c) => c.name)).toEqual(['signoff', 'check', 'run']);
+  });
+
+  it('gives null without a context', async () => {
+    await main(argv('check'), env);
+    expect(commandCalls.map((c) => [c.name, c.args[1]])).toEqual([['check', null]]);
+  });
+
+  it('gives every other command null and no dependencies', async () => {
+    await main(argv('status'), env, ctx);
+    expect(commandCalls).toEqual([{ name: 'status', args: [{}, null] }]);
+  });
+
+  describe('run and its --', () => {
+    const FORM = 'chreode run [options] -- <command...>';
+
+    /** Runs main, returning its code and every line it printed to stderr. */
+    async function mainErr(...words: string[]): Promise<{ code: number; lines: string[] }> {
+      const lines: string[] = [];
+      const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+        lines.push(a.map(String).join(' '));
+      });
+      try {
+        return { code: await main(argv(...words), env), lines };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it("leaves a command's own flags after -- untouched, even ones chreode also takes", async () => {
+      const { code, lines } = await mainErr(
+        'run',
+        '--',
+        'vitest',
+        '--json',
+        '--wait',
+        '5m',
+        '--label',
+        'x',
+        '--no-detach',
+        '--',
+        'y'
+      );
+      expect([code, lines]).toEqual([0, []]);
+      expect(commandCalls).toHaveLength(1);
+      const flags = commandCalls[0]!.args[0] as Record<string, unknown>;
+      expect(flags.command).toEqual([
+        'vitest',
+        '--json',
+        '--wait',
+        '5m',
+        '--label',
+        'x',
+        '--no-detach',
+        '--',
+        'y'
+      ]);
+      expect([flags.json, flags.wait, flags.label, flags.detach]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        true
+      ]);
+    });
+
+    it('takes its own options before --', async () => {
+      const { code, lines } = await mainErr(
+        'run',
+        '--label',
+        't',
+        '--holds',
+        'db',
+        '--holds=port:1',
+        '--json',
+        '--wait=5m',
+        '--no-detach',
+        '--',
+        'tsc',
+        '--json'
+      );
+      expect([code, lines]).toEqual([0, []]);
+      expect(commandCalls[0]!.args[0]).toEqual({
+        label: 't',
+        holds: ['db', 'port:1'],
+        json: true,
+        wait: '5m',
+        detach: false,
+        command: ['tsc', '--json']
+      });
+    });
+
+    it.each<[string, string[]]>([
+      ['no words at all', ['run']],
+      ['a command and no --', ['run', 'vitest']],
+      ['a command whose flags chreode would take', ['run', 'vitest', '--json']],
+      ['options but no --', ['run', '--json', 'vitest']],
+      ['a stray word before --', ['run', 'vitest', '--', '--json']],
+      ['a stray word between options and --', ['run', '--label', 't', 'stray', '--', 'x']],
+      ['an option that is not its own before --', ['run', '--bogus', '--', 'x']],
+      ['a value given to a flag that takes none', ['run', '--json=1', '--', 'x']]
+    ])('with %s, prints the form, returns 1 and calls no action', async (_case, words) => {
+      const { code, lines } = await mainErr(...words);
+      expect(code).toBe(1);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^\[chreode\] /);
+      expect(lines[0]).toContain(FORM);
+      expect(commandCalls).toEqual([]);
+    });
   });
 });

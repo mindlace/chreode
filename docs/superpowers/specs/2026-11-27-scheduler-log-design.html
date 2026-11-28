@@ -127,7 +127,7 @@ export function formatReport(report: Report): string;</code></pre>
       <dt><code>medianWaitMs</code></dt><dd>The median of <code>waitMs</code> over <code>grant</code> records.</dd>
       <dt><code>medianSlowdown</code></dt><dd>Over passed releases that co-ran: duration divided by the solo median of the same key. Releases whose key has no solo median are left out.</dd>
       <dt><code>reruns</code></dt><dd>Grants with <code>attempt</code> 2. <code>rerunsPassed</code> counts those released as <code>passed</code>.</dd>
-      <dt><code>brakedMs</code></dt><dd>Per signal name: the time from each <code>decision</code> record that names the signal to the next <code>decision</code> record.</dd>
+      <dt><code>brakedMs</code></dt><dd>Per signal name: the time from each <code>decision</code> record that names the signal to the end of that decision's braked interval, defined below.</dd>
     </dl>
     <ul>
       <li><code>--since</code> is read with <code>parseDuration</code>. The default is <code>7d</code>. A bad value prints the error and exits 1.</li>
@@ -135,6 +135,9 @@ export function formatReport(report: Report): string;</code></pre>
       <li>A release is matched to its grant by <code>grantId</code>. A release whose <code>grant</code> record is not among the records is left out of every field, as History leaves it out.</li>
       <li>A grant is held from its <code>grant</code> record to its <code>release</code> record.</li>
       <li>A grant with no <code>release</code> record is held until the next <code>scheduler-stop</code> or <code>scheduler-start</code> record after it, or until the last record when there is neither. A scheduler that stopped or started again no longer holds it.</li>
+      <li>A braked interval ends the same way. It runs from a <code>decision</code> record whose <code>braked</code> is not empty to the first of these after it: the next <code>decision</code> record, the next <code>scheduler-stop</code> record, or the next <code>scheduler-start</code> record. When none follows, it runs to the last record.</li>
+      <li>A scheduler that has stopped is not braking anything, so the time between its stop and the next scheduler's first decision is never braked time. A <code>scheduler-start</code> ends the interval of a scheduler that left no <code>scheduler-stop</code> record.</li>
+      <li>The interval's length is added to <code>brakedMs</code> under each signal the decision names.</li>
       <li>The solo median of a key is the <code>soloDurationMs</code> that a History fed with the same records gives for that exact key, so the report and the scheduler mean the same thing by it. The variant fallback is not used.</li>
       <li><code>byLabel</code> groups by repo and label, ignoring the variant, sorted by runs, largest first.</li>
       <li>A group's <code>runs</code> are its releases that are counted in <code>units</code>.</li>
@@ -184,6 +187,7 @@ export function replay(records: Iterable&lt;LogRecord&gt;, policy: Policy, param
       <li>The variant fallback: each field from a pool of two variants and the empty variant; no fallback for a key with samples and no peak; none for an empty variant; a pool with no peak gives null.</li>
       <li>Report: each field from a hand-built record list, including overlapping grants for <code>busyHours</code> and a braked interval.</li>
       <li>Report: <code>from</code> and <code>to</code>; a grant with no release, ended by a <code>scheduler-stop</code>, by a <code>scheduler-start</code> and by the last record; a release with no grant left out; the solo median taken from a History; <code>byLabel</code> with a failed run and a short unsampled run.</li>
+      <li>Report: a braked decision followed by a <code>scheduler-stop</code>, and one followed by a <code>scheduler-start</code>, each with a later decision from a new scheduler: <code>brakedMs</code> counts only the time up to the stop or start. A braked decision that is the last decision, with later records, is counted to the last record.</li>
       <li>Report with no record: the <code>[chreode]</code> line without <code>--json</code>, and the empty <code>Report</code> with it.</li>
       <li>Replay: a fake policy that agrees, one that admits another unit, one that never admits; parameters from the flag and from <code>policy.json</code>.</li>
       <li>Replay: the default period; a <code>--params</code> file whose <code>policy</code> is ignored; one that is missing; one that does not parse; a machine <code>policy.json</code> that is missing, and one that does not parse.</li>

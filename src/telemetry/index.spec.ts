@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -90,6 +98,23 @@ describe('readTelemetry', () => {
 
   it('returns an empty array for a missing file', () => {
     expect(readTelemetry(join(tmp, 'nope.jsonl'))).toEqual([]);
+  });
+
+  it('returns an empty array for a directory at the path', () => {
+    const path = join(tmp, 'dir.jsonl');
+    mkdirSync(path);
+    expect(() => readTelemetry(path)).not.toThrow();
+    expect(readTelemetry(path)).toEqual([]);
+    expectSilent();
+  });
+
+  it.skipIf(process.getuid?.() === 0)('returns an empty array for an unreadable file', () => {
+    const path = join(tmp, 't.jsonl');
+    writeFileSync(path, `${JSON.stringify(r1)}\n`);
+    chmodSync(path, 0o000);
+    expect(() => readTelemetry(path)).not.toThrow();
+    expect(readTelemetry(path)).toEqual([]);
+    expectSilent();
   });
 
   it('skips a line that does not parse', () => {
