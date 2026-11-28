@@ -86,6 +86,27 @@ describe('installCommand', () => {
     expect(m.lines).toContain(summary('ok', 'ok', 'failed'));
   });
 
+  it('prefixes every line of a multi-line error message', async () => {
+    const m = setup(undefined, {
+      protect: async () => {
+        throw new Error('first\nsecond');
+      }
+    });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines).toContain('[chreode] first');
+    expect(m.lines).toContain('[chreode] second');
+  });
+
+  it('prints a thrown non-Error as its string', async () => {
+    const m = setup(undefined, {
+      loadMediate: async () => {
+        throw 'config exploded';
+      }
+    });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines).toContain('[chreode] could not load the config: config exploded');
+  });
+
   it('--no-protect skips the third part', async () => {
     const m = setup();
     expect(await installCommand({ protect: false }, null, m.deps)).toBe(0);

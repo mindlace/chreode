@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import type { ProtectFlags } from '../cli.js';
 import { repoConfigLoader } from '../config/repo.js';
 import type { MediatedCommand } from '../config/types.js';
@@ -21,6 +21,18 @@ export interface InstallDeps {
 }
 
 export function resolveDeps(overrides?: Partial<InstallDeps>): InstallDeps {
+  // repoConfigLoader changes directory after it resolves the flag, so a relative flag is made
+  // absolute once, at first use, and every default that loads the config reuses that path.
+  const absolute = new Map<string, string>();
+  const configPath = (flag: string | undefined): string | undefined => {
+    if (!flag) return flag;
+    let resolved = absolute.get(flag);
+    if (resolved === undefined) {
+      resolved = resolve(flag);
+      absolute.set(flag, resolved);
+    }
+    return resolved;
+  };
   return {
     root: async () => defaultExec('git', ['rev-parse', '--show-toplevel']).trim(),
     readFile: async (path) => {
@@ -36,10 +48,10 @@ export function resolveDeps(overrides?: Partial<InstallDeps>): InstallDeps {
       await writeFile(path, text);
     },
     listDir: (path) => readdir(path),
-    loadMediate: async (config) => (await repoConfigLoader(config)()).mediate,
+    loadMediate: async (config) => (await repoConfigLoader(configPath(config))()).mediate,
     analyse: analyseScript,
     protect: async (flags) =>
-      runProtect(await repoConfigLoader(flags.config)(), {
+      runProtect(await repoConfigLoader(configPath(flags.config))(), {
         dryRun: flags.dryRun === true,
         repo: flags.repo ? parseRepo(flags.repo) : null
       }),
