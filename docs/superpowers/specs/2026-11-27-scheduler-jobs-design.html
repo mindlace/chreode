@@ -155,6 +155,8 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>When the job is in a final state, it copies what remains of the output and resolves with the record.</li>
       <li>When the job is lost, it resolves with the record, whose state reads <code>lost</code>.</li>
       <li>When <code>waitMs</code> passes first, it resolves with the record as it is, still active.</li>
+      <li>It looks at <code>opts.signal</code>, when one was given, before each copy: before the first, and after each 250 ms sleep. When the signal has aborted, it copies nothing more and resolves with the record as it then reads.</li>
+      <li>A watch therefore ends at most 250 ms after its signal aborts, and writes nothing to <code>opts.out</code> after it has seen the abort. It does not signal or change the job.</li>
       <li>The final states are <code>passed</code>, <code>failed</code>, <code>cancelled</code> and <code>lost</code>.</li>
       <li><code>readJob</code> and <code>listJobs</code> give a job's <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
       <li>A <code>runner.pid</code> that is missing, empty or not a number counts as no pid.</li>
@@ -216,6 +218,10 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>If that cancel rejects, the job was not cancelled. The function writes the error's message as a <code>[chreode]</code> line to <code>io.stderr</code> and returns 1 in place of 130. It does not reject and does not go back to watching.</li>
       <li>When it is false, <code>watchToEnd</code> registers no <code>SIGINT</code> handler.</li>
       <li>The handler is removed before the function returns.</li>
+      <li><code>watchToEnd</code> owns an <code>AbortController</code> and passes its signal to <code>watchJob</code> as <code>signal</code>, with or without a terminal.</li>
+      <li>After a <code>SIGINT</code> the watch is still running while the job is cancelled, so the job's last output is still copied. The function aborts the signal when the cancel has resolved or rejected, immediately before it returns 130 or 1.</li>
+      <li>The watch then ends by itself within one poll, whatever the job's state. This matters when the job stays active after the <code>SIGINT</code>: a cancel that returned it still active, or one that rejected. A watch left running would hold the process open and keep copying the job's output after the command had returned its code.</li>
+      <li>The function does not wait for the aborted watch to resolve.</li>
     </ul>
   </section>
 
@@ -251,6 +257,8 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li><code>cancelJob</code> with a <code>kill</code> that throws: with code <code>ESRCH</code> the watch carries on and the job reads <code>lost</code>; with code <code>EPERM</code> it rejects at once, without sleeping, with the message that names the job and the pid and with the thrown error as its cause, and <code>kill</code> was called once.</li>
       <li>A cancel that rejects: <code>cancelCommand</code> writes the <code>[chreode]</code> line and returns 1 with no state line; <code>watchToEnd</code> on a terminal <code>SIGINT</code> writes the line, returns 1 and removes its handler.</li>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
+      <li>Watch with a <code>signal</code>: one aborted during a sleep ends the watch at the next check with the job still active, and output written to the log after the abort is not copied; one already aborted resolves without copying anything.</li>
+      <li><code>watchToEnd</code> on a terminal <code>SIGINT</code>: the signal it gave <code>watchJob</code> has aborted by the time it returns, when the cancel returns the job still active and when the cancel rejects; it has not aborted while the cancel is still pending.</li>
       <li>Record writes are atomic: a reader never sees a partial file.</li>
       <li>The submitter writes <code>job.json</code> exactly once, before <code>spawnRunner</code> is called; a runner that finishes inside <code>spawnRunner</code> keeps its final state.</li>
       <li>The pid from <code>runner.pid</code> while the record's is null; a runner that died before its first write reads as <code>lost</code>; a missing or unreadable <code>runner.pid</code>.</li>
@@ -308,6 +316,7 @@ export interface JobSpec {
 export interface WatchOptions {
   waitMs: number | null;
   out: NodeJS.WritableStream;
+  signal?: AbortSignal;
 }
 
 export interface RunContext {
@@ -357,7 +366,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
         <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
         <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
-        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
         <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
         <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
         <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
@@ -386,6 +395,8 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
         <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
         <li>A signoff cancelled before its tail begins never pushes or posts.</li>
