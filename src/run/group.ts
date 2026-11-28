@@ -1,0 +1,57 @@
+export interface SignalSource {
+  on(event: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
+  off(event: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
+}
+
+/** After forwarding SIGINT/SIGTERM, how long a step gets to exit before its group is SIGKILLed. */
+export const INTERRUPT_GRACE_MS = 3_000;
+
+export interface GroupForwarding {
+  /** Signal the child's whole process group; a group already gone is ignored. */
+  killGroup(signal: NodeJS.Signals): void;
+  /** Whether a SIGINT/SIGTERM has been forwarded. */
+  interrupted(): boolean;
+  /** Stop forwarding: clear the grace timer, reap survivors if interrupted, remove listeners. */
+  dispose(): void;
+}
+
+/**
+ * A command spawned detached is its own process group and no longer receives the terminal's
+ * Ctrl-C, so SIGINT/SIGTERM arriving at `signals` are forwarded to the group: SIGTERM, then
+ * SIGKILL after INTERRUPT_GRACE_MS, or SIGKILL at once on a second signal.
+ */
+export function forwardToGroup(child: { pid?: number }, signals: SignalSource): GroupForwarding {
+  const killGroup = (signal: NodeJS.Signals) => {
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, signal);
+    } catch {
+      // Group already gone.
+    }
+  };
+  let interrupted = false;
+  let graceTimer: NodeJS.Timeout | undefined;
+  const onSignal = () => {
+    if (interrupted) {
+      // A second Ctrl-C means "now".
+      killGroup('SIGKILL');
+      return;
+    }
+    interrupted = true;
+    killGroup('SIGTERM');
+    graceTimer = setTimeout(() => killGroup('SIGKILL'), INTERRUPT_GRACE_MS);
+    graceTimer.unref();
+  };
+  signals.on('SIGINT', onSignal);
+  signals.on('SIGTERM', onSignal);
+  return {
+    killGroup,
+    interrupted: () => interrupted,
+    dispose() {
+      clearTimeout(graceTimer);
+      // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren).
+      if (interrupted) killGroup('SIGKILL');
+      signals.off('SIGINT', onSignal);
+      signals.off('SIGTERM', onSignal);
+    }
+  };
+}

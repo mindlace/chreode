@@ -1,5 +1,5 @@
 import { execFileSync, execSync, spawn } from 'node:child_process';
-import { INTERRUPT_GRACE_MS, type SignalSource } from './step.js';
+import { forwardToGroup, type SignalSource } from './group.js';
 
 /** Run a program (no shell) and return its stdout. Throws on non-zero exit; the error
  *  message carries the program's stderr. */
@@ -36,38 +36,13 @@ export function runShell(
     const child = spawn(command, { shell: true, stdio: 'inherit', detached: true, env });
     if (child.pid !== undefined) onSpawn(child.pid);
 
-    const killGroup = (signal: NodeJS.Signals) => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, signal);
-      } catch {
-        // Group already gone.
-      }
-    };
-    let interrupted = false;
-    let graceTimer: NodeJS.Timeout | undefined;
-    const onSignal = () => {
-      if (interrupted) {
-        // A second Ctrl-C means "now".
-        killGroup('SIGKILL');
-        return;
-      }
-      interrupted = true;
-      killGroup('SIGTERM');
-      graceTimer = setTimeout(() => killGroup('SIGKILL'), INTERRUPT_GRACE_MS);
-      graceTimer.unref();
-    };
-    signals.on('SIGINT', onSignal);
-    signals.on('SIGTERM', onSignal);
+    const group = forwardToGroup(child, signals);
 
     let settled = false;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(graceTimer);
-      // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren).
-      if (interrupted) killGroup('SIGKILL');
-      signals.off('SIGINT', onSignal);
-      signals.off('SIGTERM', onSignal);
+      group.dispose();
       if (error) reject(error);
       else resolve();
     };
