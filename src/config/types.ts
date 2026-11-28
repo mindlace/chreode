@@ -30,6 +30,8 @@ export interface StepConfig {
   policeStderr?: boolean;
   /** Hard wall-clock ceiling; the step's process group is SIGKILLed past it. */
   timeoutMs?: number;
+  /** Resources this step holds while it runs, e.g. `port:4173`. No whitespace. */
+  holds?: string[];
 }
 
 export interface AllowlistEntry {
@@ -120,6 +122,13 @@ export interface ResolvedBurnIn {
   runners: BurnInRunner[];
 }
 
+export interface MediatedCommand {
+  /** A program name, or `npm run <script>`. */
+  match: string;
+  /** The command the denial tells the agent to use. */
+  use: string;
+}
+
 export interface ChreodeConfig {
   baseBranch?: string;
   statusContext?: string;
@@ -135,9 +144,11 @@ export interface ChreodeConfig {
   flakes?: FlakesConfig;
   burnIn?: BurnInConfig;
   timing?: TimingConfig;
+  mediate?: MediatedCommand[];
 }
 
 export interface ResolvedStep extends StepConfig {
+  holds: string[];
   supersededBy: string[];
   policeStderr: boolean;
   timeoutMs: number;
@@ -155,6 +166,7 @@ export interface ResolvedConfig {
   flakes: ResolvedFlakes | null;
   burnIn: ResolvedBurnIn | null;
   timing: ResolvedTiming;
+  mediate: MediatedCommand[];
 }
 
 export const DEFAULT_BASE_BRANCH = 'main';
