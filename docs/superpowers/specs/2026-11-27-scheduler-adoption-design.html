@@ -34,7 +34,19 @@
       <li>Cases wait on events, never on time: a fixture command blocks until a file appears, and the test creates that file.</li>
       <li>Fixture commands are small Node scripts under <code>test/fixtures/scheduler/</code>.</li>
       <li>The sandbox repo is built as <code>test/integration/signoff.spec.ts</code> builds its own.</li>
+      <li>Each <code>describe</code> block of the file carries the option below, as the two existing integration suites carry theirs. A case starts a scheduler, job runners and watchers as separate Node processes, and on a loaded machine that alone can pass vitest's default of five seconds.</li>
+      <li>The limit is a ceiling for a case that hangs, not a wait: a case still ends as soon as its last event arrives.</li>
+      <li><code>chreode.config.ts</code> gains the timing allow entry below, so chreode's own timing check passes the file. The entry names this one file and this one rule.</li>
     </ul>
+    <pre><code data-lang="ts">// test/integration/scheduler.spec.ts
+describe('scheduler, end to end', { timeout: 60_000 }, () => { /* ... */ });
+
+// chreode.config.ts, in timing.allow
+{
+  path: 'test/integration/scheduler.spec.ts',
+  rule: 'timeout-raise',
+  reason: 'end-to-end cases start real scheduler, job runner and watcher processes'
+}</code></pre>
     <pre><code data-lang="json">{
   "policy": "fit-fifo",
   "params": {
@@ -69,7 +81,7 @@
       </tbody>
     </table>
     <ul>
-      <li>The <code>--wait 1s</code> case is the one place a duration appears. The limit is the behaviour under test.</li>
+      <li>The <code>--wait 1s</code> case is the one place a case waits for a duration. The limit is the behaviour under test.</li>
       <li>The existing <code>test/integration/signoff.spec.ts</code> sets only <code>CHREODE_LOCK_PATH</code>, which means serial running with no scheduler. It must pass unchanged.</li>
       <li>The existing <code>test/integration/reporters.spec.ts</code> must pass unchanged.</li>
     </ul>
@@ -654,7 +666,7 @@ export interface InstallFlags {
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
