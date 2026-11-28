@@ -31,6 +31,8 @@
 export function createProbe(platform?: NodeJS.Platform, deps?: Partial&lt;ProbeDeps&gt;): Probe;</code></pre>
     <ul>
       <li>The default <code>run</code> is <code>execFile</code> with a five-second timeout, rejecting on a non-zero exit.</li>
+      <li>It runs each command with the probe process's environment and <code>LC_ALL</code> set to <code>C</code>, so every number is printed with a point as its decimal mark, whatever locale the scheduler was started in.</li>
+      <li>This covers every command of both probes. The parsers read the <code>C</code> locale's formats only; a number in any other form is a reading that cannot be taken.</li>
       <li><code>createProbe</code> returns the darwin probe when the platform is <code>darwin</code> and the fallback probe otherwise.</li>
       <li>While a call is in flight, a second call of the same method with the same arguments shares its result.</li>
     </ul>
@@ -122,6 +124,7 @@ top -l 1 -stats pid,mem,time</code></pre>
       <li>Each command failing in turn gives the documented defaults and never throws.</li>
       <li><code>kernelCpuMs</code> and <code>kernelCores</code>: null before any footprint sample, the time alone after one, both after two, and both carried on later <code>machine</code> calls.</li>
       <li>The fallback probe on a non-darwin platform name.</li>
+      <li>The default <code>run</code>: the command's environment has <code>LC_ALL</code> set to <code>C</code>, over an inherited <code>LC_ALL</code> of another value, and keeps the other inherited variables.</li>
     </ul>
   </section>
 
