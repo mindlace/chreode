@@ -20,11 +20,19 @@ export function serialSession(deps: ClientDeps): Session {
   let taking: Promise<void> | null = null;
   let held: Release | null = null;
   let closed = false;
+  let signalClosed: () => void = () => {};
+  const closing = new Promise<void>((resolve) => {
+    signalClosed = resolve;
+  });
 
   async function take(): Promise<void> {
     const arriving = deps.lock(schedulerPaths(deps.env).leaderLock).acquire();
     const cancelled = Symbol('cancelled');
-    const winner = await Promise.race([arriving, aborted(deps.signal).then(() => cancelled)]);
+    const winner = await Promise.race([
+      arriving,
+      aborted(deps.signal).then(() => cancelled),
+      closing.then(() => cancelled)
+    ]);
     if (winner === cancelled) {
       arriving.then(
         (release) => release(),
@@ -35,7 +43,7 @@ export function serialSession(deps: ClientDeps): Session {
     const release = winner as Release;
     if (closed) {
       await release();
-      return;
+      throw new SchedulerCancelled('the run was cancelled');
     }
     held = release;
   }
@@ -44,6 +52,7 @@ export function serialSession(deps: ClientDeps): Session {
     mode: 'serial-fallback',
     async acquire() {
       cancelIfAborted(deps);
+      if (closed) throw new SchedulerCancelled('the run was cancelled');
       if (taking === null) {
         taking = take();
         taking.catch(() => {
@@ -55,6 +64,7 @@ export function serialSession(deps: ClientDeps): Session {
     },
     async close() {
       closed = true;
+      signalClosed();
       const release = held;
       held = null;
       if (release !== null) await release();

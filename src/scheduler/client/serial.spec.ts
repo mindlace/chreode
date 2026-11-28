@@ -80,6 +80,42 @@ describe('serialSession', () => {
     expect(deps.locks).toEqual([]);
   });
 
+  it('rejects a pending acquire with SchedulerCancelled when closed, releasing the late lock once', async () => {
+    let resolveLock: (release: Release) => void = () => {};
+    let lateReleases = 0;
+    const { deps } = setup({
+      lock: () => ({
+        acquire: () =>
+          new Promise<Release>((resolve) => {
+            resolveLock = resolve;
+          })
+      })
+    });
+    const session = serialSession(deps);
+    const acquiring = session.acquire(0);
+    const settled = acquiring.then(
+      () => 'resolved',
+      (e: unknown) => e
+    );
+    await session.close();
+    await session.close();
+    expect(await settled).toBeInstanceOf(SchedulerCancelled);
+    resolveLock(() => {
+      lateReleases++;
+      return Promise.resolve();
+    });
+    await flush();
+    expect(lateReleases).toBe(1);
+  });
+
+  it('rejects an acquire made after close, taking no lock', async () => {
+    const { deps } = setup();
+    const session = serialSession(deps);
+    await session.close();
+    await expect(session.acquire(0)).rejects.toBeInstanceOf(SchedulerCancelled);
+    expect(deps.locks).toEqual([]);
+  });
+
   it('passes a lock failure through unchanged', async () => {
     const failure = new Error('lock is broken');
     const { deps } = setup({
