@@ -143,6 +143,9 @@ const MANAGER_COMMANDS = [
       <ul>
         <li>Leading variable assignments are skipped.</li>
         <li>A wrapper is skipped along with its own options and option values.</li>
+        <li><code>command -v</code> and <code>command -V</code> ask whether a program exists and run nothing. A simple command whose <code>command</code> wrapper has <code>v</code> or <code>V</code> among its own options, alone or in a cluster such as <code>-pv</code>, has no program and no script, so it matches no entry and hides nothing.</li>
+        <li>That holds for that one simple command only. The rest of a compound command is decided as usual: <code>command -v tsc &amp;&amp; tsc</code> is denied for its second part.</li>
+        <li><code>command</code> with any other option, or none, is a wrapper like the others: <code>command tsc</code> and <code>command -p tsc</code> have the program <code>tsc</code>.</li>
         <li>A runner is skipped along with its own options.</li>
         <li>The program is the base name of the first remaining word, so <code>./node_modules/.bin/vitest</code> is <code>vitest</code>.</li>
         <li>After a script runner, the next word is the script.</li>
@@ -171,6 +174,8 @@ const MANAGER_COMMANDS = [
       <li><code>eval</code>, <code>bash -c "$X"</code>, <code>bash -c 'vitest'</code>, a variable as the program.</li>
       <li>An unparseable command, and one nested past the limit.</li>
       <li>A mediated word that appears only as an argument, such as <code>grep vitest package.json</code>, is allowed.</li>
+      <li><code>command -v vitest</code>, <code>command -V tsc</code>, <code>command -pv tsc</code>, <code>command -v tsc &gt;/dev/null 2&gt;&amp;1 &amp;&amp; echo yes</code> and <code>if ! command -v tsc; then npm i; fi</code> are allowed; <code>command tsc</code>, <code>command -p tsc</code> and <code>command -v tsc &amp;&amp; tsc</code> are denied.</li>
+      <li><code>analyseScript</code>: a body of <code>command -v tsc</code> is <code>clear</code>.</li>
       <li><code>hookCommand</code>: each allow case, a denial's exact JSON, a config that fails to load, an exception after loading.</li>
       <li><code>sessionContext</code>: an empty list, one entry, several entries in order.</li>
       <li><code>hookCommand</code> for <code>SessionStart</code> and <code>SubagentStart</code>: the exact JSON, an empty list, a config that fails to load, and <code>CHREODE_GRANT</code> set.</li>
