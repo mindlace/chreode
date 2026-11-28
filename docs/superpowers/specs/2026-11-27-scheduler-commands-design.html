@@ -130,7 +130,7 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
         <li>Write one line to stderr saying the job was submitted or joined.</li>
         <li>Return <code>deps.watchToEnd</code> with the job id, the wait limit or null, and <code>json</code> set to <code>report</code> when <code>--json</code> was given.</li>
       </ol>
-      <pre><code data-lang="text">[chreode] job &lt;id&gt; submitted
+      <pre><code data-lang="text">[chreode] job &lt;id&gt; submitted; its output is kept, and `npx chreode wait &lt;id&gt;` prints it again
 [chreode] joined job &lt;id&gt;, already &lt;state&gt;</code></pre>
       <ul>
         <li>The spec's <code>argv</code> is <code>jobArgv</code> of <code>deps.argv</code>.</li>
