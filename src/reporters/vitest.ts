@@ -16,7 +16,8 @@ interface Where {
 }
 
 /**
- * Records every test that passed after at least one retry. vitest reporters are a root-level
+ * Records flake events (tests that passed after at least one retry) and telemetry (per-file
+ * records and failure events). vitest reporters are a root-level
  * option, so instantiate this in the root config's `reporters`; it sees every project and
  * filters with `projects`. Imports vitest's types only.
  */
