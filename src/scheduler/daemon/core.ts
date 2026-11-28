@@ -9,7 +9,7 @@ import {
   type UnitOutcome,
   type UnitSpec
 } from '../contract/index.js';
-import { admissionStep } from './admission.js';
+import { admissionStep, cancelRecheck } from './admission.js';
 import { endGrant } from './grants.js';
 import { armTick, runTick } from './sampling.js';
 import {
@@ -174,6 +174,7 @@ export function createCore(deps: CoreDeps): Core {
       updateIdle();
       armTick(ctx);
       admissionStep(ctx);
+      checkRetired();
     }
   };
 
@@ -278,12 +279,67 @@ export function createCore(deps: CoreDeps): Core {
     };
   }
 
+  /** A retiring core with no request and no grant has nothing left to serve. */
+  function checkRetired(): void {
+    if (
+      state.retiring &&
+      !state.stopped &&
+      state.requests.length === 0 &&
+      state.grants.size === 0
+    ) {
+      void stop('retired');
+    }
+  }
+
+  /** The one way into retirement: it refuses hellos from now on, and stops when it has no work. */
+  function retire(): void {
+    state.retiring = true;
+    checkRetired();
+  }
+
+  let stopping: Promise<void> | null = null;
+
+  /** Stops once; later calls get the first call's promise. It never rejects. */
+  function stop(reason: Reason): Promise<void> {
+    stopping ??= doStop(reason);
+    return stopping;
+  }
+
+  async function doStop(reason: Reason): Promise<void> {
+    state.stopped = true;
+    try {
+      cancelRecheck(ctx);
+      state.tickTimer?.cancel();
+      state.tickTimer = null;
+      await state.ticking;
+    } catch (err) {
+      ctx.report('stop failed', err);
+    }
+    try {
+      append({ type: 'scheduler-stop', reason });
+    } catch (err) {
+      ctx.report('stop record failed', err);
+    }
+    // Closing here is not a disconnect: no request is cancelled and no grant is ended.
+    for (const cs of [...state.conns]) {
+      cs.open = false;
+      state.conns.delete(cs);
+      try {
+        cs.conn.close();
+      } catch (err) {
+        ctx.report('close failed', err);
+      }
+    }
+    resolveStopped(reason);
+  }
+
   function handle(cs: ConnState, message: ClientMessage): void {
     if (message.type === 'hello') {
-      if (message.protocol > PROTOCOL) state.retiring = true;
-      if (state.retiring) {
+      if (state.retiring || message.protocol > PROTOCOL) {
+        const begins = !state.retiring;
         ctx.send(cs, { type: 'retiring' });
         closeByCore(cs);
+        if (begins) retire();
         return;
       }
       cs.clientPid = message.pid;
@@ -372,7 +428,7 @@ export function createCore(deps: CoreDeps): Core {
       changed();
       return {
         receive(raw) {
-          if (!cs.open) return;
+          if (!cs.open || state.stopped) return;
           try {
             const message = parse(raw);
             if (message === null) fail('bad-message', 'the message is malformed');
@@ -396,15 +452,9 @@ export function createCore(deps: CoreDeps): Core {
       ctx.afterChange();
     },
     tick: () => runTick(ctx),
-    retire() {
-      state.retiring = true;
-    },
+    retire,
     idleSince: () => state.idleSince,
-    stop(reason) {
-      state.stopped = true;
-      resolveStopped(reason);
-      return Promise.resolve();
-    },
+    stop,
     stopped
   };
 }

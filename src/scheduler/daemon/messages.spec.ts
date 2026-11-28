@@ -33,6 +33,10 @@ describe('core messages', () => {
 
   it('retires on a hello with a higher protocol, and refuses every later hello', () => {
     const h = harness();
+    // A request keeps the retiring core from stopping, so it can still answer the later hello.
+    const holder = h.client();
+    holder.hello();
+    holder.enqueue();
     const newer = h.client();
     newer.send({ type: 'hello', protocol: PROTOCOL + 1, chreodeVersion: '9', pid: 1 });
     expect(newer.sent).toEqual([{ type: 'retiring' }]);
