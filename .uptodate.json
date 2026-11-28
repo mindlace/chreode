@@ -1,5 +1,13 @@
 {
   "checks": ["npm run lint", "npm run test", "npm run build"],
   "attest": "npm run signoff",
-  "release": { "kind": "tag", "tagPrefix": "v", "bump": "patch" }
+  "release": { "kind": "tag", "tagPrefix": "v", "bump": "patch" },
+  "holds": [
+    {
+      "package": "typescript",
+      "allow": "<7",
+      "reason": "typescript-eslint 8.x (peer typescript <6.1.0) refuses to load on TypeScript 7, so lint cannot pass",
+      "exit": "typescript-eslint supports TS 7"
+    }
+  ]
 }
