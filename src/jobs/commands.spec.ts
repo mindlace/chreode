@@ -145,7 +145,8 @@ it('reportOf gives the steps with the exit code the watcher exits with', () => {
 
 describe('watchToEnd', () => {
   it('passes waitMs to watchJob and copies the output to stdout', async () => {
-    const calls: Array<[string, { waitMs: number | null; out: unknown }]> = [];
+    const calls: Array<[string, { waitMs: number | null; out: unknown; signal?: AbortSignal }]> =
+      [];
     const i = io();
     const api = stubApi({
       watchJob: async (id, opts) => {
@@ -155,7 +156,9 @@ describe('watchToEnd', () => {
       }
     });
     expect(await watchToEnd('aaaaaaaa', { waitMs: 500, json: null }, i, api)).toBe(0);
-    expect(calls).toEqual([['aaaaaaaa', { waitMs: 500, out: i.stdout }]]);
+    expect(calls).toEqual([
+      ['aaaaaaaa', { waitMs: 500, out: i.stdout, signal: expect.any(AbortSignal) }]
+    ]);
     expect(i.out()).toBe('hello\n');
     expect(i.err()).toBe('');
   });
@@ -272,6 +275,116 @@ describe('watchToEnd', () => {
     expect(i.out()).toBe('');
     expect(i.handlers()).toBe(0);
     expect(watches).toBe(1);
+  });
+
+  it('at a terminal, a watch that rejects after the function returned is handled and changes nothing', async () => {
+    let rejectWatch: (error: Error) => void = () => {};
+    const watch = new Promise<JobRecord>((_resolve, reject) => {
+      rejectWatch = reject;
+    });
+    const rejectionHandlers: unknown[] = [];
+    const originalThen = watch.then.bind(watch);
+    watch.then = ((onFulfilled: unknown, onRejected: unknown) => {
+      if (typeof onRejected === 'function') rejectionHandlers.push(onRejected);
+      return originalThen(onFulfilled as never, onRejected as never);
+    }) as typeof watch.then;
+    const api = stubApi({
+      watchJob: () => watch,
+      cancelJob: async () => job({ state: 'cancelled', exitCode: 130 })
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    i.sigint();
+    expect(await done).toBe(130);
+    const out = i.out();
+    const err = i.err();
+    // Promise.race already handles a native rejection, so an unhandled-rejection report cannot show
+    // the fix. This count guards the explicit no-op handler the spec requires: one from the race, one more.
+    expect(rejectionHandlers.length).toBeGreaterThanOrEqual(2);
+    rejectWatch(new Error('job directory removed'));
+    await watch.catch(() => {});
+    expect(i.out()).toBe(out);
+    expect(i.err()).toBe(err);
+    expect(i.handlers()).toBe(0);
+  });
+
+  it('gives watchJob an AbortSignal that is not aborted while it watches, with or without a terminal', async () => {
+    for (const stdinIsTerminal of [true, false]) {
+      const seen: Array<AbortSignal | undefined> = [];
+      const aborted: boolean[] = [];
+      const api = stubApi({
+        watchJob: async (_id, opts) => {
+          seen.push(opts.signal);
+          aborted.push(opts.signal?.aborted ?? true);
+          return job();
+        }
+      });
+      const i = io({ stdinIsTerminal });
+      await watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+      expect(seen[0]).toBeInstanceOf(AbortSignal);
+      expect(aborted).toEqual([false]);
+    }
+  });
+
+  it('at a terminal, SIGINT with a cancel that leaves the job active aborts the signal before returning 130', async () => {
+    let signal: AbortSignal | undefined;
+    const api = stubApi({
+      watchJob: (_id, opts) => {
+        signal = opts.signal;
+        return new Promise(() => {});
+      },
+      cancelJob: async () => job({ state: 'running', exitCode: null })
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    i.sigint();
+    expect(await done).toBe(130);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('at a terminal, SIGINT with a cancel that rejects aborts the signal before returning 1', async () => {
+    let signal: AbortSignal | undefined;
+    const api = stubApi({
+      watchJob: (_id, opts) => {
+        signal = opts.signal;
+        return new Promise(() => {});
+      },
+      cancelJob: () => Promise.reject(new Error('kill EPERM'))
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    i.sigint();
+    expect(await done).toBe(1);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('at a terminal, the signal is not aborted while the cancel is pending', async () => {
+    let signal: AbortSignal | undefined;
+    let finishCancel: (record: JobRecord) => void = () => {};
+    let cancelStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      cancelStarted = resolve;
+    });
+    const api = stubApi({
+      watchJob: (_id, opts) => {
+        signal = opts.signal;
+        return new Promise(() => {});
+      },
+      cancelJob: () => {
+        cancelStarted();
+        return new Promise<JobRecord>((resolve) => {
+          finishCancel = resolve;
+        });
+      }
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    i.sigint();
+    await started;
+    expect(signal?.aborted).toBe(false);
+    finishCancel(job({ state: 'cancelled', exitCode: 130 }));
+    expect(await done).toBe(130);
+    expect(signal?.aborted).toBe(true);
   });
 
   it('at a terminal, removes the handler when the watch ends by itself', async () => {

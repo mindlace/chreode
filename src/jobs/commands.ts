@@ -48,7 +48,12 @@ export async function watchToEnd(
   io: WatchIo,
   api: JobsApi = jobs
 ): Promise<number> {
-  const watchOpts = { waitMs: opts.waitMs, out: opts.json === null ? io.stdout : io.stderr };
+  const controller = new AbortController();
+  const watchOpts = {
+    waitMs: opts.waitMs,
+    out: opts.json === null ? io.stdout : io.stderr,
+    signal: controller.signal
+  };
   let job: JobRecord;
   if (io.stdinIsTerminal) {
     let off: () => void = () => {};
@@ -56,14 +61,19 @@ export async function watchToEnd(
       off = io.onSigint(() => resolve(null));
     });
     try {
-      const first = await Promise.race([api.watchJob(id, watchOpts), interrupted]);
+      const watch = api.watchJob(id, watchOpts);
+      // A watch no longer waited for can still reject; that must never go unhandled.
+      watch.catch(() => {});
+      const first = await Promise.race([watch, interrupted]);
       if (first === null) {
         try {
           await api.cancelJob(id);
         } catch (error) {
           io.stderr.write(`[chreode] ${(error as Error).message}\n`);
+          controller.abort();
           return 1;
         }
+        controller.abort();
         return 130;
       }
       job = first;
