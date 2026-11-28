@@ -2,13 +2,23 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   JobRefused,
   type JobsApi,
+  type RunReport,
   type RunContext,
   type WatchIo
 } from '../scheduler/contract/index.js';
 import { memoryJobs } from '../scheduler/contract/fakes.js';
 import { fakeExec } from '../../test/support/fake-exec.js';
 import { repoConfigLoader } from '../config/repo.js';
-import { commandDeps, jobArgv, runsInline, submitAndWatch, type CommandDeps } from './command.js';
+import {
+  commandDeps,
+  jobArgv,
+  runsInline,
+  signoffCommand,
+  submitAndWatch,
+  type CommandDeps,
+  type SignoffCommandDeps
+} from './command.js';
+import { resolveSignoffOptions } from './flags.js';
 
 const ON = { CHREODE_SCHEDULER_DIR: '/tmp/s' }; // a scheduler that is enabled
 const ctx: RunContext = {
@@ -219,5 +229,85 @@ describe('commandDeps', () => {
   it('spreads overrides over the defaults', () => {
     expect(commandDeps({ argv: ['x'] }).argv).toEqual(['x']);
     expect(commandDeps().loadConfig).toBe(repoConfigLoader);
+  });
+});
+
+describe('signoffCommand', () => {
+  const load = () => Promise.reject(new Error('unused'));
+  function signoffDeps(over: Partial<SignoffCommandDeps> = {}) {
+    const { deps, rec } = fakeDeps(over);
+    const ran: unknown[][] = [];
+    const seen: Array<string | undefined> = [];
+    const full: SignoffCommandDeps = {
+      ...deps,
+      loadConfig: (flag) => {
+        seen.push(flag);
+        return load;
+      },
+      runSignoffReport: (...args) => {
+        ran.push(args);
+        const report: RunReport = { exitCode: 3, steps: [] };
+        return Promise.resolve(report);
+      },
+      ...over
+    };
+    return { deps: full, rec, ran, seen };
+  }
+
+  it('runs inline with --no-detach', async () => {
+    const { deps, rec, ran, seen } = signoffDeps();
+    const flags = { detach: false, full: true, config: 'c.ts' };
+    expect(await signoffCommand(flags, null, deps)).toBe(3);
+    expect(ran[0]).toEqual([load, resolveSignoffOptions(flags, deps.env), {}, undefined]);
+    expect(seen).toEqual(['c.ts']);
+    expect(deps.jobs.listJobs()).toEqual([]);
+    expect(rec.out).toBe('');
+  });
+
+  it('reports to its context', async () => {
+    const { deps, ran } = signoffDeps();
+    expect(await signoffCommand({}, ctx, deps)).toBe(3);
+    expect(ran[0][3]).toBe(ctx);
+    expect(deps.jobs.listJobs()).toEqual([]);
+  });
+
+  it('prints the report as the last stdout line with --json', async () => {
+    const { deps, rec } = signoffDeps();
+    await signoffCommand({ detach: false, json: true }, null, deps);
+    expect(rec.out).toBe(JSON.stringify({ exitCode: 3, steps: [] }) + '\n');
+  });
+
+  it('prints no report to a context', async () => {
+    const { deps, rec } = signoffDeps();
+    await signoffCommand({ detach: false, json: true }, ctx, deps);
+    expect(rec.out).toBe('');
+  });
+
+  it('submits and returns the watcher code', async () => {
+    const { deps, ran } = signoffDeps();
+    expect(await signoffCommand({}, null, deps)).toBe(7);
+    expect(ran).toEqual([]);
+  });
+
+  it('runs inline when the submission fails', async () => {
+    const { deps, rec, ran } = signoffDeps({
+      jobs: memoryJobs({ failSubmit: new Error('disk full') })
+    });
+    expect(await signoffCommand({}, null, deps)).toBe(3);
+    expect(ran).toHaveLength(1);
+    expect(rec.err).toContain('could not create a job (disk full)');
+  });
+
+  it('does not run the work when the watcher fails', async () => {
+    const { deps, ran } = signoffDeps({ watchToEnd: () => Promise.reject(new Error('lost')) });
+    await expect(signoffCommand({}, null, deps)).rejects.toThrow('lost');
+    expect(ran).toEqual([]);
+  });
+
+  it('returns 1 on a refusal without running', async () => {
+    const { deps, ran } = signoffDeps();
+    await deps.jobs.submitJob({ kind: 'check', cwd: '/repo', argv: [], head: 'abc', env: {} });
+    expect(await signoffCommand({}, null, deps)).toBe(1);
+    expect(ran).toEqual([]);
   });
 });

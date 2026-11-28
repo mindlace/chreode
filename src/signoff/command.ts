@@ -18,7 +18,7 @@ import {
   type WatchIo
 } from '../scheduler/contract/index.js';
 import { resolveSignoffOptions, type SignoffFlags } from './flags.js';
-import { runSignoff, type runSignoffReport } from './run.js';
+import { runSignoffReport } from './run.js';
 
 export interface CommandDeps {
   jobs: JobsApi;
@@ -154,8 +154,22 @@ export async function submitAndWatch(
   );
 }
 
-export const signoffCommand: CommandFn<SignoffFlags, CommandDeps> = async (flags, _ctx, deps) =>
-  runSignoff(
-    repoConfigLoader(flags.config),
-    resolveSignoffOptions(flags, deps?.env ?? process.env)
+export const signoffCommand: CommandFn<SignoffFlags, SignoffCommandDeps> = async (
+  flags,
+  ctx,
+  deps
+) => {
+  const d: SignoffCommandDeps = { ...commandDeps(deps), runSignoffReport, ...deps };
+  if (!runsInline(flags, ctx, d.env)) {
+    const outcome = await submitAndWatch('signoff', flags, d);
+    if (outcome !== 'inline') return outcome;
+  }
+  const report = await d.runSignoffReport(
+    d.loadConfig(flags.config),
+    resolveSignoffOptions(flags, d.env),
+    {},
+    ctx ?? undefined
   );
+  if (flags.json === true && ctx === null) d.io.stdout.write(JSON.stringify(report) + '\n');
+  return report.exitCode;
+};
