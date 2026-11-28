@@ -52,24 +52,28 @@ function inspectAt(source: string, mediate: readonly MediatedCommand[], depth: n
   if (!walk.parsed) return { analysed: false, findings: [] };
 
   const findings: Finding[] = [];
+  let analysed = true;
   for (const command of walk.commands) {
     const program = findProgram(command.words);
     if (program.kind === 'hidden') {
       findings.push({ kind: 'hidden' });
     } else if (program.kind === 'shell') {
-      if (command.depth >= MAX_NESTING) return { analysed: false, findings };
+      if (command.depth >= MAX_NESTING) {
+        analysed = false;
+        continue;
+      }
       const inner = inspectAt(program.script, mediate, command.depth + 1);
       for (const finding of inner.findings) {
         findings.push(finding.kind === 'match' ? { ...finding, simple: false } : finding);
       }
-      if (!inner.analysed) return { analysed: false, findings };
+      if (!inner.analysed) analysed = false;
     } else if (program.kind === 'found') {
       const entry = matchEntry(program, mediate);
       if (entry)
         findings.push({ kind: 'match', entry, simple: isSimple(command, program, walk.sole) });
     }
   }
-  return { analysed: !walk.tooDeep, findings };
+  return { analysed: analysed && !walk.tooDeep, findings };
 }
 
 /** The one walk both decideCommand and analyseScript read. Never called with an empty list. */

@@ -89,11 +89,11 @@ export const MANAGER_COMMANDS: readonly string[] = [
 const SHELLS = ['bash', 'sh', 'zsh'];
 const SHELL_WORD_WRAPPERS = ['command', 'exec', 'time'];
 const OPTIONS_WITH_VALUE: Record<string, readonly string[]> = {
-  env: ['-u', '-C', '-P', '-S'],
-  time: ['-o'],
+  env: ['-u', '-C', '-P', '-S', '--unset', '--chdir'],
+  time: ['-o', '-f'],
   nice: ['-n'],
   exec: ['-a'],
-  timeout: ['-s', '-k'],
+  timeout: ['-s', '-k', '--signal', '--kill-after'],
   caffeinate: ['-t', '-w']
 };
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
