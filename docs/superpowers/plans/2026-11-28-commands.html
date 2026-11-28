@@ -1015,4 +1015,44 @@ git commit -m "feat(run): run one command under the scheduler"</code></pre>
       </li>
     </ol>
   </section>
+
+  <section id="sec-task-8">
+    <h2>Task 8: bring <code>jobArgv</code> and <code>run</code> into line with the spec</h2>
+    <p>The spec's <code>sec-detach</code>, <code>sec-job-argv</code>, <code>sec-submit-watch</code>, <code>sec-run</code> and <code>sec-tests</code> are the authority for this task; where an earlier task's text differs from them, they govern. Read them from the package worktree.</p>
+    <ul>
+      <li>Modify: <code>src/signoff/command.ts</code>, <code>src/signoff/command.spec.ts</code>, <code>src/run-command/index.ts</code>, <code>src/run-command/index.spec.ts</code></li>
+    </ul>
+    <ul>
+      <li>Produces: <code>export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv, cwd: string): string[];</code> Every other exported signature is unchanged.</li>
+    </ul>
+    <ol>
+      <li id="t8-s1"><input type="checkbox"> Write the failing tests.
+        <ul>
+          <li><strong><code>jobArgv</code> with <code>--config</code></strong>, in <code>src/signoff/command.spec.ts</code>, with <code>cwd</code> <code>'/repo/pkg'</code>: for <code>signoff</code> and for <code>check</code>, <code>['--config', '../alt.config.ts']</code> becomes <code>['--config', '/repo/alt.config.ts']</code> and <code>['--config=../alt.config.ts']</code> becomes <code>['--config=/repo/alt.config.ts']</code>; <code>['--config', '/abs/c.ts']</code> and <code>['--config=/abs/c.ts']</code> are unchanged; for <code>run</code>, <code>['--label', 'x', '--', 'tool', '--config', 'rel.ts']</code> is unchanged; for <code>signoff</code>, a <code>--config</code> after <code>--</code> is untouched. Give every existing <code>jobArgv</code> call in the spec file its fourth argument.</li>
+          <li><strong><code>submitAndWatch</code> passes the typed directory</strong>: kind <code>signoff</code>, <code>argv: ['--config', 'c.ts']</code>, <code>cwd: () =&gt; '/repo/pkg'</code>: the job's <code>argv</code> is <code>['--config', '/repo/pkg/c.ts']</code>.</li>
+          <li><strong><code>run</code>'s session</strong>, in <code>src/run-command/index.spec.ts</code>: <code>openSession</code>'s second argument has <code>env</code> identical to <code>deps.env</code>, with and without a context; calling the <code>log</code> it was given with <code>'[chreode] waiting'</code> appends exactly <code>'[chreode] waiting\n'</code> to <code>err</code> and nothing to <code>out</code>. The existing context test still holds for <code>onWait</code> and <code>signal</code>.</li>
+          <li><strong>a forwarded signal and exit 0</strong>: <code>signalHandler('SIGTERM')</code>, then <code>exit</code> with <code>(0, null)</code>: resolves 0, released <code>{ state: 'interrupted', exitCode: 0, durationMs: 250 }</code>.</li>
+          <li><strong><code>--json</code> inline</strong>: flags <code>{ detach: false, json: true, command }</code>, context null. After <code>exit</code> with <code>(3, null)</code>, <code>out</code> is <code>'{"exitCode":3,"steps":[]}\n'</code>. A command that cannot start (the <code>error</code> event, and a <code>spawn</code> that throws) and a rejected <code>acquire</code> each give <code>'{"exitCode":1,"steps":[]}\n'</code>. With a context <code>out</code> is empty. With <code>command: []</code> <code>out</code> is empty. Without <code>json</code> <code>out</code> is empty.</li>
+        </ul>
+      </li>
+      <li id="t8-s2"><input type="checkbox"> Run them and see them fail.
+        <pre><code data-lang="sh">npx vitest run src/signoff/command.spec.ts src/run-command/index.spec.ts</code></pre>
+      </li>
+      <li id="t8-s3"><input type="checkbox"> Implement.
+        <ul>
+          <li><code>jobArgv</code> takes <code>cwd</code> and, for <code>signoff</code> and <code>check</code> only, rewrites the value of <code>--config</code> in the part before any <code>--</code> with <code>path.resolve(cwd, value)</code>, in both forms. <code>submitAndWatch</code> calls <code>jobArgv(kind, deps.argv, deps.env, deps.cwd())</code>.</li>
+          <li><code>run</code> opens its session with <code>{ env: d.env, log: (m) =&gt; d.io.stderr.write(m + '\n') }</code>, plus <code>onWait</code> and <code>signal</code> when there is a context.</li>
+          <li>The released state is <code>interrupted</code> when a signal was forwarded, whatever the exit; otherwise <code>passed</code> for 0 and <code>failed</code> for anything else. The exit code <code>run</code> returns does not change.</li>
+          <li>With <code>flags.json</code> and a null context, <code>run</code> writes <code>JSON.stringify({ exitCode, steps: [] }) + '\n'</code> to <code>d.io.stdout</code> once, as the last thing it does before returning, on every inline path that opened a session. One place writes it, not one per path.</li>
+        </ul>
+      </li>
+      <li id="t8-s4"><input type="checkbox"> Run the whole suite, the type check, the linter and the build, and see them pass.
+        <pre><code data-lang="sh">npm test &amp;&amp; npm run typecheck &amp;&amp; npm run lint &amp;&amp; npm run build</code></pre>
+      </li>
+      <li id="t8-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/signoff/command.ts src/signoff/command.spec.ts src/run-command/index.ts src/run-command/index.spec.ts
+git commit -m "feat(commands): resolve --config for jobs and report run's session and result as the spec says"</code></pre>
+      </li>
+    </ol>
+  </section>
 </article>

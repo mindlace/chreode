@@ -118,7 +118,7 @@ If a run says its result is pending, it names a `chreode wait &lt;job&gt;` comma
       <li>If the walk exceeds 50 levels of nesting, deny with the second reason.</li>
       <li>For each simple command, find its program, as described below.</li>
       <li>If the program hides what it runs, deny with the third reason.</li>
-      <li>If the program is a shell with a literal <code>-c</code> argument, decide that argument as a command of its own.</li>
+      <li>If the program is a shell with a <code>-c</code> argument, decide that argument's text as a command of its own.</li>
       <li>If the program or its script matches an entry, deny with the first reason, filled from that entry.</li>
       <li>If nothing was denied, allow.</li>
     </ol>
@@ -126,14 +126,27 @@ If a run says its result is pending, it names a `chreode wait &lt;job&gt;` comma
       <li>The walk in step 3 goes through <code>;</code>, <code>&amp;&amp;</code>, <code>||</code>, pipes, subshells, groups and command substitutions.</li>
       <li>It also goes through the bodies of <code>if</code>, <code>for</code>, <code>while</code> and <code>case</code>.</li>
       <li>A program hides what it runs when it is <code>eval</code>.</li>
-      <li>A program hides what it runs when it is <code>bash</code>, <code>sh</code> or <code>zsh</code> with a <code>-c</code> argument that is not a plain literal.</li>
-      <li>A program hides what it runs when its first word is not a plain literal, such as <code>$CMD</code>.</li>
+      <li>A program hides what it runs when its name is not written out. The name is the part of the program's word after its last <code>/</code>, and it is written out when that part holds no expansion, no command substitution and no glob.</li>
+      <li><code>$CMD</code>, <code>./bin/$TOOL</code>, <code>${X}tool</code> and <code>./scripts/*.sh</code> hide what they run. <code>$HOME/bin/tool</code>, <code>"$HOME/.cargo/bin/cargo"</code> and <code>"${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"</code> do not: their programs are <code>tool</code>, <code>cargo</code> and <code>x.sh</code>.</li>
+      <li>Only a <code>/</code> written in the word counts. One that a variable's value may hold is not seen, so <code>$DIR</code> alone has no written name.</li>
+      <li>An expansion among a command's arguments never hides anything. Only the program's word is looked at.</li>
+      <li>The text of a <code>-c</code> argument of <code>bash</code>, <code>sh</code> or <code>zsh</code> is the argument with its quotes removed and each expansion left in place as it is written. It is parsed and decided by these same rules, so <code>bash -c "cd $DIR &amp;&amp; ls"</code> is allowed, <code>bash -c "vitest $FILES"</code> is denied for <code>vitest</code>, and <code>bash -c "$X"</code> and <code>bash -c "$CMD run"</code> are denied because the program inside is not written out.</li>
+      <li>When the hook cannot recover that text from the parsed argument, the shell hides what it runs.</li>
+      <li>The hook reads what is written, not what a variable holds. A variable whose value carries a second command is a route the hook does not see, like a script file that runs a test runner.</li>
     </ul>
     <section id="sec-program">
       <h3>Finding the program</h3>
-      <pre><code data-lang="ts">const WRAPPERS = ['env', 'time', 'nice', 'nohup', 'timeout', 'command', 'exec', 'caffeinate'];
+      <pre><code data-lang="ts">const WRAPPERS = ['env', 'time', 'nice', 'nohup', 'timeout', 'command', 'exec', 'caffeinate', 'xargs'];
 const RUNNERS = ['npx', 'bunx', 'pnpx', 'npm exec', 'pnpm exec', 'pnpm dlx', 'yarn dlx', 'bun x'];
+const RUNNER_VALUE_OPTIONS = ['-p', '--package'];
 const SCRIPT_RUNNERS = ['npm run', 'npm run-script', 'pnpm run', 'yarn run', 'bun run'];
+const TEST_ALIASES = ['test', 't', 'tst'];
+const MANAGER_VALUE_OPTIONS = {
+  npm: ['--prefix', '-C', '-w', '--workspace'],
+  pnpm: ['--filter', '-F', '-C', '--dir'],
+  yarn: ['--cwd'],
+  bun: ['--cwd', '--filter']
+};
 const MANAGER_COMMANDS = [
   'add', 'audit', 'bin', 'cache', 'config', 'create', 'dlx', 'exec', 'global', 'i', 'import', 'info',
   'init', 'install', 'link', 'list', 'ls', 'node', 'outdated', 'pack', 'patch', 'prune', 'publish',
@@ -143,10 +156,19 @@ const MANAGER_COMMANDS = [
       <ul>
         <li>Leading variable assignments are skipped.</li>
         <li>A wrapper is skipped along with its own options and option values.</li>
-        <li>A runner is skipped along with its own options.</li>
-        <li>The program is the base name of the first remaining word, so <code>./node_modules/.bin/vitest</code> is <code>vitest</code>.</li>
-        <li>After a script runner, the next word is the script.</li>
-        <li><code>npm test</code>, <code>pnpm test</code> and <code>yarn test</code> are the script <code>test</code>.</li>
+        <li><code>command -v</code> and <code>command -V</code> ask whether a program exists and run nothing. A simple command whose <code>command</code> wrapper has <code>v</code> or <code>V</code> among its own options, alone or in a cluster such as <code>-pv</code>, has no program and no script, so it matches no entry and hides nothing.</li>
+        <li>That holds for that one simple command only. The rest of a compound command is decided as usual: <code>command -v tsc &amp;&amp; tsc</code> is denied for its second part.</li>
+        <li><code>command</code> with any other option, or none, is a wrapper like the others: <code>command tsc</code> and <code>command -p tsc</code> have the program <code>tsc</code>.</li>
+        <li><code>xargs</code> is a wrapper: <code>git diff --name-only | xargs vitest run</code> has the program <code>vitest</code>.</li>
+        <li>A runner is skipped along with its own options. An option in <code>RUNNER_VALUE_OPTIONS</code> takes a value, which is skipped with it: <code>npx -p typescript tsc</code> has the program <code>tsc</code>.</li>
+        <li>A package manager is <code>npm</code>, <code>pnpm</code>, <code>yarn</code> or <code>bun</code>. Its own options may stand before its command, as in <code>npm --prefix web run build</code>, <code>npm -w pkg test</code>, <code>pnpm -r build</code> and <code>pnpm --filter x test</code>. They are skipped, and the rules here apply to the words that remain.</li>
+        <li>A package manager's option is a word that starts with <code>-</code>. One listed for that manager in <code>MANAGER_VALUE_OPTIONS</code> takes a value, which is skipped with it. Every other option is skipped alone, and so is one written with its value in the same word, such as <code>--filter=x</code>.</li>
+        <li>The same options are skipped between the two words of a runner or a script runner, so <code>pnpm -r exec vitest</code> has the program <code>vitest</code>.</li>
+        <li>The program is the base name of the first remaining word, so <code>./node_modules/.bin/vitest</code> is <code>vitest</code>, and so is <code>"$ROOT/node_modules/.bin/vitest"</code>.</li>
+        <li>After a script runner, the script is the next word that is not one of the manager's options: <code>npm run -s build</code> and <code>npm run --silent build</code> are the script <code>build</code>.</li>
+        <li><code>npm test</code>, <code>pnpm test</code> and <code>yarn test</code> are the script <code>test</code>. So are <code>npm t</code>, <code>npm tst</code>, <code>pnpm t</code> and <code>pnpm tst</code>, the other words of <code>TEST_ALIASES</code>.</li>
+        <li>After <code>yarn workspace</code>, the next word is the workspace's name and is skipped. The words after it are read as if they followed <code>yarn</code>: <code>yarn workspace foo vitest</code> is treated as <code>vitest</code>.</li>
+        <li>The lists are closed. A launcher that is not in them, such as <code>sudo</code>, <code>watch</code> or <code>find -exec</code>, is the program of its command, and what it starts is not looked for.</li>
         <li>After <code>pnpm</code> or <code>yarn</code>, a word that is not in <code>MANAGER_COMMANDS</code> is both the program and the script. <code>pnpm vitest</code> is treated as <code>vitest</code>.</li>
       </ul>
     </section>
@@ -167,10 +189,17 @@ const MANAGER_COMMANDS = [
       <li>Direct, path-qualified, wrapped and runner-prefixed forms of a mediated program.</li>
       <li>Each compound form the walk covers, and a mediated program inside a command substitution.</li>
       <li>Scripts through each script runner; <code>npm test</code>; <code>pnpm vitest</code>; <code>pnpm install</code> allowed.</li>
+      <li>Options around a package manager's command, each denied for its script or program: <code>npm run -s build</code>, <code>npm run --silent build</code>, <code>npm --prefix web run build</code>, <code>npm -w pkg test</code>, <code>pnpm -r build</code>, <code>pnpm --filter x test</code>, <code>pnpm --filter=x test</code>, <code>pnpm -r exec vitest</code>.</li>
+      <li><code>npx -p typescript tsc</code> and <code>npx --package typescript tsc</code> are denied for <code>tsc</code>; <code>npm t</code> and <code>pnpm tst</code> for the script <code>test</code>; <code>yarn workspace foo vitest</code> for <code>vitest</code>; <code>git diff --name-only | xargs vitest run</code> and <code>xargs -n 1 vitest run</code> for <code>vitest</code>.</li>
+      <li><code>npm --prefix web install</code>, <code>pnpm --filter x add y</code> and <code>yarn workspace foo add y</code> are allowed. <code>sudo vitest</code> is allowed: <code>sudo</code> is not a wrapper.</li>
       <li><code>chreode</code> itself, with a mediated program after <code>--</code>.</li>
       <li><code>eval</code>, <code>bash -c "$X"</code>, <code>bash -c 'vitest'</code>, a variable as the program.</li>
+      <li>A program word with an expansion: <code>$HOME/bin/tool arg</code>, <code>"$HOME/.cargo/bin/cargo" build</code> and <code>"${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"</code> are allowed; <code>"$ROOT/node_modules/.bin/vitest"</code> is denied for <code>vitest</code>; <code>./bin/$TOOL</code>, <code>${X}tool</code> and <code>./scripts/*.sh</code> are denied as hiding.</li>
+      <li>A <code>-c</code> argument with an expansion: <code>bash -c "cd $DIR &amp;&amp; ls"</code> is allowed; <code>bash -c "vitest $FILES"</code> is denied for <code>vitest</code>; <code>bash -c "$CMD run"</code> is denied as hiding.</li>
       <li>An unparseable command, and one nested past the limit.</li>
       <li>A mediated word that appears only as an argument, such as <code>grep vitest package.json</code>, is allowed.</li>
+      <li><code>command -v vitest</code>, <code>command -V tsc</code>, <code>command -pv tsc</code>, <code>command -v tsc &gt;/dev/null 2&gt;&amp;1 &amp;&amp; echo yes</code> and <code>if ! command -v tsc; then npm i; fi</code> are allowed; <code>command tsc</code>, <code>command -p tsc</code> and <code>command -v tsc &amp;&amp; tsc</code> are denied.</li>
+      <li><code>analyseScript</code>: a body of <code>command -v tsc</code> is <code>clear</code>.</li>
       <li><code>hookCommand</code>: each allow case, a denial's exact JSON, a config that fails to load, an exception after loading.</li>
       <li><code>sessionContext</code>: an empty list, one entry, several entries in order.</li>
       <li><code>hookCommand</code> for <code>SessionStart</code> and <code>SubagentStart</code>: the exact JSON, an empty list, a config that fails to load, and <code>CHREODE_GRANT</code> set.</li>
@@ -229,7 +258,7 @@ npx --no-install chreode hook</code></pre>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
         <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
-        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li><code>eval</code> is denied when <code>mediate</code> is not empty. So is a command whose program name is not written out, such as <code>$CMD</code>, wherever it stands, the argument of <code>bash -c</code> or <code>sh -c</code> included. A variable in a program's directory or among its arguments hides nothing.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
       </ul>
     </section>
@@ -328,7 +357,7 @@ export default defineConfig({ /* ... */ });</code></pre>
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>

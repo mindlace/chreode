@@ -16,7 +16,9 @@ export type GrantedResult<T> =
 /**
  * Open a session for one unit, acquire its grant, and call `body` with a `run` that starts a
  * command through `runShell` under that grant: `env` plus the grant's variables, its pid
- * passed to `Grant.started`. `body` may call `run` several times. The grant is released once,
+ * passed to `Grant.started`. In an `inherited` session the command stays in the caller's
+ * process group and is started with a null group; in any other it has its own group, whose
+ * id is its pid. `body` may call `run` several times. The grant is released once,
  * as `failed` if the body rejected or any `run` rejected (even one the body caught), otherwise
  * as `passed`; its duration runs from the grant to the body settling, the wait excluded. The
  * session is closed on every path. A rejected `acquire` runs nothing and is returned, not thrown.
@@ -28,6 +30,9 @@ export async function withGrant<T>(
   deps: GrantedDeps
 ): Promise<GrantedResult<T>> {
   const session = await deps.openSession({ origin: request.origin, units: [request.unit] });
+  // Inside an inherited grant the command stays in the caller's process group (the step's),
+  // so a step killed with SIGKILL, which no process can forward, takes the command with it.
+  const ownGroup = session.mode !== 'inherited';
   try {
     let grant: Grant;
     try {
@@ -39,7 +44,13 @@ export async function withGrant<T>(
     let failed = false;
     const run = async (command: string): Promise<void> => {
       try {
-        await deps.runShell(command, { ...env, ...grant.env }, (pid) => grant.started(pid, pid));
+        await deps.runShell(
+          command,
+          { ...env, ...grant.env },
+          (pid) => grant.started(pid, ownGroup ? pid : null),
+          undefined,
+          ownGroup
+        );
       } catch (err) {
         failed = true;
         throw err;

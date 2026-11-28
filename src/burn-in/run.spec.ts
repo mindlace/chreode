@@ -23,6 +23,8 @@ function harness(diff: string, failOn?: string, sessionOpts: FakeSessionOptions 
   const out: string[] = [];
   const ran: string[] = [];
   const envs: NodeJS.ProcessEnv[] = [];
+  /** The arguments after `onSpawn` that each `runShell` call was given. */
+  const rest: unknown[][] = [];
   const requests: Pick<RequestSpec, 'origin' | 'units'>[] = [];
   /** The acquire takes 30 ms of this clock and each command 40 ms. */
   const clock = { t: 0 };
@@ -37,8 +39,9 @@ function harness(diff: string, failOn?: string, sessionOpts: FakeSessionOptions 
   };
   const deps: Partial<BurnInDeps> = {
     exec: fakeExec({ [DIFF]: diff }).exec,
-    runShell: async (command, env, onSpawn) => {
+    runShell: async (command, env, onSpawn, ...more) => {
       ran.push(command);
+      rest.push(more);
       envs.push(env);
       onSpawn(ran.length);
       clock.t += 40;
@@ -54,7 +57,7 @@ function harness(diff: string, failOn?: string, sessionOpts: FakeSessionOptions 
     mtime: () => 1,
     log: (m: string) => void out.push(m)
   };
-  return { deps, out, ran, envs, requests, session };
+  return { deps, out, ran, envs, rest, requests, session };
 }
 
 const range = { base: 'b', head: 'h' };
@@ -153,6 +156,32 @@ describe('runBurnIn', () => {
       { grantId: 'g1', outcome: { state: 'passed', exitCode: 0, durationMs: 80 } }
     ]);
     expect(h.session.closed).toBe(true);
+  });
+
+  it("as a signoff step (inherited): each command stays in burn-in's group, started gets a null group", async () => {
+    const h = harness('src/a.spec.ts\0', undefined, { mode: 'inherited' });
+    expect(await runBurnIn(CONFIG, range, h.deps)).toBe(0);
+    expect(h.rest).toEqual([
+      [undefined, false],
+      [undefined, false]
+    ]);
+    expect(h.session.started).toEqual([
+      { grantId: 'g1', rootPid: 1, pgid: null },
+      { grantId: 'g1', rootPid: 2, pgid: null }
+    ]);
+  });
+
+  it('by itself (scheduled): each command has its own group, started gets the pid as the group', async () => {
+    const h = harness('src/a.spec.ts\0', undefined, { mode: 'scheduled' });
+    expect(await runBurnIn(CONFIG, range, h.deps)).toBe(0);
+    expect(h.rest).toEqual([
+      [undefined, true],
+      [undefined, true]
+    ]);
+    expect(h.session.started).toEqual([
+      { grantId: 'g1', rootPid: 1, pgid: 1 },
+      { grantId: 'g1', rootPid: 2, pgid: 2 }
+    ]);
   });
 
   it('releases the grant as failed and closes the session when a command fails', async () => {
