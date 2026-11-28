@@ -33,7 +33,7 @@
         <tr><th scope="row"><code>testing.ts</code></th><td>The test harness every core spec uses.</td><td>1</td></tr>
       </tbody>
     </table>
-    <aside data-kind="question"><strong>Open questions</strong> Two questions are filed with the conductor: <code>daemon-3</code> (how the shell learns a retiring core stopped) and <code>daemon-4</code> (which footprint <code>status</code> shows). Each task that waits on one says so. Those steps are brought into line with the spec once it states the answer.</aside>
+    <aside data-kind="question"><strong>Open question</strong> One question is filed with the conductor: <code>daemon-4</code> (which footprint <code>status</code> shows). Task 5 says which step waits on it. That step is brought into line with the spec once it states the answer.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -1152,12 +1152,17 @@ git commit -m "feat(daemon): sample grants and release exited holders"</code></p
       <li>Produces: the finished <code>Core.retire</code>, <code>Core.idleSince</code> and <code>Core.stop</code>.</li>
     </ul>
     <ul>
-      <li><code>stop(reason)</code> does these once, in order: sets <code>state.stopped</code>; cancels the recheck timer and the tick timer; waits for a tick in flight; logs <code>{ type: 'scheduler-stop', reason }</code>; closes every connection. A second call returns the first call's promise and logs nothing.</li>
+      <li><code>stop(reason)</code> does these once, in order: sets <code>state.stopped</code>; cancels the recheck timer and the tick timer; waits for a tick in flight; logs <code>{ type: 'scheduler-stop', reason }</code>; closes every connection; resolves <code>stopped</code>. A second call returns the first call's promise, logs nothing, and the first reason stands.</li>
       <li>After <code>stop</code>, the admission step and the tick do nothing, and a message received is ignored.</li>
       <li>Stopping ends no grant and logs no <code>release</code> or <code>cancel</code> record: running units are not touched.</li>
       <li>A retiring core still serves <code>want</code>, <code>started</code>, <code>release</code>, <code>cancel</code> and <code>status</code> on the connections it has, and admits as usual.</li>
     </ul>
-    <aside data-kind="question"><strong>Waits on daemon-3</strong> How a retiring core that has no request and no grant stops, and how the shell learns of it. Until the spec states it, this task tests <code>retire</code> only as far as refusing <code>hello</code> and serving existing work.</aside>
+    <ul>
+      <li><code>Core.stopped</code> is a promise created with the core. It resolves with the first <code>stop</code> reason after the connections are closed, and never rejects: a failure inside <code>stop</code> is reported through <code>error</code> and the promise still resolves.</li>
+      <li>A retiring core calls its own <code>stop('retired')</code> when it has no request and no grant. It checks when retirement starts and after every change that removes a request or ends a grant.</li>
+      <li>For the <code>hello</code> that begins a retirement, the <code>retiring</code> answer is sent before that check.</li>
+      <li>Task 1 gave <code>Core</code> its members from the spec; add <code>stopped</code> to <code>types.ts</code> here if Task 1 was written before the spec had it.</li>
+    </ul>
     <ol>
       <li id="t6-s1"><input type="checkbox"> Write the failing tests in <code>lifecycle.spec.ts</code>:
         <pre><code data-lang="ts">it('is idle from creation, busy with a connection, and idle again from when the last one goes', async () => {
@@ -1178,6 +1183,7 @@ it('stops once: logs scheduler-stop, closes every connection, and goes quiet', a
   a.want(ra, 0);
   await h.core.stop('signal');
   await h.core.stop('idle');
+  await expect(h.core.stopped).resolves.toBe('signal');
   expect(h.records('scheduler-stop')).toEqual([{ v: 1, at: 1_000_000, type: 'scheduler-stop', reason: 'signal' }]);
   expect([a.closed, b.closed]).toEqual([true, true]);
   expect(h.records('release')).toEqual([]);
@@ -1190,6 +1196,10 @@ it('stops once: logs scheduler-stop, closes every connection, and goes quiet', a
           <li><code>'is not idle while a holder-pid grant outlives its connection'</code>: the connection is dropped; <code>idleSince()</code> is null until the pid goes and a tick ends the grant, then it is that tick's time.</li>
           <li><code>'is not idle while a request is present'</code>: one client with a request and no want: null.</li>
           <li><code>'retire() makes the core refuse hello and keep serving the work it has'</code>: a client with a pending want under a policy that admits on its second call; <code>h.core.retire()</code>; a new client's <code>hello</code> is answered <code>retiring</code> and closed; the first client is still granted, and its <code>release</code> is answered.</li>
+          <li><code>'a retiring core with no request and no grant stops at once'</code>: a client's <code>hello</code> with <code>PROTOCOL + 1</code> on a fresh core; its <code>sent</code> is <code>[{ type: 'retiring' }]</code>, <code>stopped</code> resolves <code>'retired'</code>, and there is one <code>scheduler-stop</code> record with reason <code>retired</code>.</li>
+          <li><code>'a retiring core with a request stops when that request's connection closes'</code>: a client holds a grant; <code>retire()</code>; <code>stopped</code> is still pending after the grant is released (the test races it against a resolved promise); after <code>drop()</code> it resolves <code>'retired'</code>.</li>
+          <li><code>'a connection with no request does not hold a retiring core'</code>: a welcomed client with no request; <code>retire()</code>; <code>stopped</code> resolves <code>'retired'</code> and that client's <code>closed</code> is true.</li>
+          <li><code>'a retiring core waits for a holder-pid grant'</code>: the grant's connection is dropped; <code>retire()</code>; <code>stopped</code> resolves only after the pid goes and a tick ends the grant.</li>
           <li><code>'ignores messages after stop'</code>: after <code>stop</code>, <code>send({ type: 'status' })</code> on an old client adds nothing to <code>sent</code>.</li>
         </ul>
       </li>
@@ -1251,11 +1261,10 @@ export function loadHistoryOrEmpty(load: () => History, error: (m: string) => vo
       <li>The server's <code>connection</code> handler is attached before <code>listen</code>. Sockets that arrive before the core exists are kept in a list and connected to it once it does. The core is created after step 6.</li>
       <li>For each socket: <code>Connection.send</code> writes <code>JSON.stringify(message) + '\n'</code> and does nothing on a destroyed socket; <code>close</code> ends the socket. Each line is parsed as JSON and passed to <code>receive</code>; a line that does not parse is passed as its raw string, which the core answers with <code>bad-message</code>. Overflow destroys the socket. The socket's <code>close</code> event calls <code>closed()</code>; its <code>error</code> event is ignored.</li>
       <li>If <code>listen</code> fails, the shell prints one line, releases the lock and resolves 1.</li>
-      <li>The idle check is a <code>setTimer</code> of 5000 ms that sets itself again each time it fires. It stops with reason <code>idle</code> when <code>idleSince()</code> is not null and <code>now() - idleSince() &gt;= IDLE_EXIT_MS</code>.</li>
-      <li><code>SIGTERM</code> and <code>SIGINT</code> stop with reason <code>signal</code>. The listeners are removed when the shell has stopped.</li>
-      <li>Stopping runs once, each step in its own try block: <code>await core.stop(reason)</code>; cancel the idle timer; close the server; remove the socket file; <code>await log.close()</code>; release the leadership lock; resolve 0.</li>
+      <li>The idle check is a <code>setTimer</code> of 5000 ms that sets itself again each time it fires. It calls <code>core.stop('idle')</code> when <code>idleSince()</code> is not null and <code>now() - idleSince() &gt;= IDLE_EXIT_MS</code>.</li>
+      <li><code>SIGTERM</code> and <code>SIGINT</code> call <code>core.stop('signal')</code>. The listeners are removed when the shell has stopped.</li>
+      <li>The shell awaits <code>core.stopped</code> from the moment it has a core. That is the one exit path. When it resolves, the shell does these, each in its own try block: cancel the idle timer; close the server; remove the socket file; <code>await log.close()</code>; release the leadership lock; resolve 0.</li>
     </ul>
-    <aside data-kind="question"><strong>Waits on daemon-3</strong> How the shell stops for a retired core. The step that wires it is written once the spec states it.</aside>
     <ol>
       <li id="t7-s1"><input type="checkbox"> Write the failing tests in <code>framing.spec.ts</code> and <code>startup.spec.ts</code>:
         <pre><code data-lang="ts">// framing.spec.ts
