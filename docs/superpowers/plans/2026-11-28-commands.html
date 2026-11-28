@@ -807,7 +807,6 @@ git commit -m "feat(check): resolve the check base and write the check note"</co
 
   <section id="sec-task-5">
     <h2>Task 5: <code>runCheck</code></h2>
-    <aside data-kind="question"><strong>Held</strong> on question <code>commands-2</code>: what check does when the plan has no steps. This task is written to the proposed answer (no session, an empty run passes, the note is <code>no-op</code>) and is brought into line with the spec before it starts.</aside>
     <ul>
       <li>Modify: <code>src/check/index.ts</code> (keep the stub <code>checkCommand</code> as it is)</li>
       <li>Create: <code>src/check/index.spec.ts</code></li>
@@ -865,7 +864,8 @@ git commit -m "feat(check): resolve the check base and write the check note"</co
           <li><strong>a moved checkout</strong>: <code>'git rev-parse HEAD': ['h\n', 'h2\n']</code>: exit code 1, the table's line with <code>HEAD moved to h2</code>, no note. <strong>A dirtied checkout</strong>: <code>'git status --porcelain': ['', ' M x\n']</code>: the same with <code>the working tree is dirty</code>.</li>
           <li><strong>an aborted context</strong>: the context's signal is aborted before the call and the run passes: exit code 1, no note.</li>
           <li><strong>closes the session when the run throws</strong>: the fake <code>runScheduledSteps</code> rejects: <code>runCheck</code> rejects and the session is closed.</li>
-          <li><strong>an empty plan opens no session</strong> (question <code>commands-2</code>): a changed path matching no step's trigger: exit code 0, <code>openSession</code> and <code>runScheduledSteps</code> never called, and the note command is <code>git notes --ref=chreode-check add -f -m no-op h</code>.</li>
+          <li><strong>a plan of no steps opens no session</strong>: a changed path matching no step's trigger: <code>{ exitCode: 0, steps: [] }</code>, <code>openSession</code> and <code>runScheduledSteps</code> never called, and the note command is <code>git notes --ref=chreode-check add -f -m no-op h</code>.</li>
+          <li><strong>a plan emptied by --skip writes no note</strong>: <code>skip: ['lint', 'unit']</code>: exit code 0, no session, no <code>notes ... add</code> command.</li>
         </ul>
       </li>
       <li id="t5-s3"><input type="checkbox"> Run and see them fail.
@@ -879,7 +879,7 @@ git commit -m "feat(check): resolve the check base and write the check note"</co
           <li>The plan input is what <code>runSignoff</code> builds: <code>committedPaths</code>, <code>isWorktree</code>, and <code>versionOnlyPaths</code> unless <code>--full</code>.</li>
           <li>The step environment is <code>{ ...process.env, CHREODE_HEAD: head, CHREODE_FLAKE_LOG: d.flakeLog }</code>.</li>
           <li><code>runScheduledSteps</code> is given <code>d.now</code> and <code>d.log</code>. The session is given <code>log: d.log</code>, plus <code>onWait</code> and <code>signal</code> only when there is a context.</li>
-          <li>A pass is an outcome of <code>passed</code>, <code>allowed-stderr</code> or <code>passed-on-rerun</code>.</li>
+          <li>A pass is an outcome of <code>passed</code>, <code>allowed-stderr</code> or <code>passed-on-rerun</code>. With a plan of no steps there is no session and no call to <code>runScheduledSteps</code>; the empty result list is a pass.</li>
           <li>The clean-and-unmoved test is a private function of this module.</li>
           <li>"<code>--skip</code> removed a planned step" is <code>plan.skippedByFlag.length &gt; 0</code>.</li>
           <li>The note is <code>writeCheckNote(head, plan.steps.map((s) =&gt; s.label), exec)</code>.</li>
