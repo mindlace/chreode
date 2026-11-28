@@ -139,6 +139,11 @@ describe('buildReport', () => {
     expect(buildReport([grant(0, 'g1'), start(H), decision(3 * H, [])]).busyHours).toBe(1);
   });
 
+  it('a release after a scheduler stop counts the unit but adds no busy time', () => {
+    const r = buildReport([grant(0, 'g1'), stop(H), release(2 * H, 'g1')]);
+    expect(r).toMatchObject({ busyHours: 1, units: 1 });
+  });
+
   it('units counts sample releases and rates divide by busy hours', () => {
     const states: UnitOutcome['state'][] = [
       'passed',
@@ -222,8 +227,9 @@ describe('buildReport', () => {
     });
 
     it('takes the solo median from a History, which keeps ten samples', () => {
-      const rows: [string, number, boolean][] = [['early', 100_000, false]];
-      for (let i = 0; i < 10; i++) rows.push([`s${i}`, 1000, false]);
+      const rows: [string, number, boolean][] = [];
+      for (let i = 0; i < 9; i++) rows.push([`e${i}`, 100_000, false]);
+      for (let i = 0; i < 9; i++) rows.push([`s${i}`, 1000, false]);
       rows.push(['co', 2000, true]);
       expect(buildReport(passes(rows)).medianSlowdown).toBe(2);
     });
@@ -296,6 +302,14 @@ describe('buildReport', () => {
         'o/r a',
         'o/r b'
       ]);
+    });
+
+    it('breaks a tie by code unit, not by locale', () => {
+      const records = ['a', 'B'].flatMap((label, i) => [
+        grant(0, `g${i}`, key(label)),
+        release(1, `g${i}`)
+      ]);
+      expect(buildReport(records).byLabel.map((g) => g.label)).toEqual(['B', 'a']);
     });
 
     it('takes the median duration over all runs, whatever their outcome', () => {

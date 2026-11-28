@@ -48,6 +48,10 @@ function unionMs(intervals: [number, number][]): number {
   return current === null ? total : total + current[1] - current[0];
 }
 
+function byCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function buildReport(records: Iterable<LogRecord>): Report {
   const all = [...records];
   const history = createHistory();
@@ -94,6 +98,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
           slowdownCandidates.push({ grant: g, release: r });
         break;
       }
+      // A stop or start ends the busy time of every open grant; a release that follows it still
+      // counts the unit (above) but adds no interval.
       case 'scheduler-stop':
       case 'scheduler-start':
         for (const began of open.values()) intervals.push([began, r.at]);
@@ -125,6 +131,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
 
   const ratios: number[] = [];
   for (const { grant, release } of slowdownCandidates) {
+    // Never reaches the variant fallback: each candidate is a sample of its exact key, so
+    // history.estimate answers from that key's own window.
     const solo = history.estimate(grant.unit.key)?.soloDurationMs;
     if (solo === null || solo === undefined || solo === 0) continue;
     ratios.push(release.outcome.durationMs / solo);
@@ -149,9 +157,7 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         peakBytes: peaks.length > 0 ? Math.max(...peaks) : null
       };
     })
-    .sort(
-      (a, b) => b.runs - a.runs || a.repo.localeCompare(b.repo) || a.label.localeCompare(b.label)
-    );
+    .sort((a, b) => b.runs - a.runs || byCodeUnit(a.repo, b.repo) || byCodeUnit(a.label, b.label));
 
   return {
     from,

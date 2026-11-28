@@ -45,28 +45,46 @@ export function resolveLogCommandDeps(deps: Partial<LogCommandDeps> = {}): LogCo
         if (typeof value !== 'object' || value === null || Array.isArray(value)) {
           throw new Error(`policy file ${path} does not hold an object`);
         }
+        const { policy, params } = value as Record<string, unknown>;
+        if (policy !== undefined && typeof policy !== 'string') {
+          throw new Error(`policy file ${path}: "policy" is not a string`);
+        }
+        if (
+          params !== undefined &&
+          (typeof params !== 'object' ||
+            params === null ||
+            Array.isArray(params) ||
+            !Object.values(params).every((v) => typeof v === 'number' && Number.isFinite(v)))
+        ) {
+          throw new Error(`policy file ${path}: "params" is not an object of finite numbers`);
+        }
         return value as PolicyFile;
       }),
     write: deps.write ?? ((t) => void process.stdout.write(t))
   };
 }
 
+function periodStart(d: LogCommandDeps, since: string | undefined): number {
+  return d.now() - parseDuration(since ?? '7d');
+}
+
 export const reportCommand: CommandFn<ReportFlags, LogCommandDeps> = async (flags, _ctx, deps) => {
   const d = resolveLogCommandDeps(deps);
-  let since: number;
+  let text: string;
   try {
-    since = d.now() - parseDuration(flags.since ?? '7d');
+    const since = periodStart(d, flags.since);
+    const records = [...readLog(d.paths.logDir, { since }, d)];
+    if (records.length === 0 && flags.json !== true) {
+      text = '[chreode] no scheduler activity in this period\n';
+    } else {
+      const report = buildReport(records);
+      text = flags.json === true ? `${JSON.stringify(report)}\n` : `${formatReport(report)}\n`;
+    }
   } catch (e) {
     d.error(`[chreode] ${e instanceof Error ? e.message : String(e)}`);
     return 1;
   }
-  const records = [...readLog(d.paths.logDir, { since }, d)];
-  if (records.length === 0 && flags.json !== true) {
-    d.write('[chreode] no scheduler activity in this period\n');
-    return 0;
-  }
-  const report = buildReport(records);
-  d.write(flags.json === true ? `${JSON.stringify(report)}\n` : `${formatReport(report)}\n`);
+  d.write(text);
   return 0;
 };
 
@@ -74,9 +92,9 @@ export const replayCommand: CommandFn<ReplayFlags, LogCommandDeps> = async (flag
   const d = resolveLogCommandDeps(deps);
   let result: ReplayResult;
   try {
-    const since = d.now() - parseDuration(flags.since ?? '7d');
+    const since = periodStart(d, flags.since);
     const policy = d.getPolicy(flags.policy);
-    let params: Record<string, number> = {};
+    let params: Record<string, number>;
     if (flags.params !== undefined) {
       const file = d.readPolicyFile(flags.params);
       if (file === null) throw new Error(`cannot read params file ${flags.params}`);

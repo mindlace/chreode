@@ -95,9 +95,10 @@ describe('reportCommand', () => {
 
   it('defaults to seven days', async () => {
     const h = harness();
-    h.seed(8 * DAY);
+    h.seed(8 * DAY, 'old');
+    h.seed(6 * DAY, 'new');
     expect(await h.run()).toBe(0);
-    expect(h.out).toEqual(['[chreode] no scheduler activity in this period\n']);
+    expect(h.out.join('')).toContain('units 1 ');
   });
 
   it('--since narrows the period', async () => {
@@ -112,6 +113,14 @@ describe('reportCommand', () => {
     expect(await h.run({ since: 'soon' })).toBe(1);
     expect(h.errors[0]?.startsWith('[chreode] ')).toBe(true);
     expect(h.errors[0]).toContain('soon');
+    expect(h.out).toEqual([]);
+  });
+
+  it('an error after the flags are read writes the error and exits 1', async () => {
+    const h = harness();
+    h.seed(H); // the reader only formats the period's first day once a log directory exists
+    expect(await h.run({ since: '200000000d' })).toBe(1);
+    expect(h.errors[0]?.startsWith('[chreode] ')).toBe(true);
     expect(h.out).toEqual([]);
   });
 
@@ -155,7 +164,13 @@ describe('resolveLogCommandDeps', () => {
       '/ok.json': '{"params":{"a":1}}',
       '/bad.json': '{"params":',
       '/array.json': '[]',
-      '/number.json': '42'
+      '/number.json': '42',
+      '/params-string.json': '{"params":"x"}',
+      '/params-array.json': '{"params":[2]}',
+      '/params-value.json': '{"params":{"maxRunning":"2"}}',
+      '/policy-number.json': '{"policy":7}',
+      '/policy-ok.json': '{"policy":"fit-fifo"}',
+      '/empty.json': '{}'
     });
     const { readPolicyFile } = resolveLogCommandDeps({ fs: m.fs });
     expect(readPolicyFile('/missing.json')).toBeNull();
@@ -163,6 +178,16 @@ describe('resolveLogCommandDeps', () => {
     expect(() => readPolicyFile('/bad.json')).toThrow('/bad.json');
     expect(() => readPolicyFile('/array.json')).toThrow();
     expect(() => readPolicyFile('/number.json')).toThrow();
+    for (const p of [
+      '/params-string.json',
+      '/params-array.json',
+      '/params-value.json',
+      '/policy-number.json'
+    ]) {
+      expect(() => readPolicyFile(p)).toThrow(p);
+    }
+    expect(readPolicyFile('/policy-ok.json')).toEqual({ policy: 'fit-fifo' });
+    expect(readPolicyFile('/empty.json')).toEqual({});
   });
 });
 
@@ -295,9 +320,10 @@ describe('replayCommand', () => {
 
   it('defaults to seven days', async () => {
     const h = replayHarness();
-    h.seedDecisions(8 * DAY);
+    h.seedDecisions(8 * DAY, 2);
+    h.seedDecisions(6 * DAY, 3);
     expect(await h.run()).toBe(0);
-    expect(h.out.join('').split('\n')[0]).toBe('replay of fake over 0 decisions');
+    expect(h.out.join('').split('\n')[0]).toBe('replay of fake over 3 decisions');
   });
 
   it('--since narrows the period', async () => {
