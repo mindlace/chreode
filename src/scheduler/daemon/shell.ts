@@ -10,7 +10,7 @@ import { getPolicy } from '../policy/index.js';
 import { createProbe } from '../probe/index.js';
 import { createCore } from './core.js';
 import { lineDecoder } from './framing.js';
-import { choosePolicy, loadHistoryOrEmpty, readPolicyFile } from './startup.js';
+import { choosePolicy, readPolicyFile } from './startup.js';
 import type { LogWriter } from '../contract/index.js';
 import type { Core, DaemonDeps } from './types.js';
 
@@ -221,11 +221,8 @@ export async function startDaemon(
     armIdle();
 
     for (const socket of early.splice(0)) attach(socket, theCore);
-    const history = loadHistoryOrEmpty(
-      () => (overrides.loadHistory ?? (() => loadHistory(paths.logDir)))(),
-      error
-    );
-    theCore.ready(history);
+    // No guard: a load that throws fails the start like a ready that throws.
+    theCore.ready((overrides.loadHistory ?? (() => loadHistory(paths.logDir)))());
   } catch (err) {
     error(`[chreode] scheduler: cannot start: ${err instanceof Error ? err.message : String(err)}`);
     // The core is not stopped: it is idle here, so it holds no timer, and a stop would log a stop

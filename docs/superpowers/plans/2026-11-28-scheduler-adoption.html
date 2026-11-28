@@ -422,6 +422,8 @@ export interface InstallFlags {
       </dl>
       <ul>
         <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
         <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
         <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
         <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
@@ -464,7 +466,7 @@ export interface InstallFlags {
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
@@ -497,8 +499,12 @@ export interface InstallFlags {
         <li>Commands an implementer may run: <code>npm test</code>, <code>npm run &lt;script&gt;</code>, <code>npm install</code>, <code>npm ci</code>, <code>npx vitest</code>, <code>npx tsc</code>, <code>npx prettier</code>, <code>npx eslint</code>, and git <code>add</code>, <code>commit</code>, <code>status</code>, <code>diff</code>, <code>log</code>, <code>show</code>, <code>rm</code>. Every verification step uses only these.</li>
         <li>A "pattern check" is not a shell command. It is a search of the named file with the agent's search tool: a ripgrep regular expression, multiline on, where a space in the pattern stands for any run of whitespace (write it as <code>\s+</code>).</li>
         <li>Commit messages follow Conventional Commits and carry no tool attribution: no <code>Co-Authored-By</code> trailer, no "generated with" footer, no session link.</li>
-        <li>New test code has no fixed wait and no raised timeout. chreode's timing check reads the lines this branch adds to anything under <code>test/</code> and to <code>vitest.config.ts</code> (<code>src/config/types.ts:168-175</code>), and flags <code>sleep(</code>, <code>delay(</code>, <code>wait(&lt;digit&gt;</code>, a <code>setTimeout</code> promise (<code>src/timing/rules.ts:40-48</code>) and any added <code>timeout:</code> setting (<code>src/timing/values.ts:48</code>). Name no helper <code>sleep</code>, <code>delay</code> or <code>wait</code>.</li>
-        <li>The one duration in the test file is the <code>--wait 1s</code> argument of its own case.</li>
+        <li>Lanes. Tasks 1 and 10 are built on branch <code>test-scheduler-adoption</code>. Tasks 2 to 5, Task 6 and Tasks 7 to 9 are built in sibling lanes from their own branches' copies of this plan; their text here is not kept current.</li>
+        <li>Each <code>describe</code> block of <code>test/integration/scheduler.spec.ts</code> carries <code>{ timeout: 60_000 }</code>, and <code>chreode.config.ts</code> carries the timing allow entry for that file (Task 1). Nothing else raises a timeout.</li>
+        <li>This unit does not run <code>npm run signoff</code>. That run is made on the integration branch, once this unit has merged, by whoever integrates the package.</li>
+        <li>New test code has no fixed wait. chreode's timing check reads the lines this branch adds to anything under <code>test/</code> and to <code>vitest.config.ts</code> (<code>src/config/types.ts:168-175</code>), and flags <code>sleep(</code>, <code>delay(</code>, <code>wait(&lt;digit&gt;</code>, a <code>setTimeout</code> promise (<code>src/timing/rules.ts:40-48</code>) and any added <code>timeout:</code> setting (<code>src/timing/values.ts:48</code>). Name no helper <code>sleep</code>, <code>delay</code> or <code>wait</code>.</li>
+        <li>The one place a case waits for a duration is the <code>--wait 1s</code> argument of its own case.</li>
+        <li>This checkout is not built before Task 10's no-<code>dist</code> checks. No step of Task 1 runs <code>npm test</code>, <code>npm run build</code> or <code>npm run signoff</code>.</li>
       </ul>
     </section>
   </section>
@@ -559,11 +565,11 @@ export interface InstallFlags {
 
   <section id="sec-task-1">
     <h2>Task 1: chreode gates itself</h2>
-    <p>Implements <code>sec-self</code>, and the two no-<code>dist</code> bullets of <code>sec-tests</code>.</p>
+    <p>Implements <code>sec-self</code>, and the timing allow entry of <code>sec-e2e</code>. The checkout stays unbuilt: Task 10 makes the no-<code>dist</code> checks of <code>sec-tests</code> and then the first build.</p>
     <h3>Files</h3>
     <ul>
       <li>Modify: <code>vitest.config.ts:1-2</code> (the gate goes between the import and <code>export default</code>)</li>
-      <li>Modify: <code>chreode.config.ts:52</code> (add <code>mediate</code> beside <code>afterMerge</code>)</li>
+      <li>Modify: <code>chreode.config.ts:28-52</code> (add one entry to <code>timing.allow</code>, and <code>mediate</code> beside <code>afterMerge</code>)</li>
     </ul>
     <h3>Interfaces</h3>
     <ul>
@@ -574,7 +580,7 @@ export interface InstallFlags {
     <ol>
       <li id="t1-s1"><input type="checkbox"> Confirm the checkout has no <code>dist</code>. Do this before any build in this task.
         <pre><code data-lang="sh">git status --ignored --short -- dist</code></pre>
-        Expected: no output. If it prints <code>!! dist/</code>, stop and report: the allowed commands cannot remove an ignored directory (open question 2).
+        Expected: no output. If it prints <code>!! dist/</code>, stop and report: the allowed commands cannot remove an ignored directory, and the no-<code>dist</code> checks need a checkout that has never been built.
       </li>
       <li id="t1-s2"><input type="checkbox"> Put the gate in <code>vitest.config.ts</code>, exactly as below, between the existing import and the existing <code>export default defineConfig(...)</code>. The <code>defineConfig</code> call does not change.
         <pre><code data-lang="ts">import { existsSync } from 'node:fs';
@@ -592,32 +598,36 @@ if (existsSync(built)) {
   // its own node_modules, and a redirect to an unwrapped script would mislead.
   mediate: [{ match: 'vitest', use: 'npm test' }]</code></pre>
       </li>
-      <li id="t1-s4"><input type="checkbox"> Type-check with no <code>dist</code>.
-        <pre><code data-lang="sh">npm run typecheck</code></pre>
-        Expected: exit code 0 and no diagnostic. A diagnostic that names a path under <code>dist</code> means the type was taken from the wrong place.
+      <li id="t1-s4"><input type="checkbox"> Add the timing allow entry to <code>chreode.config.ts</code>, as the last entry of <code>timing.allow</code>, exactly as below. It names this one file and this one rule.
+        <pre><code data-lang="ts">      {
+        path: 'test/integration/scheduler.spec.ts',
+        rule: 'timeout-raise',
+        reason: 'end-to-end cases start real scheduler, job runner and watcher processes'
+      }</code></pre>
       </li>
-      <li id="t1-s5"><input type="checkbox"> Lint with no <code>dist</code>.
+      <li id="t1-s5"><input type="checkbox"> Type-check with no <code>dist</code>.
+        <pre><code data-lang="sh">npm run typecheck</code></pre>
+        Expected: exit code 0 and no diagnostic. A diagnostic that names a path under <code>dist</code> means the type was taken from the wrong place. A diagnostic on the <code>mediate</code> key or on <code>./src/gate/index.js</code> is another unit's defect: stop and report it.
+      </li>
+      <li id="t1-s6"><input type="checkbox"> Lint with no <code>dist</code>.
         <pre><code data-lang="sh">npm run lint</code></pre>
         Expected: exit code 0.
       </li>
-      <li id="t1-s6"><input type="checkbox"> Run vitest directly with no <code>dist</code>.
+      <li id="t1-s7"><input type="checkbox"> Run vitest directly with no <code>dist</code>.
         <pre><code data-lang="sh">npx vitest run</code></pre>
-        Expected: vitest prints its <code>Test Files</code> summary line; the output has no config-load error and no mention of <code>dist/gate</code>. The gate is not loaded, so no <code>[chreode]</code> wait line is printed. This step checks that the config loads and the run starts; it is the suite as it stands before Tasks 2 to 5.
+        Expected: vitest prints its <code>Test Files</code> summary line; the output has no config-load error and no mention of <code>dist/gate</code>. The gate is not loaded, so no <code>[chreode]</code> wait line is printed. A test file that needs the built CLI may fail for want of it; record which files fail and why, and report any failure that has another cause. This step checks that the config loads and the run starts.
       </li>
-      <li id="t1-s7"><input type="checkbox"> Pattern check, <code>vitest.config.ts</code>:
+      <li id="t1-s8"><input type="checkbox"> Pattern check, <code>vitest.config.ts</code>:
         <pre><code data-lang="text">must      new URL\('\./dist/gate/index\.js', import\.meta\.url\)
 must      typeof import\('\./src/gate/index\.js'\)
 must      gate\(\{ label: 'test' \}\)
 must not  from '[^']*dist/
 must not  try \{</code></pre>
       </li>
-      <li id="t1-s8"><input type="checkbox"> Run the suite through its script, which builds first and so loads the gate.
-        <pre><code data-lang="sh">npm test</code></pre>
-        Expected: the build runs, then every test file passes. The run is queued by the machine's scheduler; a wait reason on stderr is normal. If the gate throws, or the config is rejected for its <code>mediate</code> key, stop and report: that is another unit's defect.
-      </li>
-      <li id="t1-s9"><input type="checkbox"> Confirm the write set.
-        <pre><code data-lang="sh">git status --short</code></pre>
-        Expected: exactly <code>M chreode.config.ts</code> and <code>M vitest.config.ts</code>. No <code>.claude/settings.json</code> is created.
+      <li id="t1-s9"><input type="checkbox"> Confirm the write set and that nothing was built.
+        <pre><code data-lang="sh">git status --short
+git status --ignored --short -- dist</code></pre>
+        Expected: the first prints exactly <code>M chreode.config.ts</code> and <code>M vitest.config.ts</code>; the second prints nothing. No <code>.claude/settings.json</code> is created.
       </li>
       <li id="t1-s10"><input type="checkbox"> Commit
         <pre><code data-lang="sh">git add vitest.config.ts chreode.config.ts
@@ -1816,7 +1826,7 @@ git commit -m "docs(core-spec): describe scheduled runs in place of the machine 
 
   <section id="sec-task-10">
     <h2>Task 10: Branch verification</h2>
-    <p>Implements <code>sec-tests</code> on the finished branch, and the last two bullets of <code>sec-e2e</code>. It writes no file and makes no commit. A failure here is reported with its output; nothing is patched in this task.</p>
+    <p>Implements <code>sec-tests</code> on the finished branch, and the last two bullets of <code>sec-e2e</code>. It runs once every lane has merged into this branch. The no-<code>dist</code> checks come first, on the checkout as it has never been built; the first build follows. It does not run <code>npm run signoff</code>. It writes no file and makes no commit. A failure here is reported with its output; nothing is patched in this task.</p>
     <h3>Files</h3>
     <ul>
       <li>None.</li>
@@ -1827,54 +1837,48 @@ git commit -m "docs(core-spec): describe scheduled runs in place of the machine 
       <li>Produces: the evidence listed in each step.</li>
     </ul>
     <ol>
-      <li id="t10-s1"><input type="checkbox"> The case table is the test list: confirm the fifteen rows of <code>tbl-e2e</code> each have their test.
+      <li id="t10-s1"><input type="checkbox"> Confirm the checkout has never been built, and that every lane has merged into this branch.
+        <pre><code data-lang="sh">git status --ignored --short -- dist
+git status --short
+git log --oneline --first-parent -12</code></pre>
+        Expected: the first two print nothing. The log shows the merges that brought in <code>test/integration/scheduler.spec.ts</code>, <code>docs/scheduler.md</code>, and the rewritten <code>README.md</code>, <code>docs/flakes.md</code> and core spec. If <code>dist</code> exists, stop and report: steps 2 and 3 need a checkout that has never been built.
+      </li>
+      <li id="t10-s2"><input type="checkbox"> <code>npm run typecheck</code> with no <code>dist</code>.
+        <pre><code data-lang="sh">npm run typecheck</code></pre>
+        Expected: exit code 0 and no diagnostic.
+      </li>
+      <li id="t10-s3"><input type="checkbox"> <code>npx vitest run</code> with no <code>dist</code>.
+        <pre><code data-lang="sh">npx vitest run</code></pre>
+        Expected: the config loads without the gate, so no <code>[chreode]</code> wait line and no mention of <code>dist/gate</code>. Every file but <code>test/integration/scheduler.spec.ts</code> passes. That file fails, and every one of its failures carries this message and nothing else:
+        <pre><code data-lang="text">test/integration/scheduler.spec.ts needs the built CLI (dist/cli.js). Run `npm test`, which builds first.</code></pre>
+        No case of that file is reported as skipped, and <code>git status --ignored --short -- dist</code> still prints nothing afterwards: the file did not build. Any other failing file, or any other message, is reported with its output.
+      </li>
+      <li id="t10-s4"><input type="checkbox"> The whole suite, with the scheduler. This is the checkout's first build, so it is also the first run that loads the gate.
+        <pre><code data-lang="sh">npm test</code></pre>
+        Expected: the build runs, then every test file passes with 0 failed. The run is queued by the machine's scheduler; a wait reason on stderr is normal. If the gate throws, or the config is rejected for its <code>mediate</code> key or its timing allow entry, stop and report it with the output.
+      </li>
+      <li id="t10-s5"><input type="checkbox"> The case table is the test list: confirm the fifteen rows of <code>tbl-e2e</code> each have their test.
         <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts --reporter=verbose</code></pre>
         Expected: 17 passed, with these names: the two harness tests of Task 2 (<code>each case gets a short scheduler directory...</code>, <code>a blocked fixture exits...</code>) and one per row, listed here in the table's order: <code>two run jobs are running at once...</code>; <code>a run job waits with a holds reason...</code>; <code>a step that fails in company is rerun alone...</code>; <code>a second check finds the check note...</code>; <code>a job outlives its killed watcher...</code>; <code>cancel ends a job blocked by holds...</code>; <code>the same check started twice at once joins...</code>; <code>--wait 1s on a blocked job exits 75...</code>; <code>CHREODE_NO_SCHEDULER=1 runs the command in its own process...</code>; <code>hook denies a mediated command...</code>; <code>hook answers SessionStart...</code>; <code>install --no-protect wraps...</code>; <code>a gated vitest run is a direct unit...</code>; <code>a step that runs chreode run inside its grant...</code>; <code>scheduler report counts the units...</code>.
       </li>
-      <li id="t10-s2"><input type="checkbox"> The two existing integration suites are unchanged and pass.
+      <li id="t10-s6"><input type="checkbox"> The two existing integration suites are unchanged and pass.
         <pre><code data-lang="sh">git diff main -- test/integration/signoff.spec.ts test/integration/reporters.spec.ts
 npx vitest run test/integration/signoff.spec.ts test/integration/reporters.spec.ts</code></pre>
         Expected: the diff prints nothing; 2 files passed, 17 tests (15 in <code>signoff.spec.ts</code>, 2 in <code>reporters.spec.ts</code>).
       </li>
-      <li id="t10-s3"><input type="checkbox"> The whole suite, with the scheduler.
-        <pre><code data-lang="sh">npm test</code></pre>
-        Expected: the build runs, then every test file passes with 0 failed.
-      </li>
-      <li id="t10-s4"><input type="checkbox"> The whole suite with <code>CHREODE_NO_SCHEDULER=1</code>.
+      <li id="t10-s7"><input type="checkbox"> The whole suite with <code>CHREODE_NO_SCHEDULER=1</code>.
         <pre><code data-lang="sh">CHREODE_NO_SCHEDULER=1 npm test</code></pre>
-        Expected: every test file passes with 0 failed, the same count as step 3. The end-to-end cases still start their own scheduler, because each removes the variable.
+        Expected: every test file passes with 0 failed, the same count as step <code>t10-s4</code>. The end-to-end cases still start their own scheduler, because each removes the variable.
       </li>
-      <li id="t10-s5"><input type="checkbox"> The whole suite with <code>CI=true</code>.
+      <li id="t10-s8"><input type="checkbox"> The whole suite with <code>CI=true</code>.
         <pre><code data-lang="sh">CI=true npm test</code></pre>
-        Expected: every test file passes with 0 failed, the same count as step 3.
+        Expected: every test file passes with 0 failed, the same count as step <code>t10-s4</code>.
       </li>
-      <li id="t10-s6"><input type="checkbox"> Lint and types.
+      <li id="t10-s9"><input type="checkbox"> Lint and types.
         <pre><code data-lang="sh">npm run lint
 npm run typecheck</code></pre>
         Expected: both exit 0.
       </li>
-      <li id="t10-s7"><input type="checkbox"> <code>npm run typecheck</code> and <code>npx vitest run</code> on a checkout with no <code>dist</code>.
-        <pre><code data-lang="sh">git status --ignored --short -- dist</code></pre>
-        By now this prints <code>!! dist/</code>, because steps 1 to 5 built it, and no allowed command removes it. Task 1 ran both commands with no <code>dist</code> (steps <code>t1-s4</code> and <code>t1-s6</code>); cite that evidence. Repeating them on the finished branch needs a checkout that has never been built.
-        <aside data-kind="question"><strong>Question</strong> On the finished branch, <code>npx vitest run</code> with no <code>dist</code> also collects <code>test/integration/scheduler.spec.ts</code>, whose cases start <code>dist/cli.js</code>. The spec says the run "loads the config and runs, without the gate"; it does not say whether those cases then fail, are passed over, or build first. The expected output of this step on the finished branch is therefore not settled. See open question 2.</aside>
-      </li>
-      <li id="t10-s8"><input type="checkbox"> <code>npm run signoff</code> passes, with the scheduler running the steps.
-        <pre><code data-lang="sh">git status --short
-npm run signoff</code></pre>
-        Expected: <code>git status</code> prints nothing. Signoff exits 0. Its stderr carries <code>[chreode] job &lt;id&gt; submitted; its output is kept, and `npx chreode wait &lt;id&gt;` prints it again</code>, which shows the run was a job given to the scheduler and not a serial run in its own process.
-        <aside data-kind="warning"><strong>Warning</strong> Signoff merges <code>origin/main</code>, pushes the branch and posts a commit status (<code>README.md:59-75</code>). Run this step only when the person directing the build has said the branch may be pushed. See open question 3.</aside>
-      </li>
-    </ol>
-  </section>
-
-  <section id="sec-open-questions">
-    <h2>Open questions</h2>
-    <p>The specs do not settle these. The plan picks no default for any of them; each task is written up to the point where the answer is needed.</p>
-    <ol>
-      <li><strong>The time limit of an end-to-end case.</strong> The adoption spec's constraints say tests "raise no timeouts; chreode's own timing check applies", and the check flags any added <code>timeout:</code> (<code>src/timing/values.ts:48</code>). vitest's default limit is five seconds per test. Each case starts between three and eight Node processes, and the two existing integration suites each carry a raised limit (<code>{ timeout: 60_000 }</code> at <code>signoff.spec.ts:201</code>, <code>{ timeout: 120_000 }</code> at <code>reporters.spec.ts:35</code>). <code>sec-e2e</code> is silent. Affects Tasks 2 to 5. Recommendation: rule that the new file may carry <code>{ timeout: 60_000 }</code> as <code>signoff.spec.ts</code> does, with one <code>timing.allow</code> entry for <code>test/integration/scheduler.spec.ts</code> in <code>chreode.config.ts</code>, which is in this unit's write set.</li>
-      <li><strong>The end-to-end test on a checkout with no <code>dist</code>.</strong> <code>sec-e2e</code> says every case runs the built CLI; <code>sec-tests</code> says <code>npx vitest run</code> with no <code>dist</code> "loads the config and runs". Neither says what the fifteen cases do then. Separately, the commands an implementer may run cannot remove <code>dist</code>, so the check can be made only before the first build. Affects Task 1 (<code>t1-s1</code>) and Task 10 (<code>t10-s7</code>). Recommendation: rule that the cases fail with a clear message when <code>dist/cli.js</code> is missing, and that the bullet is satisfied by the config loading; have the no-<code>dist</code> runs made in a fresh worktree.</li>
-      <li><strong><code>npm run signoff</code> as a verification step.</strong> It pushes and posts. The spec lists it under Tests; it does not say who runs it. The only evidence of "with the scheduler running the steps" reachable with the allowed commands is the <code>job &lt;id&gt; submitted</code> line; the line a session logs when the scheduler is unavailable has no fixed text (client spec, <code>sec-open</code>, step 7), so its absence cannot be checked by pattern. Affects Task 10 (<code>t10-s8</code>). Recommendation: the conductor runs this step at merge time, not an implementer.</li>
-      <li><strong>"How fast it grows" in the guide.</strong> <code>sec-guide</code> item 11 asks for it. No spec gives a figure; S5 and the daemon spec give only the mechanism. Affects Task 6 (G11). Recommendation: accept the mechanism without a number, or supply a measured one.</li>
     </ol>
   </section>
 </article>

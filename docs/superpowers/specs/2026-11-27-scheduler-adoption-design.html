@@ -26,15 +26,25 @@
     <p>The test file is <code>test/integration/scheduler.spec.ts</code>.</p>
     <ul>
       <li>Every case runs the built CLI as child processes.</li>
-      <li>The file needs <code>dist/cli.js</code>. When it is missing, a <code>beforeAll</code> at the top of the file throws the error below, so every case fails with it and none starts a process.</li>
-      <li>The cases are not skipped and the file does not build. A skipped end-to-end test would pass a run that tested nothing, and a build inside a test would race another build of the same checkout.</li>
+      <li>The file needs <code>dist/cli.js</code>. When it is missing, a <code>beforeAll</code> at the top of the file throws the error below, so the file fails with it, no case runs and none starts a process.</li>
+      <li>The failure is the file's: the test runner reports the file as failed, with that error once, and the run exits non-zero. It counts the cases under a failed file as skipped, because none of them ran, and that count is expected.</li>
+      <li>The file does not pass over its cases to stay green, with <code>skip</code>, <code>skipIf</code> or an early return, and it does not build. An end-to-end file that passed with nothing run would pass a run that tested nothing, and a build inside a test would race another build of the same checkout.</li>
       <li><code>npm test</code> builds first, so it never meets this error.</li>
       <li>Every case sets <code>CHREODE_SCHEDULER_DIR</code> to a fresh temporary directory.</li>
       <li>Every case removes <code>CHREODE_GRANT</code>, <code>CHREODE_TELEMETRY</code>, <code>CHREODE_JOB</code>, <code>CHREODE_LOCK_PATH</code> and <code>CHREODE_NO_SCHEDULER</code> from the environment.</li>
       <li>The temporary directory is made directly under <code>os.tmpdir()</code> with a short name, so the socket path stays under 100 bytes. The test asserts that it does.</li>
-      <li>Every case ends by running <code>chreode scheduler stop</code> and removing the directory.</li>
+      <li>Every case ends by closing its release socket, described below, killing any child process it started that is still alive, running <code>chreode scheduler stop</code> and removing the directory. A case that failed halfway therefore leaves no process behind.</li>
       <li>The directory holds the <code>policy.json</code> below, so units co-run at once and no brake can fire on a loaded machine.</li>
-      <li>Cases wait on events, never on time: a fixture command blocks until a file appears, and the test creates that file.</li>
+      <li>Cases wait on events, never on a fixed time. A case has two kinds of wait, and each has one mechanism.</li>
+      <li>The first kind is a fixture that must stay running until the test lets it go. Each case listens on a Unix socket of its own, the release socket, in its temporary directory, before it starts any fixture. The socket's path stays under 100 bytes, and the test asserts that it does.</li>
+      <li>A fixture that blocks connects to the release socket and writes one line holding its name. It then waits for one line from the test, which holds an exit code, and exits with that code.</li>
+      <li>The connection tells the test that the fixture is running, and which one it is. The test releases a fixture by writing the line to that fixture's connection.</li>
+      <li>A fixture exits with code 1 when it cannot connect, and when its connection ends or fails before the line arrives. Closing the release socket and its connections therefore ends every fixture that is still blocked, one started by a job runner included.</li>
+      <li>A fixture is given the socket's path and its name as arguments, or in its environment where it takes no arguments of its own, as the gated vitest fixture does.</li>
+      <li>A fixture uses no file watch and no timer. A file watch can miss a change made in the moments after it is set up, and a fixture that missed its release would never exit.</li>
+      <li>The second kind is a wait for something chreode itself writes: a record in the scheduler's log, a file of a job, an entry in <code>status --json</code>. The test owns no event for these, so it reads the state again until its check passes, with <code>vi.waitFor</code> as below. State that is read again cannot be missed.</li>
+      <li>Such a wait ends within one interval of the state appearing. Its limit is shorter than the case's own, so a wait that never ends fails with its own check's message. The limit is covered by the same timing allow entry as the case's.</li>
+      <li>The test process uses no file watch either, and no wait of its own making: every wait in the file is one of these two.</li>
       <li>Fixture commands are small Node scripts under <code>test/fixtures/scheduler/</code>.</li>
       <li>The sandbox repo is built as <code>test/integration/signoff.spec.ts</code> builds its own.</li>
       <li>Each <code>describe</code> block of the file carries the option below, as the two existing integration suites carry theirs. A case starts a scheduler, job runners and watchers as separate Node processes, and on a loaded machine that alone can pass vitest's default of five seconds.</li>
@@ -51,6 +61,8 @@ describe('scheduler, end to end', { timeout: 60_000 }, () => { /* ... */ });
   rule: 'timeout-raise',
   reason: 'end-to-end cases start real scheduler, job runner and watcher processes'
 }</code></pre>
+    <pre><code data-lang="ts">// a wait for something chreode writes
+await vi.waitFor(check, { timeout: 45_000, interval: 50 });</code></pre>
     <pre><code data-lang="json">{
   "policy": "fit-fifo",
   "params": {
@@ -227,6 +239,7 @@ if (existsSync(built)) {
       <li>The whole suite passes with <code>CI=true</code> as well.</li>
       <li><code>npm run typecheck</code> passes on a checkout with no <code>dist</code> directory.</li>
       <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate. Every file but <code>test/integration/scheduler.spec.ts</code> passes; that one fails with its missing-build error and nothing else.</li>
+      <li>That file has failed in the wanted way when the run exits non-zero, the file is reported as failed, the missing-build error is the only error the run prints, no case of the file is reported as passed, and no <code>dist</code> directory exists afterwards. The runner's count of the file's cases as skipped is part of that result.</li>
       <li>These two checks are made on a checkout that has never been built, which a fresh worktree is. They exercise only <code>vitest.config.ts</code>, the tooling config and the end-to-end file's missing-build error, so they are made once those exist and before the checkout's first build.</li>
     </ul>
   </section>

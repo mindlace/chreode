@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { fakeHistory, fakePolicy } from '../contract/fakes.js';
-import { choosePolicy, loadHistoryOrEmpty, readPolicyFile } from './startup.js';
+import { fakePolicy } from '../contract/fakes.js';
+import { choosePolicy, readPolicyFile } from './startup.js';
 
 function enoent(): Error {
   return Object.assign(new Error('no such file'), { code: 'ENOENT' });
@@ -79,30 +79,5 @@ describe('startup helpers', () => {
     expect(choosePolicy({}, get, (m) => errors.push(m))).toBe(fifo);
     expect(asked).toEqual(['fit-fifo']);
     expect(errors).toEqual([]);
-  });
-
-  it('starts with an empty history when loading throws', () => {
-    const errors: string[] = [];
-    const history = loadHistoryOrEmpty(
-      () => {
-        throw new Error('boom');
-      },
-      (m) => errors.push(m)
-    );
-    expect(history.estimate({ repo: 'r', label: 'l', variant: 'v' })).toBeNull();
-    expect(() =>
-      history.observe({ v: 1, at: 0, type: 'scheduler-stop', reason: 'idle' })
-    ).not.toThrow();
-    expect(errors).toEqual([expect.stringMatching(/^\[chreode\] /)]);
-  });
-
-  it('returns the loaded history', () => {
-    const h = fakeHistory({});
-    expect(
-      loadHistoryOrEmpty(
-        () => h,
-        () => {}
-      )
-    ).toBe(h);
   });
 });
