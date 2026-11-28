@@ -934,7 +934,6 @@ git commit -m "feat(check): add the check command"</code></pre>
   <section id="sec-task-7">
     <h2>Task 7: <code>runCommand</code></h2>
     <p>Delivers row real-commands: with tasks 3 and 6, the real <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> are complete when this task passes review.</p>
-    <aside data-kind="question"><strong>Held</strong> on question <code>commands-1</code>: <code>RunCommandDeps</code> has no slot for signalling a process group or for a clock. This task is written to the proposed answer (two more fields, <code>kill</code> and <code>now</code>) and is brought into line with the spec before it starts.</aside>
     <ul>
       <li>Modify: <code>src/run-command/index.ts</code></li>
       <li>Create: <code>src/run-command/index.spec.ts</code></li>
@@ -947,8 +946,8 @@ git commit -m "feat(check): add the check command"</code></pre>
   repo: () =&gt; string;
   spawn: typeof import('node:child_process').spawn;
   onSignal: (fn: (signal: NodeJS.Signals) =&gt; void) =&gt; () =&gt; void;
-  kill: (pid: number, signal: NodeJS.Signals) =&gt; void; // question commands-1
-  now: () =&gt; number; // question commands-1
+  kill: (pid: number, signal: NodeJS.Signals) =&gt; void;
+  now: () =&gt; number;
 }
 export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;</code></pre>
       </li>
@@ -962,9 +961,10 @@ export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;</code></pre>
           <li><strong>starts the command without a shell, in its own group</strong>: <code>spawn</code> got <code>('/usr/bin/npm', ['run', 'build'], options)</code> with <code>detached: true</code>, <code>stdio: ['ignore', 'inherit', 'inherit']</code>, <code>cwd: '/repo/pkg'</code>, no <code>shell</code>, and <code>env</code> equal to <code>{ ...deps.env, CHREODE_GRANT: 'g1', CHREODE_TELEMETRY: '/t' }</code>; the session's <code>started</code> is <code>[{ grantId: 'g1', rootPid: 4242, pgid: 4242 }]</code>.</li>
           <li><strong>stays in the caller's group inside a grant</strong>: <code>env</code> with <code>CHREODE_GRANT: 'outer'</code>: <code>detached</code> is false.</li>
           <li><strong>passes the exit code through</strong>: emit <code>exit</code> with <code>(0, null)</code>: resolves 0; released <code>{ state: 'passed', exitCode: 0, durationMs: 250 }</code>; the session is closed; <code>unsubscribed</code> is true. Emit <code>(3, null)</code>: resolves 3, released <code>failed</code> with <code>exitCode: 3</code>.</li>
-          <li><strong>a command that cannot start</strong>: emit <code>error</code> with <code>new Error('spawn nope ENOENT')</code> (the fake child has no <code>pid</code>): resolves 1; <code>err</code> is <code>"[chreode] could not start nope: spawn nope ENOENT\n"</code>; released <code>failed</code> with <code>exitCode: null</code>; <code>started</code> is empty; the session is closed.</li>
+          <li><strong>a command that cannot start</strong>: emit <code>error</code> with <code>new Error('spawn nope ENOENT')</code> (the fake child has no <code>pid</code>): resolves 1; <code>err</code> is <code>"[chreode] could not start nope: spawn nope ENOENT\n"</code>; released <code>{ state: 'failed', exitCode: null, durationMs: 0 }</code>; <code>started</code> is empty; <code>onSignal</code> was never called; the session is closed.</li>
           <li><strong>forwards signals to the group</strong>: call <code>signalHandler('SIGTERM')</code>: <code>kill</code> saw <code>[-4242, 'SIGTERM']</code>. Then emit <code>exit</code> with <code>(null, 'SIGTERM')</code>: resolves 1, released <code>interrupted</code> with <code>exitCode: null</code>. The same with <code>SIGINT</code> and exit <code>(130, null)</code> resolves 130, released <code>interrupted</code>.</li>
           <li><strong>forwards signals to the child alone inside a grant</strong>: with <code>CHREODE_GRANT: 'outer'</code>, <code>kill</code> saw <code>[4242, 'SIGINT']</code>.</li>
+          <li><strong>ignores a kill that throws</strong>: a <code>kill</code> that throws <code>new Error('ESRCH')</code>: <code>signalHandler('SIGTERM')</code> does not throw, and after <code>exit</code> with <code>(null, 'SIGTERM')</code> the command resolves 1, released <code>interrupted</code>.</li>
           <li><strong>killed by a signal it did not forward</strong>: emit <code>exit</code> with <code>(null, 'SIGKILL')</code>: resolves 1, released <code>failed</code>.</li>
           <li><strong>a rejected acquire</strong>: <code>fakeSession({ rejectAcquire: { at: 0, error: new Error('waited too long') } })</code>: resolves 1, <code>err</code> is <code>"[chreode] waited too long\n"</code>, <code>spawn</code> never called, the session closed.</li>
           <li><strong>hands the context to the session</strong>: with a context, <code>openSession</code>'s second argument has its <code>onWait</code> and <code>signal</code>; with none it has neither key.</li>
@@ -981,8 +981,8 @@ export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;</code></pre>
           <li>Defaults: <code>openSession</code> the client's; <code>repo</code> <code>() =&gt; repoId(defaultExec)</code>; <code>spawn</code> Node's; <code>onSignal</code> adds one listener to each of <code>SIGINT</code> and <code>SIGTERM</code> and returns a function that removes both; <code>kill</code> <code>process.kill</code>; <code>now</code> <code>Date.now</code>.</li>
           <li>"<code>CHREODE_GRANT</code> was already set" means <code>d.env.CHREODE_GRANT</code> is set and not empty, read before the session is opened.</li>
           <li>The label's base name is <code>path.basename</code> of the first command word.</li>
-          <li>The clock is read when the command is started and when it ends.</li>
-          <li>The signal handler is registered before <code>spawn</code> and removed when the child ends. A signal that arrives before the child has a pid is not forwarded.</li>
+          <li>The clock is read at the spawn and at the child's end; a command that could not start reports a <code>durationMs</code> of 0.</li>
+          <li>The <code>onSignal</code> listener is registered once the child has a pid, immediately after <code>spawn</code> returns, and removed when the child ends. Forwarding goes only through <code>d.kill</code>, in a <code>try</code> that ignores its error; never <code>process.kill</code> or <code>child.kill</code> directly.</li>
           <li>Open, acquire, run and release sit in a <code>try</code> whose <code>finally</code> closes the session.</li>
           <li>Lines go to <code>d.io.stderr</code>. Nothing is written on a successful run.</li>
         </ul>
