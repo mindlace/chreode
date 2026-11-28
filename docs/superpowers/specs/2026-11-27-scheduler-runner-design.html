@@ -44,7 +44,12 @@ export function runStepAttempt(
 ): Promise&lt;StepAttempt&gt;;
 
 // src/run/exec.ts
-export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void): Promise&lt;void&gt;;</code></pre>
+export function runShell(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  onSpawn: (pid: number) => void,
+  signals?: SignalSource
+): Promise&lt;void&gt;;</code></pre>
     <ul>
       <li><code>runWithTimeout</code> calls <code>onSpawn</code> with the child's pid right after spawning, when it has one.</li>
       <li><code>runStepAttempt</code> does what <code>runStep</code> does today, but returns a <code>StepAttempt</code> where <code>runStep</code> throws <code>StepFailure</code>.</li>
@@ -57,6 +62,9 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <li><code>runStep</code>, <code>runSteps</code> and <code>StepFailure</code> are removed, with their tests rewritten against the new functions.</li>
       <li><code>runShell</code> starts a shell command in its own process group with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
       <li><code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does, and rejects on a non-zero exit or a signal.</li>
+      <li><code>signals</code> is where <code>runShell</code> listens for <code>SIGINT</code> and <code>SIGTERM</code>. It is the <code>SignalSource</code> type of <code>src/run/step.ts</code>, imported as a type, and defaults to the process.</li>
+      <li><code>runShell</code> registers its listeners after the spawn and removes them when the command ends.</li>
+      <li>Signoff and burn-in call <code>runShell</code> with three arguments. Only tests pass <code>signals</code>.</li>
       <li><code>defaultRun</code> stays as it is. <code>src/signoff/tail.ts</code> still uses it.</li>
     </ul>
   </section>
@@ -203,7 +211,7 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
     <h2>Tests</h2>
     <ul>
       <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, the duration.</li>
-      <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, signal forwarding.</li>
+      <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, and signal forwarding with an injected <code>signals</code>: a signal emitted on it reaches the command's group, and no listener is left on it afterwards.</li>
       <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
       <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
       <li>A rejected first <code>acquire</code>.</li>
