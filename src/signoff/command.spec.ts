@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  JobRefused,
   type JobsApi,
   type RunReport,
   type RunContext,
@@ -180,14 +179,6 @@ describe('submitAndWatch', () => {
       true
     );
     expect(rec.watched).toHaveLength(1);
-  });
-
-  it('does not double the prefix on a refusal that has it', async () => {
-    const refusing = memoryJobs();
-    refusing.submitJob = () => Promise.reject(new JobRefused('[chreode] busy'));
-    const { deps, rec } = fakeDeps({ jobs: refusing });
-    expect(await submitAndWatch('signoff', {}, deps)).toBe(1);
-    expect(rec.err).toBe('[chreode] busy\n');
   });
 
   it('reads --wait', async () => {

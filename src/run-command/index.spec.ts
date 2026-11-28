@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { fakeExec } from '../../test/support/fake-exec.js';
 import { fakeSession, memoryJobs, type FakeSession } from '../scheduler/contract/fakes.js';
 import {
@@ -24,6 +24,10 @@ function setup(
   const spawned: Array<{ file: string; args: string[]; options: Record<string, unknown> }> = [];
   const children: EventEmitter[] = [];
   const killed: Array<[number, NodeJS.Signals]> = [];
+  let markSpawned: () => void = () => {};
+  const firstSpawn = new Promise<void>((resolve) => {
+    markSpawned = resolve;
+  });
   const submitted: JobSpec[] = [];
   const store = memoryJobs();
   const state = {
@@ -67,6 +71,7 @@ function setup(
       const child = new EventEmitter() as EventEmitter & { pid?: number };
       child.pid = 4242;
       children.push(child);
+      markSpawned();
       return child;
     }) as unknown as RunCommandDeps['spawn'],
     onSignal: (fn) => {
@@ -82,7 +87,19 @@ function setup(
     now: () => state.clock.shift() ?? 0,
     ...over
   };
-  return { deps, rec, session, submitted, requests, spawned, children, killed, state };
+  return {
+    deps,
+    rec,
+    session,
+    submitted,
+    requests,
+    spawned,
+    children,
+    killed,
+    state,
+    firstSpawn,
+    markSpawned
+  };
 }
 
 const flags = (over: Partial<RunFlags> = {}): RunFlags => ({
@@ -92,7 +109,7 @@ const flags = (over: Partial<RunFlags> = {}): RunFlags => ({
 });
 
 async function started(t: ReturnType<typeof setup>): Promise<EventEmitter> {
-  await vi.waitFor(() => expect(t.spawned).toHaveLength(1));
+  await t.firstSpawn;
   return t.children[0];
 }
 
@@ -184,6 +201,7 @@ describe('runCommand', () => {
         const child = new EventEmitter();
         t.children.push(child);
         t.spawned.push({ file: 'nope', args: [], options: {} });
+        t.markSpawned();
         return child;
       }) as unknown as RunCommandDeps['spawn']
     });
