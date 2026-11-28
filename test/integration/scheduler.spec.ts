@@ -728,3 +728,80 @@ describe('chreode scheduler, end to end: hook and install', { timeout: 60_000 },
     expect(second.out).not.toContain('[chreode] review and commit');
   });
 });
+
+function startVitest(sb: Sandbox, config: string, extraEnv: NodeJS.ProcessEnv): Running {
+  return watchChild(
+    spawn(join(ROOT, 'node_modules/.bin/vitest'), ['run', '--config', config], {
+      cwd: ROOT,
+      env: { ...sb.env, ...extraEnv },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+  );
+}
+
+function appears(path: string, proc: Running): Promise<void> {
+  return new Promise((done, reject) => {
+    const watcher = watch(dirname(path), () => {
+      if (!existsSync(path)) return;
+      watcher.close();
+      done();
+    });
+    void proc.exit.then(() => {
+      if (existsSync(path)) return;
+      watcher.close();
+      reject(
+        new Error(
+          `process exited before ${path} appeared\nstdout:\n${proc.text('stdout')}\nstderr:\n${proc.text('stderr')}`
+        )
+      );
+    });
+    if (existsSync(path)) {
+      watcher.close();
+      done();
+    }
+  });
+}
+
+describe('chreode scheduler, end to end: the gate', { timeout: 60_000 }, () => {
+  let sb: Sandbox;
+  afterEach(() => {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+
+  it('a gated vitest run is a direct unit, and its telemetry reaches the log', async () => {
+    sb = setup();
+    const ready = sb.path('gated-ready');
+    const release = sb.path('gated-release');
+    const run = startVitest(sb, 'test/fixtures/scheduler/gated/vitest.config.ts', {
+      GATED_READY: ready,
+      GATED_RELEASE: release
+    });
+    await appears(ready, run);
+
+    const st = status(sb);
+    expect(st.running).toHaveLength(1);
+    expect(st.running[0]).toMatchObject({
+      origin: 'direct',
+      jobId: null,
+      unit: { key: { label: 'gated' }, holds: [] }
+    });
+
+    writeFileSync(release, '');
+    expect(await run.exit).toBe(0);
+
+    const records = await logged(sb, (rs) => ofType(rs, 'telemetry').length >= 1);
+    const [telemetry] = ofType(records, 'telemetry');
+    expect(telemetry!.grantId).toBe(st.running[0]!.grantId);
+    expect(telemetry!.records).toContainEqual(
+      expect.objectContaining({
+        type: 'file',
+        runner: 'vitest',
+        project: 'gated',
+        file: 'test/fixtures/scheduler/gated/pass.fixture.ts',
+        tests: 1,
+        failed: 0
+      })
+    );
+  });
+});
