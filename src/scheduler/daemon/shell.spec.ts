@@ -108,9 +108,11 @@ describe('startDaemon', () => {
     const closed = new Promise<void>((resolve) => client.once('close', () => resolve()));
     client.end();
     await closed;
-    clock += IDLE_EXIT_MS;
     while (settled === null) {
-      for (const t of timers.filter((x) => x.ms === 5000)) t.fn();
+      // Only the live idle check is called; each call arms the next one. The clock advances
+      // every pass, so the check fires whichever side saw the socket close first.
+      clock += IDLE_EXIT_MS;
+      timers.findLast((x) => x.ms === 5000)?.fn();
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
 
