@@ -166,6 +166,8 @@ export function runShell(
       <li>The default <code>openSession</code> is the client's, given the context's <code>onWait</code> and <code>signal</code> when there is a context.</li>
       <li>The default <code>runStep</code> is <code>stepRunner</code> with the run's <code>--allow-stderr</code>, the config's allowlist, and the environment signoff gives steps today.</li>
       <li>The default <code>readTelemetry</code> is the telemetry unit's.</li>
+      <li>The default <code>repo</code> is <code>repoId</code> with <code>defaultExec</code>. The default <code>cwd</code> is the process's current directory, which the CLI has already made the repository root. The default <code>now</code> is <code>Date.now</code>.</li>
+      <li>The units of every session signoff opens have <code>repo()</code> in their key and <code>cwd()</code> as their <code>cwd</code>.</li>
       <li>An empty plan opens no session.</li>
       <li>The steps run in one session of origin <code>signoff</code>, with units from <code>unitsFor</code>, passed to <code>runScheduledSteps</code>, and closed in a <code>finally</code>.</li>
       <li><code>runScheduledSteps</code> is given an <code>appendFlake</code> that appends to <code>flakeLog</code> when the config has <code>flakes</code>, else null.</li>
@@ -184,8 +186,11 @@ export function runShell(
       <h3><code>afterMerge</code></h3>
       <ul>
         <li>When <code>afterMerge</code> runs, it runs inside a session of its own, of origin <code>signoff</code>, with one unit labelled <code>afterMerge</code>.</li>
+        <li>The unit's variant is empty, its <code>command</code> is the configured <code>afterMerge</code> command, and its <code>holds</code> is empty.</li>
         <li>The command runs through <code>runShell</code>, with the grant's environment added and <code>grant.started(pid, pid)</code> called from <code>onSpawn</code>.</li>
         <li>The grant is released as <code>passed</code> when <code>runShell</code> resolves and <code>failed</code> when it rejects.</li>
+        <li>The released outcome's <code>exitCode</code> is 0 for <code>passed</code> and null for <code>failed</code>. <code>runShell</code> does not report the code it rejected on.</li>
+        <li>The released outcome's <code>durationMs</code> is <code>now()</code> when <code>runShell</code> settles minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
         <li>The session is closed before the plan is made.</li>
       </ul>
     </section>
@@ -197,13 +202,19 @@ export function runShell(
       <li><code>runBurnIn</code> becomes asynchronous and returns a promise of the exit code.</li>
       <li>It opens a session only when there is something to run.</li>
       <li>The session has origin <code>burn-in</code> and one unit labelled <code>burn-in</code>, with the repository root as <code>cwd</code>.</li>
+      <li>The repository root is <code>cwd()</code> from <code>BurnInDeps</code>: the process's current directory, which the CLI has already made the root.</li>
+      <li>The unit's key has <code>repo()</code> and an empty variant, and its <code>holds</code> is empty.</li>
       <li>The unit's <code>command</code> is the runner commands joined by <code> &amp;&amp; </code>.</li>
       <li>It holds one grant across all the commands.</li>
       <li>Each command runs through <code>runShell</code> with the grant's environment added.</li>
       <li>Each command's <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
       <li>The grant is released as <code>passed</code> or <code>failed</code>, and the session closed, in a <code>finally</code>.</li>
+      <li>It is released as <code>passed</code>, with <code>exitCode</code> 0, when every command resolved, and as <code>failed</code>, with a null <code>exitCode</code>, when one rejected.</li>
+      <li>The released outcome's <code>durationMs</code> is <code>now()</code> at the release minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
       <li>Run as a signoff step, the session is inherited and costs nothing.</li>
-      <li><code>BurnInDeps</code> loses <code>run</code> and gains <code>runShell</code>, <code>openSession</code> and <code>repo</code>, injected in tests.</li>
+      <li><code>BurnInDeps</code> loses <code>run</code> and gains <code>runShell</code>, <code>openSession</code>, <code>repo</code>, <code>cwd</code> and <code>now</code>, injected in tests.</li>
+      <li>The defaults are <code>runShell</code> itself, the client's <code>openSession</code>, <code>repoId</code> with <code>defaultExec</code>, the process's current directory and <code>Date.now</code>.</li>
+      <li>A holds list belongs to a configured step. A repo whose burn-in needs a fixed resource runs it as a step and gives that step <code>holds</code>.</li>
     </ul>
   </section>
 
@@ -218,8 +229,8 @@ export function runShell(
       <li>The order "read telemetry, then release" is asserted.</li>
       <li>Flake events: from failure records, the step-level event, none with a null <code>appendFlake</code>, none when the rerun fails.</li>
       <li>Signoff: the existing <code>run.spec.ts</code> cases, rewritten onto <code>openSession</code>; an empty plan; the session closed when a step throws; an aborted context.</li>
-      <li><code>afterMerge</code>: its own session, <code>started</code>, both release outcomes.</li>
-      <li>Burn-in: one session around all commands; none when there is nothing to run.</li>
+      <li><code>afterMerge</code>: its own session, the unit it builds, <code>started</code>, both release outcomes with their <code>exitCode</code>, and a <code>durationMs</code> taken from the injected clock.</li>
+      <li>Burn-in: one session around all commands; the unit it builds; both release outcomes with their <code>exitCode</code> and a <code>durationMs</code> from the injected clock; none when there is nothing to run.</li>
     </ul>
   </section>
 
