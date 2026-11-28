@@ -177,3 +177,16 @@ describe('wrapScriptsCommand: wrong shapes', () => {
     }
   });
 });
+
+describe('wrapScriptsCommand: errors from the plan', () => {
+  it('rejects with an error thrown by analyse, without blaming the config or writing', async () => {
+    const m = setup(ONE, {
+      analyse: () => {
+        throw new Error('analyse broke');
+      }
+    });
+    await expect(wrapScriptsCommand({}, null, m.deps)).rejects.toThrow('analyse broke');
+    expect(m.lines.join('\n')).not.toMatch(/config/);
+    expect(m.writes).toEqual([]);
+  });
+});

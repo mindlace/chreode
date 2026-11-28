@@ -74,13 +74,14 @@ export const wrapScriptsCommand: CommandFn<WrapScriptsFlags, InstallDeps> = asyn
   }
   const scripts = pkg.scripts ?? {};
 
-  let plan;
+  let mediate;
   try {
-    plan = planWrap(scripts, await d.loadMediate(flags.config), d.analyse);
+    mediate = await d.loadMediate(flags.config);
   } catch (error) {
     d.log(`[chreode] could not load the config: ${(error as Error).message}`);
     return 1;
   }
+  const plan = planWrap(scripts, mediate, d.analyse);
 
   const dry = flags.check === true || flags.dryRun === true;
   const changes = new Map<string, ScriptChange>(plan.changes.map((c) => [c.name, c]));
