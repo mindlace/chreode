@@ -247,7 +247,9 @@ export function runCheck(
       <li>An error thrown by <code>deps.kill</code> is ignored: the process or group is already gone.</li>
       <li>The <code>deps.onSignal</code> listener is registered once the child has a pid and removed when the child ends.</li>
       <li>The grant is told the child's pid with <code>started(pid, pid)</code>.</li>
-      <li>The grant is released as <code>passed</code> for exit code 0, <code>interrupted</code> after a forwarded signal, and <code>failed</code> otherwise.</li>
+      <li>The grant is released as <code>interrupted</code> when a signal was forwarded to the command, whatever it then exited with. Otherwise it is released as <code>passed</code> for exit code 0 and <code>failed</code> for anything else.</li>
+      <li>A command that was signalled and still exited 0 is therefore released as <code>interrupted</code>, as a planned step is. A run that was cut short is not a measure of how long the command takes, and history ignores an <code>interrupted</code> release.</li>
+      <li>The signal changes only the released state. The exit code <code>run</code> returns is still the command's, 0 in that case.</li>
       <li>The released outcome's <code>durationMs</code> is <code>deps.now()</code> at the child's end minus <code>deps.now()</code> at its spawn. Time spent waiting for the grant is not in it.</li>
       <li>The released outcome's <code>exitCode</code> is the child's, or null when a signal killed it.</li>
       <li>A command that could not be started is released as <code>failed</code> with a null <code>exitCode</code> and a <code>durationMs</code> of 0.</li>
@@ -315,6 +317,7 @@ nothing waiting</code></pre>
       <li><code>check</code> with a plan of no steps: no session is opened, the exit code is 0 and the note is <code>no-op</code>; when <code>--skip</code> emptied the plan, no note is written.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
       <li><code>run</code>: the unit it builds, the exit code passed through, a command that cannot start, signal forwarding, a rejected <code>acquire</code>.</li>
+      <li><code>run</code> with a forwarded signal and a command that then exits 0: the grant is released as <code>interrupted</code> with <code>exitCode</code> 0, and <code>run</code> returns 0.</li>
       <li><code>run</code>'s session: <code>openSession</code> is given <code>deps.env</code> as <code>env</code>, and a line passed to the <code>log</code> it is given reaches <code>io.stderr</code> once, unchanged but for its newline, and never <code>io.stdout</code>.</li>
       <li><code>run</code> inline with <code>--json</code>: the report is the last stdout line, with the command's exit code and no steps; it is also written for a command that cannot start and for a rejected <code>acquire</code>; none is written with a context, and none for a missing command.</li>
       <li><code>run</code>, with <code>spawn</code>, <code>kill</code>, <code>onSignal</code> and <code>now</code> all faked: a forwarded signal reaches <code>kill</code> with the negative pid when the command has its own group and with the pid when it does not; a <code>kill</code> that throws is ignored; the released <code>durationMs</code> comes from the injected clock.</li>
