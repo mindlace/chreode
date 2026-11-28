@@ -1,18 +1,12 @@
 import type { MachineSample } from '../contract/index.js';
-import type { ProbeDeps } from './deps.js';
+import { attempt, type ProbeDeps } from './deps.js';
 import type { KernelState } from './kernel.js';
 import { parseSysctl, parseVmStat } from './parse.js';
-
-const attempt = (run: Promise<string>): Promise<string | null> =>
-  run.then(
-    (out) => out,
-    () => null
-  );
 
 /** Not yet shared in flight; the caller wraps it. Never rejects. */
 export function darwinMachine(deps: ProbeDeps, kernel: KernelState): () => Promise<MachineSample> {
   return async () => {
-    const sysctlRun = attempt(
+    const sysctlRun = attempt(() =>
       deps.run('sysctl', [
         '-n',
         'kern.memorystatus_vm_pressure_level',
@@ -20,7 +14,7 @@ export function darwinMachine(deps: ProbeDeps, kernel: KernelState): () => Promi
         'vm.loadavg'
       ])
     );
-    const vmStatRun = attempt(deps.run('vm_stat', []));
+    const vmStatRun = attempt(() => deps.run('vm_stat', []));
     const [sysctlOut, vmStatOut] = [await sysctlRun, await vmStatRun];
     const at = deps.now();
     const sysctl = sysctlOut === null ? null : parseSysctl(sysctlOut);
