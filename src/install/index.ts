@@ -1,16 +1,12 @@
 import type {
   CommandFn,
   HookInstallFlags,
-  HookPlan,
   InstallFlags,
   WrapScriptsFlags
 } from '../scheduler/contract/index.js';
 
 export { planWrap } from './plan-wrap.js';
-
-export function planHookInstall(_settings: Readonly<Record<string, unknown>>): HookPlan {
-  throw new Error('not implemented: planHookInstall');
-}
+export { planHookInstall } from './plan-hooks.js';
 
 export const wrapScriptsCommand: CommandFn<WrapScriptsFlags> = () => {
   throw new Error('not implemented: wrapScriptsCommand');
