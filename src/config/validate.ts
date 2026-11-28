@@ -14,6 +14,7 @@ import {
   type ResolvedBurnIn,
   type ResolvedConfig,
   type ResolvedFlakes,
+  type MediatedCommand,
   type ResolvedStep,
   type ResolvedTiming,
   type RuleConfig,
@@ -41,7 +42,8 @@ const TOP_KEYS = new Set([
   'protection',
   'flakes',
   'burnIn',
-  'timing'
+  'timing',
+  'mediate'
 ]);
 const RULE_KEYS = new Set(['match', 'triggers']);
 const STEP_KEYS = new Set([
@@ -51,8 +53,10 @@ const STEP_KEYS = new Set([
   'if',
   'supersededBy',
   'policeStderr',
-  'timeoutMs'
+  'timeoutMs',
+  'holds'
 ]);
+const MEDIATE_KEYS = new Set(['match', 'use']);
 const ALLOW_KEYS = new Set(['pattern', 'reason']);
 const PROTECTION_KEYS = new Set(['branch', 'repo']);
 const FLAKES_KEYS = new Set(['threshold', 'snoozeLabel', 'playbookUrl']);
@@ -174,6 +178,17 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
     if (step.policeStderr !== undefined && typeof step.policeStderr !== 'boolean') {
       problems.push(`${where}.policeStderr: must be a boolean`);
     }
+    if (
+      step.holds !== undefined &&
+      !(
+        Array.isArray(step.holds) &&
+        step.holds.every((h) => typeof h === 'string' && /^\S+$/.test(h))
+      )
+    ) {
+      problems.push(
+        `${where}.holds: must be an array of resource names (non-empty, no whitespace)`
+      );
+    }
     const t = step.timeoutMs;
     if (t !== undefined && (typeof t !== 'number' || !Number.isFinite(t) || t <= 0)) {
       problems.push(`${where}.timeoutMs: must be a positive number`);
@@ -182,6 +197,8 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
       ...(step as unknown as StepConfig),
       supersededBy: isStringArray(step.supersededBy) ? step.supersededBy : [],
       policeStderr: step.policeStderr === true,
+      holds:
+        isStringArray(step.holds) && step.holds.every((h) => /^\S+$/.test(h)) ? step.holds : [],
       timeoutMs: typeof t === 'number' && t > 0 ? t : DEFAULT_TIMEOUT_MS
     });
   });
@@ -347,6 +364,32 @@ function validateTiming(raw: unknown, problems: string[]): ResolvedTiming {
   return resolveTiming({ ...(raw as TimingConfig), disable, allow });
 }
 
+function validateMediate(raw: unknown, problems: string[]): MediatedCommand[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    problems.push('config.mediate: must be an array');
+    return [];
+  }
+  const seen = new Set<string>();
+  raw.forEach((entry: unknown, i) => {
+    const where = `mediate[${i}]`;
+    if (!isRecord(entry)) {
+      problems.push(`${where}: must be an object`);
+      return;
+    }
+    unknownKeys(entry, MEDIATE_KEYS, where, problems);
+    if (!isNonEmptyString(entry.match)) {
+      problems.push(`${where}.match: must be a non-empty string`);
+    } else if (seen.has(entry.match)) {
+      problems.push(`${where}.match: duplicate match "${entry.match}"`);
+    } else {
+      seen.add(entry.match);
+    }
+    if (!isNonEmptyString(entry.use)) problems.push(`${where}.use: must be a non-empty string`);
+  });
+  return raw as MediatedCommand[];
+}
+
 export function validateConfig(raw: unknown): ResolvedConfig {
   if (!isRecord(raw)) {
     throw new ConfigError([
@@ -368,6 +411,7 @@ export function validateConfig(raw: unknown): ResolvedConfig {
   const flakes = validateFlakes(raw.flakes, problems);
   const burnIn = validateBurnIn(raw.burnIn, problems);
   const timing = validateTiming(raw.timing, problems);
+  const mediate = validateMediate(raw.mediate, problems);
   if (problems.length > 0) throw new ConfigError(problems);
   return {
     baseBranch: (raw.baseBranch as string | undefined) ?? DEFAULT_BASE_BRANCH,
@@ -380,6 +424,7 @@ export function validateConfig(raw: unknown): ResolvedConfig {
     protection,
     flakes,
     burnIn,
-    timing
+    timing,
+    mediate
   };
 }
