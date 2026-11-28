@@ -226,6 +226,9 @@ export function describeWait(reason: WaitReason): string;</code></pre>
       <li>Otherwise <code>variantOf</code> returns the first 12 hex characters of the SHA-1 of the arguments joined by a NUL character.</li>
       <li><code>schedulerPaths(env)</code> follows the path table and the <code>schedulerEnabled</code> rule in S11, and expands <code>~</code> with <code>os.homedir()</code>.</li>
       <li>Only the default <code>dir</code> has a <code>~</code> to expand. A <code>CHREODE_SCHEDULER_DIR</code> or <code>CHREODE_LOCK_PATH</code> value is used as it is given.</li>
+      <li>The home directory is what <code>os.homedir()</code> gives, not a <code>HOME</code> read from the <code>env</code> argument.</li>
+      <li>When <code>os.homedir()</code> throws or gives an empty string, the default <code>dir</code> is <code>chreode-scheduler</code> under <code>os.tmpdir()</code>. This is how <code>schedulerPaths</code> keeps S11's promise never to throw on a machine where the user has no home directory.</li>
+      <li>Every other field follows from that <code>dir</code> as the path table says, and <code>schedulerEnabled</code> follows its usual four cases. A missing home directory does not by itself turn the scheduler off.</li>
       <li><code>$TMPDIR</code> in the default <code>leaderLock</code> is <code>os.tmpdir()</code>, as in <code>defaultLockPath</code> today, not a <code>TMPDIR</code> read from the <code>env</code> argument.</li>
       <li>A <code>CHREODE_SCHEDULER_DIR</code> or <code>CHREODE_LOCK_PATH</code> that is an empty string counts as not set, in the path table and in the <code>schedulerEnabled</code> rule alike.</li>
       <li><code>parseDuration</code> accepts a whole number followed by <code>s</code>, <code>m</code>, <code>h</code> or <code>d</code> and returns milliseconds. Anything else throws an error that quotes the text.</li>
@@ -325,6 +328,7 @@ const idle: MachineSample = {
       <li><code>schedulerPaths</code>: defaults, <code>CHREODE_SCHEDULER_DIR</code>, <code>CHREODE_LOCK_PATH</code> with and without it, and each way <code>schedulerEnabled</code> becomes false.</li>
       <li><code>schedulerPaths</code> with <code>CI</code>: <code>true</code>, <code>1</code>, an empty string, <code>false</code>, <code>0</code>, and <code>true</code> beside <code>CHREODE_SCHEDULER_DIR</code>.</li>
       <li><code>schedulerPaths</code>: an empty <code>CHREODE_SCHEDULER_DIR</code> and an empty <code>CHREODE_LOCK_PATH</code> give the defaults; a <code>CHREODE_SCHEDULER_DIR</code> that begins with <code>~</code> is used as given.</li>
+      <li><code>schedulerPaths</code> with a home directory that cannot be found, both a lookup that throws and one that gives an empty string: it does not throw, <code>dir</code> is <code>chreode-scheduler</code> under the temporary directory, and <code>schedulerEnabled</code> is true. With <code>CHREODE_SCHEDULER_DIR</code> set, the same failing lookup changes nothing in the result.</li>
       <li><code>parseDuration</code>: each unit, and each kind of bad text.</li>
       <li><code>describeWait</code>: each reason, both exclusive roles, and a <code>brake</code> with two signals.</li>
       <li>Validator: <code>holds</code> and <code>mediate</code> accepted and defaulted; whitespace in <code>holds</code>, an empty <code>use</code>, and a duplicate <code>match</code> rejected.</li>
@@ -1299,7 +1303,9 @@ export interface InstallFlags {
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
