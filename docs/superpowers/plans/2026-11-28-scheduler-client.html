@@ -653,7 +653,8 @@ export function connectScheduler(deps: ClientDeps, opts: { start: boolean; deadl
           <li>Connect to <code>schedulerPaths(deps.env).socket</code>. If that rejects and <code>start</code> is false, throw <code>not-running</code>.</li>
           <li>If it rejects and <code>start</code> is true, call <code>deps.spawnScheduler(paths, deps.env)</code> once, then try to connect again after every <code>CONNECT_RETRY_MS</code> until <code>START_LIMIT_MS</code> has passed since the start; then throw <code>no-start</code> with the why <code>it did not start within 10 s</code>. A <code>spawnScheduler</code> that throws is <code>no-start</code> with the why <code>it could not be started: &lt;the error's message&gt;</code>.</li>
           <li>Send <code>{ type: 'hello', protocol: PROTOCOL, chreodeVersion, pid }</code> and wait <code>HELLO_LIMIT_MS</code> for the first message. <code>welcome</code> returns. A timeout, a close, or any message other than <code>welcome</code> and <code>retiring</code> closes the channel and throws <code>no-hello</code> with the why <code>it did not answer within 5 s</code>.</li>
-          <li>On <code>retiring</code>: close the channel, sleep <code>RETIRING_RETRY_MS</code>, and start over from the connect, which starts a scheduler when the socket is gone. If <code>deps.now()</code> has reached <code>opts.deadline</code> after that sleep, throw <code>retiring</code> with the why <code>it was still retiring after the wait limit</code>.</li>
+          <li>On <code>retiring</code> with <code>start</code> false: close the channel and throw <code>retiring</code> at once, with the why <code>it is retiring</code>.</li>
+          <li>On <code>retiring</code> with <code>start</code> true: close the channel, sleep <code>RETIRING_RETRY_MS</code>, and start over from the connect, which starts a scheduler when the socket is gone. If <code>deps.now()</code> has reached <code>opts.deadline</code> after that sleep, throw <code>retiring</code> with the why <code>it was still retiring after the wait limit</code>.</li>
         </ul>
       </li>
       <li>The error's message is its why.</li>
@@ -715,6 +716,7 @@ it('on retiring closes, waits two seconds and connects again', async () => {
   expect(sched.connections).toHaveLength(2);
   expect(sched.connections[0].closedByClient).toBe(true);
 });
+it('with start false, a retiring answer ends it at once'); // kind 'retiring', one connection, closed, clock.now() is 0
 it('starts its own scheduler when the retiring one has gone'); // listening false after retiring: spawned has 1
 it('stops the retiring loop at the deadline', async () => {
   // always retiring; deadline 6_000; advance(6_000)
@@ -1040,7 +1042,7 @@ git commit -m "feat(client): reconnect once, then fall back, when the scheduler 
   <section id="sec-task-7">
     <h2>Task 7: <code>queryStatus</code> and <code>scheduler stop</code></h2>
     <p>Delivers row real-S6.</p>
-    <aside data-kind="question"><strong>Question client-1</strong> The spec does not say what <code>queryStatus</code> returns when the scheduler answers <code>hello</code> with <code>retiring</code>, when an answer does not come, or when the scheduler is disabled. This task is written to option A of that question and is held until it is ruled on.</aside>
+    <p>Implements the spec's <code>sec-query</code> and <code>sec-stop</code>.</p>
     <ul>
       <li>Create: <code>src/scheduler/client/query.ts</code>, <code>src/scheduler/client/query.spec.ts</code></li>
       <li>Create: <code>src/scheduler/client/stop.ts</code>, <code>src/scheduler/client/stop.spec.ts</code></li>
@@ -1064,7 +1066,7 @@ export const stopCommand: CommandFn&lt;
 export { queryStatus } from './query.js';
 export { stopCommand } from './stop.js';</code></pre>
       </li>
-      <li><code>queryStatus</code> never rejects and never starts a scheduler. With <code>schedulerEnabled</code> false it resolves null without connecting. Otherwise it calls <code>connectScheduler(deps, { start: false, deadline: deps.now() })</code>, so one <code>retiring</code> answer ends it; any <code>SchedulerUnavailable</code> gives null. After the welcome it sends <code>{ type: 'status' }</code>, waits <code>STATUS_LIMIT_MS</code> for a <code>status</code> message, closes the channel, and resolves with the status, or null on a timeout or a close.</li>
+      <li><code>queryStatus</code> never rejects and never starts a scheduler. With <code>schedulerEnabled</code> false it resolves null without connecting. Otherwise it calls <code>connectScheduler(deps, { start: false, deadline: deps.now() })</code>, which connects once and ends on one <code>retiring</code> answer; any <code>SchedulerUnavailable</code> gives null. After the welcome it sends <code>{ type: 'status' }</code>, waits <code>STATUS_LIMIT_MS</code> for the next message, closes the channel, and resolves with the status, or null on a timeout, a close, or an <code>error</code> message. It enqueues nothing, never retries, and closes its connection before it resolves, whatever the result. <code>CHREODE_GRANT</code> has no effect on it.</li>
       <li><code>stopCommand(flags, ctx, deps)</code> calls <code>queryStatus(deps)</code> with the dependencies it was given. Null: write <code>[chreode] no scheduler is running</code>, return 0. Otherwise call <code>kill(status.schedulerPid)</code>, write <code>[chreode] sent SIGTERM to the scheduler (pid &lt;pid&gt;)</code>, return 0.</li>
       <li>Defaults: <code>kill</code> is <code>process.kill(pid, 'SIGTERM')</code>; <code>write</code> prints the text and a newline on stdout. <code>write</code> receives the line without a newline.</li>
     </ul>
@@ -1085,7 +1087,11 @@ it('gives null when the scheduler is retiring, without waiting'); // one connect
 it('gives null when hello is not answered in five seconds');
 it('gives null when status is not answered in five seconds');
 it('gives null when the connection closes before the status');
-it('gives null without connecting when the scheduler is disabled'); // CHREODE_NO_SCHEDULER=1: connectCalls is []</code></pre>
+it('gives null without connecting when the scheduler is disabled'); // CHREODE_NO_SCHEDULER=1: connectCalls is []
+it('gives null when the answer to status is an error message');
+it('answers the same with CHREODE_GRANT set'); // still connects and gives the status
+// every case above that connected also asserts sched.last().closedByClient is true,
+// and that nothing but hello and status was sent</code></pre>
       </li>
       <li id="t7-s2"><input type="checkbox"> Write the failing <code>stopCommand</code> tests, with <code>testDeps</code> plus a recording <code>kill</code> and <code>write</code>
         <pre><code data-lang="ts">it('says so when no scheduler is running', async () => {
@@ -1094,6 +1100,12 @@ it('gives null without connecting when the scheduler is disabled'); // CHREODE_N
   expect(written).toEqual(['[chreode] no scheduler is running']);
   expect(killed).toEqual([]);
   expect(deps.spawned).toEqual([]);
+});
+it('sends no signal to a retiring scheduler', async () => {
+  // respond answers hello with { type: 'retiring' }
+  expect(await stopCommand({}, null, { ...deps, kill, write })).toBe(0);
+  expect(killed).toEqual([]);
+  expect(written).toEqual(['[chreode] no scheduler is running']);
 });
 it('sends SIGTERM to the scheduler and says so', async () => {
   // respond answers status with a SchedulerStatus whose schedulerPid is 4242
