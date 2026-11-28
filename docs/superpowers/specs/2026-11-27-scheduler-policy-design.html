@@ -1,0 +1,438 @@
+<article>
+  <header>
+    <h1>Scheduler policy: fit-fifo</h1>
+    <p>The first admission policy: arrival order with backfill, a memory budget and a brake.</p>
+  </header>
+
+  <section id="sec-source">
+    <h2>Where this comes from</h2>
+    <p>This is the <code>policy</code> subsystem of the <a href="../design/2026-11-27-2145-test-scheduler.html">machine-wide test scheduler design</a>. The design holds the goal, the partner's rulings and the reasons behind them.</p>
+    <ul>
+      <li>Produces: S3.</li>
+      <li>Rows embedded below, word for word from the design: S3, S1, S2, S4, S13.</li>
+      <li>It builds and tests against the contracts, with fakes for the rows it calls, and waits only for <code>contracts</code> to land.</li>
+    </ul>
+  </section>
+
+  <section id="sec-charter">
+    <h2>Charter</h2>
+    <p>This unit implements <code>getPolicy</code> and the one built-in policy. It writes <code>src/scheduler/policy/**</code> and nothing else.</p>
+    <p>A policy is a pure function of its input. It never learns about sockets, files or processes.</p>
+  </section>
+
+  <section id="sec-params">
+    <h2>Parameters</h2>
+    <table id="tbl-params">
+      <caption>fit-fifo parameters</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>settleMs</code></th><td>8000</td><td>Minimum gap between admissions.</td></tr>
+        <tr><th scope="row"><code>memFraction</code></th><td>0.6</td><td>Share of physical memory units may be estimated to use.</td></tr>
+        <tr><th scope="row"><code>unknownBytes</code></th><td>6e9</td><td>Assumed peak of a unit with no estimate.</td></tr>
+        <tr><th scope="row"><code>maxRunning</code></th><td>0</td><td>Ceiling on concurrent units. 0 means the larger of 2 and a third of the cores, rounded down.</td></tr>
+        <tr><th scope="row"><code>brakePressureLevel</code></th><td>2</td><td>Brake at this memory pressure level or above.</td></tr>
+        <tr><th scope="row"><code>brakeSwapOutPagesPerSec</code></th><td>500</td><td>Brake above this swap-out rate.</td></tr>
+        <tr><th scope="row"><code>brakeKernelCpuCores</code></th><td>1.5</td><td>Brake when <code>kernel_task</code> used more cores than this.</td></tr>
+        <tr><th scope="row"><code>brakeLoadPerCore</code></th><td>1.5</td><td>Brake above this one-minute load average per core.</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><code>defaults</code> holds exactly these eight names and values.</li>
+      <li>The policy is the one place a default is applied: a parameter missing from <code>input.params</code> takes its default.</li>
+      <li>The policy's <code>name</code> is <code>fit-fifo</code> and its <code>version</code> is 1.</li>
+    </ul>
+  </section>
+
+  <section id="sec-brakes">
+    <h2>Brake signals</h2>
+    <table id="tbl-brakes">
+      <caption>When each signal is raised</caption>
+      <thead><tr><th scope="col">Signal</th><th scope="col">Raised when</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>pressure</code></th><td><code>sample.pressureLevel</code> is at or above <code>brakePressureLevel</code>.</td></tr>
+        <tr><th scope="row"><code>swap</code></th><td>The rise in <code>swapOutPages</code> from <code>previousSample</code> to <code>sample</code>, per second, is above the limit.</td></tr>
+        <tr><th scope="row"><code>kernel</code></th><td><code>sample.kernelCores</code> is above the limit.</td></tr>
+        <tr><th scope="row"><code>load</code></th><td><code>sample.loadAvg1</code> divided by the cores is above the limit.</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>A signal that needs a value which is null is not raised.</li>
+      <li><code>swap</code> is not raised without a previous sample.</li>
+      <li>With no sample at all, no signal is raised.</li>
+      <li><code>braked</code> lists the raised signals in the table's order.</li>
+    </ul>
+  </section>
+
+  <section id="sec-algorithm">
+    <h2>Decision</h2>
+    <p>Definitions, used below.</p>
+    <dl>
+      <dt>needed(unit)</dt><dd>The unit's <code>estimate.peakBytes</code>, or <code>unknownBytes</code> when it has no estimate.</dd>
+      <dt>used(running)</dt><dd>The larger of needed(unit) and the unit's live size. The live size is <code>tree.footprintBytes</code>, else <code>tree.rssBytes</code>, else 0.</dd>
+      <dt>room</dt><dd><code>totalMemBytes × memFraction</code> minus the sum of used over the running units.</dd>
+      <dt>end(running)</dt><dd><code>grantedAt + estimate.durationMs</code>. Undefined for a running unit with no estimate.</dd>
+      <dt>head</dt><dd>The first entry of <code>waiting</code>.</dd>
+      <dt>ceiling</dt><dd><code>maxRunning</code>, or its derived value when it is 0.</dd>
+    </dl>
+    <ol>
+      <li>If <code>waiting</code> is empty, admit nothing.</li>
+      <li>If nothing is running, admit the head. Brakes, room and settling are ignored.</li>
+      <li>If <code>now - lastAdmissionAt</code> is under <code>settleMs</code>, admit nothing. Every waiting unit's reason is <code>settling</code> with the remaining time.</li>
+      <li>If any brake signal is raised, admit nothing. Every waiting unit's reason is <code>brake</code> with the signals.</li>
+      <li>If the number of running units is at or above the ceiling, admit nothing. Every waiting unit's reason is <code>ceiling</code> with the number running and the ceiling.</li>
+      <li>If needed(head) is at most room, admit the head.</li>
+      <li>Otherwise find the earliest defined end among the running units. If none is defined, admit nothing.</li>
+      <li>Scan the rest of <code>waiting</code> in order. Admit the first unit that has an estimate, whose needed is at most room, and for which <code>now + estimate.durationMs</code> is at or before that earliest end.</li>
+      <li>If no unit qualifies, admit nothing.</li>
+    </ol>
+    <ul>
+      <li>In steps 6 to 9, a head that was not admitted has the reason <code>no-room</code>, with needed(head) and the room, floored at zero.</li>
+      <li>In steps 6 to 9, every other unit that was not admitted has the reason <code>ahead</code>, with the number of waiting units before it.</li>
+      <li><code>recheckInMs</code> is the remaining settle time in step 3, 2000 in step 4, and 5000 otherwise.</li>
+      <li>The policy never returns reasons of kind <code>holds</code> or <code>exclusive</code>. The scheduler gives those.</li>
+    </ul>
+  </section>
+
+  <section id="sec-registry">
+    <h2>Registry</h2>
+    <ul>
+      <li><code>getPolicy('fit-fifo')</code> returns the policy. Any other name throws an error that lists the known names.</li>
+      <li>A second policy is added by writing its module and adding it to the registry map. Nothing else changes.</li>
+    </ul>
+  </section>
+
+  <section id="sec-tests">
+    <h2>Tests</h2>
+    <ul>
+      <li>Each numbered step, with an input built to reach exactly that step.</li>
+      <li>Each brake signal alone, and each with its null or missing-sample case.</li>
+      <li>Backfill: a short known unit admitted behind a head that does not fit; refused when it would end after the earliest end; refused when it has no estimate; refused when no running unit has an estimate.</li>
+      <li>Live size above the estimate reduces the room.</li>
+      <li><code>maxRunning</code> 0 derives from the cores; a set value overrides it.</li>
+      <li>An empty <code>params</code> object gives the same decisions as the defaults passed explicitly.</li>
+      <li>Purity: calling <code>decide</code> twice with the same input gives deeply equal results, and the input is not mutated.</li>
+    </ul>
+  </section>
+
+  <section id="sec-interfaces">
+    <h2>Interface table</h2>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S3</th><td>policy</td><td>model commitment</td><td>The pure function that chooses the next unit to admit.</td><td><a href="#sec-if-s3">S3</a></td></tr>
+        <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+        <tr><th scope="row">S2</th><td>daemon</td><td>decomposition choice</td><td>Messages between a client and the scheduler over a socket.</td><td><a href="#sec-if-s2">S2</a></td></tr>
+        <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+        <tr><th scope="row">S13</th><td>log</td><td>decomposition choice</td><td>Estimates of a unit's size and duration from history.</td><td><a href="#sec-if-s13">S13</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s3">
+      <h3>S3 Policy</h3>
+      <pre><code data-lang="ts">export interface MachineInfo {
+  platform: NodeJS.Platform;
+  cores: number;
+  totalMemBytes: number;
+}
+
+export interface RunningUnit {
+  grantId: string;
+  unit: UnitSpec;
+  origin: Origin;
+  grantedAt: number;
+  exclusive: boolean;
+  estimate: UnitEstimate | null;
+  tree: TreeSample | null;
+}
+
+export interface WaitingUnit {
+  id: string;
+  unit: UnitSpec;
+  origin: Origin;
+  enqueuedAt: number;
+  wantedAt: number;
+  estimate: UnitEstimate | null;
+}
+
+export interface PolicyInput {
+  now: number;
+  machine: MachineInfo;
+  sample: MachineSample | null;
+  previousSample: MachineSample | null;
+  running: RunningUnit[];
+  waiting: WaitingUnit[];
+  lastAdmissionAt: number | null;
+  params: Record&lt;string, number&gt;;
+}
+
+export interface PolicyDecision {
+  admit: string | null;
+  braked: string[];
+  reasons: Record&lt;string, WaitReason&gt;;
+  recheckInMs: number;
+}
+
+export interface Policy {
+  name: string;
+  version: number;
+  defaults: Record&lt;string, number&gt;;
+  decide(input: PolicyInput): PolicyDecision;
+}
+
+export function getPolicy(name: string): Policy;</code></pre>
+      <dl>
+        <dt><code>waiting</code></dt><dd>Units whose client has sent <code>want</code>, in arrival order of their requests. Units the scheduler's own invariants forbid right now are left out.</dd>
+        <dt><code>admit</code></dt><dd>The <code>id</code> of one waiting unit, or null.</dd>
+        <dt><code>braked</code></dt><dd>The names of the signals that stopped admission, empty when none did.</dd>
+        <dt><code>reasons</code></dt><dd>Why each waiting unit that was not admitted is waiting, keyed by its <code>id</code>.</dd>
+        <dt><code>recheckInMs</code></dt><dd>How long the scheduler may wait before calling <code>decide</code> again when nothing else happens.</dd>
+        <dt><code>params</code></dt><dd>The policy's <code>defaults</code> overlaid with the machine's <code>policy.json</code> (S11).</dd>
+      </dl>
+      <ul>
+        <li><code>decide</code> is pure: the same input gives the same decision. It reads no clock, file or process.</li>
+        <li>A policy admits at most one unit per call.</li>
+        <li><code>getPolicy</code> throws for an unknown name. The built-in name is <code>fit-fifo</code>.</li>
+        <li>The scheduler, not the policy, enforces the invariants listed under <a href="#sec-global-constraints">Global constraints</a>.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s1">
+      <h3>S1 Units and requests</h3>
+      <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+
+export interface UnitKey {
+  repo: string;
+  label: string;
+  variant: string;
+}
+
+export interface UnitSpec {
+  key: UnitKey;
+  cwd: string;
+  command: string;
+  holds: string[];
+}
+
+export interface RequestSpec {
+  requestId: string;
+  origin: Origin;
+  jobId: string | null;
+  units: UnitSpec[];
+}
+
+export function repoId(exec: Exec): string;
+export function variantOf(argv: readonly string[]): string;</code></pre>
+      <dl>
+        <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+        <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+        <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+        <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+        <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+        <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+      </dl>
+      <ul>
+        <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+        <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+        <li>A request has at least one unit.</li>
+        <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s2">
+      <h3>S2 Wire protocol</h3>
+      <pre><code data-lang="ts">export const PROTOCOL = 1;
+
+export type ClientMessage =
+  | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+  | { type: 'enqueue'; request: RequestSpec }
+  | { type: 'want'; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; holderPid: number | null }
+  | { type: 'started'; grantId: string; rootPid: number; pgid: number | null }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'status' };
+
+export type SchedulerMessage =
+  | { type: 'welcome'; protocol: number; chreodeVersion: string; schedulerPid: number }
+  | { type: 'retiring' }
+  | { type: 'queued'; requestId: string; ahead: number; reason: WaitReason }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; telemetryPath: string }
+  | { type: 'released'; grantId: string; coRan: boolean }
+  | { type: 'status'; status: SchedulerStatus }
+  | { type: 'error'; code: 'bad-message' | 'unknown-request' | 'unknown-grant' | 'protocol'; message: string };
+
+export interface UnitOutcome {
+  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export type WaitReason =
+  | { kind: 'ahead'; units: number }
+  | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'ceiling'; running: number; max: number }
+  | { kind: 'holds'; resource: string; heldBy: UnitKey }
+  | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
+  | { kind: 'brake'; signals: string[] }
+  | { kind: 'settling'; ms: number };
+
+export interface SchedulerStatus {
+  schedulerPid: number;
+  chreodeVersion: string;
+  policy: string;
+  braked: string[];
+  sample: MachineSample | null;
+  running: { grantId: string; unit: UnitSpec; origin: Origin; jobId: string | null; grantedAt: number; footprintBytes: number | null }[];
+  waiting: { requestId: string; unit: UnitSpec; origin: Origin; jobId: string | null; enqueuedAt: number; reason: WaitReason }[];
+}</code></pre>
+      <dl>
+        <dt><code>want</code></dt><dd>The client is ready to run unit <code>unitIndex</code> of its request.</dd>
+        <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
+        <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
+        <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant.</dd>
+        <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
+        <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
+        <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
+      </dl>
+      <ul>
+        <li>The transport is a Unix domain socket carrying one JSON object per line.</li>
+        <li>The first message on a connection is <code>hello</code>, answered by <code>welcome</code> or <code>retiring</code>.</li>
+        <li>A scheduler whose <code>PROTOCOL</code> is lower than the client's answers <code>retiring</code> and follows the retirement rules in S11.</li>
+        <li>A scheduler accepts every client protocol from 1 up to its own.</li>
+        <li>A request's place in arrival order is fixed when <code>enqueue</code> arrives.</li>
+        <li>A client sends <code>want</code> for one unit of a request at a time, in ascending order of index, and only after the previous unit's <code>released</code>.</li>
+        <li>The first <code>want</code> of a request may name any index. A client that enqueues its request again after losing its connection carries on where it was.</li>
+        <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
+        <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
+        <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
+        <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
+        <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
+        <li>A malformed message is answered with <code>error</code> and the connection stays open.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s4">
+      <h3>S4 Probe</h3>
+      <pre><code data-lang="ts">export interface MachineSample {
+  at: number;
+  loadAvg1: number;
+  pressureLevel: 1 | 2 | 4;
+  swapUsedBytes: number | null;
+  swapOutPages: number | null;
+  compressorBytes: number | null;
+  freeBytes: number;
+  kernelCpuMs: number | null;
+  kernelCores: number | null;
+}
+
+export interface TreeRoot {
+  grantId: string;
+  rootPid: number;
+  pgid: number | null;
+}
+
+export interface TreeSample {
+  grantId: string;
+  at: number;
+  processes: number;
+  rssBytes: number;
+  footprintBytes: number | null;
+  cpuMs: number | null;
+}
+
+export interface Probe {
+  machine(): Promise&lt;MachineSample&gt;;
+  trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+}
+
+export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+      <dl>
+        <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+        <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+        <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+        <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+        <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+        <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+      </dl>
+      <ul>
+        <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+        <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+        <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+        <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s13">
+      <h3>S13 History estimates</h3>
+      <pre><code data-lang="ts">export interface UnitEstimate {
+  samples: number;
+  peakBytes: number;
+  durationMs: number;
+  soloDurationMs: number | null;
+  cpuCores: number | null;
+}
+
+export interface History {
+  estimate(key: UnitKey): UnitEstimate | null;
+  observe(record: LogRecord): void;
+}
+
+export function loadHistory(logDir: string, opts?: { days?: number }): History;</code></pre>
+      <dl>
+        <dt><code>peakBytes</code></dt><dd>The highest peak seen for this key in its last ten releases. Footprint when it was measured, otherwise resident size.</dd>
+        <dt><code>durationMs</code></dt><dd>The median duration over the last ten releases, counting those that passed or exited. When none of the ten did, all ten count.</dd>
+        <dt><code>soloDurationMs</code></dt><dd>The same median over releases that did not co-run. Null when there are none.</dd>
+        <dt><code>cpuCores</code></dt><dd>CPU time divided by duration, as a median. Null when CPU time was never measured.</dd>
+      </dl>
+      <ul>
+        <li>An exact key is tried first. For a key with a non-empty <code>variant</code> and no history, the estimate is the largest <code>peakBytes</code> and the median duration over every variant of the same <code>repo</code> and <code>label</code>.</li>
+        <li>A key with no history at either level has a null estimate.</li>
+        <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
+        <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
+        <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+        <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+  </section>
+
+  <section id="sec-not-here">
+    <h2>Not in this spec</h2>
+    <ul>
+      <li>Any file outside this unit's write set. A change needed there is raised as a question, not made.</li>
+      <li>Everything the design lists as out of scope.</li>
+    </ul>
+  </section>
+</article>

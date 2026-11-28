@@ -1,0 +1,219 @@
+<article>
+  <header>
+    <h1>Reporter telemetry</h1>
+    <p>The vitest and Playwright reporters record one line per test file and one per failed test.</p>
+  </header>
+
+  <section id="sec-source">
+    <h2>Where this comes from</h2>
+    <p>This is the <code>telemetry</code> subsystem of the <a href="../design/2026-11-27-2145-test-scheduler.html">machine-wide test scheduler design</a>. The design holds the goal, the partner's rulings and the reasons behind them.</p>
+    <ul>
+      <li>Produces: the reporter side of S8.</li>
+      <li>Rows embedded below, word for word from the design: S8, S7.</li>
+      <li>It builds and tests against the contracts, with fakes for the rows it calls, and waits only for <code>contracts</code> to land.</li>
+    </ul>
+  </section>
+
+  <section id="sec-charter">
+    <h2>Charter</h2>
+    <p>This unit is how chreode sees inside a suite it does not run itself. It writes <code>src/telemetry/**</code> and <code>src/reporters/**</code>.</p>
+    <ul>
+      <li><code>appendTelemetry</code> and <code>readTelemetry</code>.</li>
+      <li>The two existing reporters gain telemetry. Their flake recording does not change.</li>
+    </ul>
+    <p>A consumer installs nothing new: the reporters it already lists start writing telemetry whenever <code>CHREODE_TELEMETRY</code> is set.</p>
+  </section>
+
+  <section id="sec-io">
+    <h2>Writing and reading</h2>
+    <ul>
+      <li><code>appendTelemetry</code> appends one JSON line to the file named by <code>CHREODE_TELEMETRY</code>, creating its directory if needed.</li>
+      <li>It never throws and never prints. A reporter that wrote to stderr would fail a policed step.</li>
+      <li><code>readTelemetry</code> returns the records of a file in order.</li>
+      <li>A missing file gives an empty array.</li>
+      <li>A line that does not parse, or has no known <code>type</code>, is skipped.</li>
+    </ul>
+  </section>
+
+  <section id="sec-vitest">
+    <h2>vitest reporter</h2>
+    <ul>
+      <li>In <code>onTestRunEnd</code>, for each test module of a wanted project, the reporter writes one <code>file</code> record.</li>
+      <li><code>durationMs</code> is the module's <code>diagnostic().duration</code>, rounded, or 0 when it has none.</li>
+      <li><code>tests</code> counts the module's test cases.</li>
+      <li><code>failed</code> counts those whose state is <code>failed</code>.</li>
+      <li><code>retried</code> counts those whose retry count is above 0.</li>
+      <li>For each test case whose state is <code>failed</code>, it writes one <code>failure</code> record.</li>
+      <li>The failure's event has the fields the reporter gives a flake event today: the same <code>kind</code>, <code>runner</code>, <code>project</code>, <code>file</code>, <code>title</code>, <code>sha</code> and <code>at</code>.</li>
+      <li>The failure's <code>firstAttemptError</code> is the first error of the failed result, truncated the same way.</li>
+      <li>The <code>projects</code> option filters telemetry as it filters flakes.</li>
+    </ul>
+  </section>
+
+  <section id="sec-playwright">
+    <h2>Playwright reporter</h2>
+    <ul>
+      <li>In <code>onTestEnd</code>, the reporter adds the result's duration to a running total kept per project and file.</li>
+      <li>In <code>onTestEnd</code>, it also remembers each test's latest result and whether any of its results was a retry.</li>
+      <li>In <code>onEnd</code>, it writes one <code>file</code> record per project and file.</li>
+      <li><code>tests</code> counts distinct tests.</li>
+      <li><code>failed</code> counts those whose latest result is <code>failed</code> or <code>timedOut</code>.</li>
+      <li><code>retried</code> counts those with any result whose <code>retry</code> is above 0.</li>
+      <li>For each test whose latest result is <code>failed</code> or <code>timedOut</code>, it writes one <code>failure</code> record.</li>
+      <li>The failure's event is built as the reporter builds a flake event today, from that latest result, including its trace path.</li>
+      <li>The project and file come from the test's title path and location, as today.</li>
+      <li><code>printsToStdio</code> still returns false.</li>
+    </ul>
+  </section>
+
+  <section id="sec-tests">
+    <h2>Tests</h2>
+    <ul>
+      <li><code>appendTelemetry</code> with the variable unset, set, and pointing at an unwritable path.</li>
+      <li><code>readTelemetry</code>: order, a missing file, a bad line, an unknown type.</li>
+      <li>Each reporter, with hand-built runner objects: a passing file, a file with a failed test, a retried-then-passed test, the <code>projects</code> filter.</li>
+      <li>A retried-then-passed test gives a flake event and no failure record.</li>
+      <li>The existing flake tests keep passing unchanged.</li>
+    </ul>
+  </section>
+
+  <section id="sec-interfaces">
+    <h2>Interface table</h2>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S8</th><td>telemetry</td><td>model commitment</td><td>Per-file and per-failure records written by the reporters.</td><td><a href="#sec-if-s8">S8</a></td></tr>
+        <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s8">
+      <h3>S8 Telemetry records</h3>
+      <pre><code data-lang="ts">export type TelemetryRecord =
+  | {
+      type: 'file';
+      runner: 'vitest' | 'playwright';
+      project: string;
+      file: string;
+      durationMs: number;
+      tests: number;
+      failed: number;
+      retried: number;
+    }
+  | { type: 'failure'; event: FlakeEvent };
+
+export function appendTelemetry(record: TelemetryRecord, env?: NodeJS.ProcessEnv): void;
+export function readTelemetry(path: string): TelemetryRecord[];
+
+// src/flakes/log.ts
+export interface FlakeEvent {
+  kind: string;
+  runner: 'playwright' | 'vitest' | 'step';
+  project: string;
+  file: string;
+  title: string;
+  firstAttemptError: string;
+  tracePath?: string;
+  sha?: string;
+  at: string;
+}</code></pre>
+      <dl>
+        <dt><code>file</code> record</dt><dd>One per test file per runner project, written when the run ends.</dd>
+        <dt><code>failure</code> record</dt><dd>One per test that failed its final attempt, shaped as the flake event it would become if a rerun passed.</dd>
+        <dt><code>runner: 'step'</code></dt><dd>A flake event for a whole step, used when a rerun passed and no failed test was recorded.</dd>
+      </dl>
+      <ul>
+        <li><code>appendTelemetry</code> does nothing when <code>CHREODE_TELEMETRY</code> is unset.</li>
+        <li>The file is JSON lines. Each attempt of a unit gets its own path, under the telemetry directory in S11.</li>
+        <li>The scheduler reads the file when the grant ends, writes one <code>telemetry</code> log record, and deletes the file.</li>
+        <li>The reporters keep writing retried-then-passed tests to the flake log exactly as they do today.</li>
+        <li><code>file</code> is repo-relative with <code>/</code> separators, computed as the flake reporters do.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s7">
+      <h3>S7 Gate and environment</h3>
+      <pre><code data-lang="ts">// exported from '@mindlace/chreode/gate'
+export interface GateOptions {
+  label: string;
+  holds?: string[];
+}
+
+export function gate(options: GateOptions): void;
+
+export const ENV = {
+  grant: 'CHREODE_GRANT',
+  telemetry: 'CHREODE_TELEMETRY',
+  schedulerDir: 'CHREODE_SCHEDULER_DIR',
+  lockPath: 'CHREODE_LOCK_PATH',
+  noScheduler: 'CHREODE_NO_SCHEDULER',
+  job: 'CHREODE_JOB'
+} as const;</code></pre>
+      <pre><code data-lang="ts">// vitest.config.ts or playwright.config.ts in a consumer repo
+import { gate } from '@mindlace/chreode/gate';
+
+gate({ label: 'unit' });
+
+export default defineConfig({ /* ... */ });</code></pre>
+      <dl>
+        <dt><code>gate</code></dt><dd>Blocks the calling process until the scheduler grants it a unit, then returns.</dd>
+        <dt><code>CHREODE_GRANT</code></dt><dd>The id of the grant this process runs inside. Its presence means "do not ask again".</dd>
+        <dt><code>CHREODE_TELEMETRY</code></dt><dd>The file the reporters append telemetry records to.</dd>
+        <dt><code>CHREODE_LOCK_PATH</code></dt><dd>The machine lock's path. Set without <code>CHREODE_SCHEDULER_DIR</code>, it also means "no scheduler", so a test that isolates itself with this one variable stays isolated.</dd>
+        <dt><code>CHREODE_SCHEDULER_DIR</code></dt><dd>Moves the socket, the log and the leadership lock under one directory. It exists for test isolation.</dd>
+        <dt><code>CHREODE_JOB</code></dt><dd>The id of the job this process works for. A job runner sets it; a session copies it into its request.</dd>
+        <dt><code>CHREODE_NO_SCHEDULER</code></dt><dd>When <code>1</code>, sessions go straight to serial fallback and the gate returns at once.</dd>
+      </dl>
+      <ul>
+        <li><code>gate</code> is synchronous. It runs a helper process that enqueues one <code>direct</code> unit with <code>holderPid</code> set to the caller's pid, waits for the grant, prints it and exits.</li>
+        <li>When <code>CHREODE_GRANT</code> is already set, <code>gate</code> returns at once. This covers runner worker processes, configs evaluated twice, and runs started by a granted step.</li>
+        <li>After a grant, <code>gate</code> sets <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> in <code>process.env</code>, so child processes inherit them.</li>
+        <li>The grant ends when the calling process exits. Nothing has to release it.</li>
+        <li>The unit's <code>variant</code> comes from <code>process.argv</code> after the runner's own path.</li>
+        <li>While waiting, the helper writes the wait reason to stderr.</li>
+        <li>If the scheduler cannot be reached or started, <code>gate</code> writes one warning to stderr and returns. A direct run is never blocked by a broken scheduler.</li>
+        <li>The gate does not inspect arguments to decide whether to gate. Every invocation that loads the config is gated.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+  </section>
+
+  <section id="sec-not-here">
+    <h2>Not in this spec</h2>
+    <ul>
+      <li>Any file outside this unit's write set. A change needed there is raised as a question, not made.</li>
+      <li>Everything the design lists as out of scope.</li>
+    </ul>
+  </section>
+</article>
