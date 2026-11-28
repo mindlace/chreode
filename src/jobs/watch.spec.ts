@@ -226,6 +226,35 @@ describe('cancelJob', () => {
     expect(h.killed).toEqual([{ pid: 7, signal: 'SIGTERM' }]);
   });
 
+  it.each([
+    ['EPERM', { code: 'EPERM' }],
+    ['no code', {}]
+  ])('rejects at once, leaving the job alone, when kill throws with %s', async (_name, props) => {
+    const h = harness();
+    h.alive.add(7);
+    h.put({ id: ID, state: 'running', runnerPid: 7 });
+    const thrown = Object.assign(new Error('operation not permitted'), props);
+    h.deps.kill = (pid, signal) => {
+      h.killed.push({ pid, signal });
+      throw thrown;
+    };
+    const logBefore = [...h.mem.log];
+    const stored = h.mem.files.get(path.join(jobDir(h.deps, ID), 'job.json'))!.toString();
+    const err = await cancelJob(h.deps, ID).then(
+      () => null,
+      (e: unknown) => e as Error
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toBe(
+      'could not signal the runner of job aaaaaaaa (pid 7): operation not permitted'
+    );
+    expect(err!.cause).toBe(thrown);
+    expect(h.clock.t).toBe(1_000_000);
+    expect(h.killed).toHaveLength(1);
+    expect(h.mem.log).toEqual(logBefore);
+    expect(h.mem.files.get(path.join(jobDir(h.deps, ID), 'job.json'))!.toString()).toBe(stored);
+  });
+
   it('signals once however many polls the watch takes', async () => {
     const h = harness();
     h.alive.add(7);

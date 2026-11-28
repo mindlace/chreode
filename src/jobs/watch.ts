@@ -57,8 +57,16 @@ export async function cancelJob(deps: JobsDeps, id: string): Promise<JobRecord> 
       signalled = true;
       try {
         deps.kill(job.runnerPid, 'SIGTERM');
-      } catch {
-        // The runner is gone; the watch carries on and the job will read lost.
+      } catch (err) {
+        // ESRCH: the runner is gone; the watch carries on and the job will read lost.
+        // Anything else means nothing was signalled and nothing will cancel the job.
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ESRCH') {
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `could not signal the runner of job ${id} (pid ${job.runnerPid}): ${reason}`,
+            { cause: err }
+          );
+        }
       }
     }
     if (deps.now() >= start + CANCEL_WAIT_MS) return job;
