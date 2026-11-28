@@ -1,0 +1,99 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
+import { defaultRun, resolveDeps, shareInFlight } from './deps.js';
+
+vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
+
+type Callback = (error: Error | null, stdout: string, stderr: string) => void;
+const mockExec = vi.mocked(execFile) as unknown as ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  mockExec.mockReset();
+});
+
+describe('defaultRun', () => {
+  const start = () => {
+    const promise = defaultRun('ps', ['-x']);
+    const call = mockExec.mock.calls[0]!;
+    return { promise, call, callback: call[call.length - 1] as Callback };
+  };
+
+  it('calls execFile with utf8 and a 5 s timeout', () => {
+    const { call } = start();
+    expect(mockExec).toHaveBeenCalledTimes(1);
+    expect(call[0]).toBe('ps');
+    expect(call[1]).toEqual(['-x']);
+    expect(call[2]).toMatchObject({ encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 ** 2 });
+    expect(typeof call[call.length - 1]).toBe('function');
+  });
+
+  it('resolves to stdout', async () => {
+    const { promise, callback } = start();
+    callback(null, 'out', '');
+    expect(await promise).toBe('out');
+  });
+
+  it('rejects when the command fails', async () => {
+    const { promise, callback } = start();
+    callback(new Error('exit 1'), '', 'bad');
+    await expect(promise).rejects.toThrow('exit 1');
+  });
+});
+
+describe('resolveDeps', () => {
+  it('keeps what is given and fills the rest', () => {
+    const deps = resolveDeps({ now: () => 5 });
+    expect(deps.now()).toBe(5);
+    expect(deps.run).toBe(defaultRun);
+    expect(typeof deps.os.loadavg).toBe('function');
+    expect(typeof deps.os.freemem).toBe('function');
+  });
+});
+
+describe('shareInFlight', () => {
+  const setup = () => {
+    const pending: Array<{ resolve: (v: string) => void; reject: (e: Error) => void }> = [];
+    const fn = vi.fn(
+      (_n: number) =>
+        new Promise<string>((resolve, reject) => {
+          pending.push({ resolve, reject });
+        })
+    );
+    return { pending, fn, shared: shareInFlight(fn, String) };
+  };
+
+  it('returns the same promise for an equal key while in flight', () => {
+    const { fn, shared } = setup();
+    const a = shared(1);
+    const b = shared(1);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(a).toBe(b);
+  });
+
+  it('calls again for a different key', () => {
+    const { fn, shared } = setup();
+    shared(1);
+    shared(2);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('calls again once the first has settled', async () => {
+    const { fn, pending, shared } = setup();
+    const first = shared(1);
+    pending[0]!.resolve('a');
+    await first;
+    shared(1);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares a rejected call and forgets it once it rejects', async () => {
+    const { fn, pending, shared } = setup();
+    const a = shared(1);
+    const b = shared(1);
+    expect(a).toBe(b);
+    pending[0]!.reject(new Error('boom'));
+    await expect(a).rejects.toThrow('boom');
+    shared(1);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+});
