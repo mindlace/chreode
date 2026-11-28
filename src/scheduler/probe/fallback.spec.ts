@@ -102,4 +102,14 @@ describe('fallbackProbe', () => {
     expect(await b).toEqual([SAMPLE]);
     expect(calls).toHaveLength(1);
   });
+
+  it('reports an empty tree when run throws synchronously', async () => {
+    const run: ProbeDeps['run'] = () => {
+      throw new Error('sync');
+    };
+    const probe = fallbackProbe({ run, now: () => 1_000, os: OS });
+    expect(await probe.trees([root], { footprint: false })).toEqual([
+      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+    ]);
+  });
 });
