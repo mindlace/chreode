@@ -265,13 +265,39 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li>The n-th <code>release</code> resolves with the n-th entry of <code>coRan</code>, or false.</li>
       <li>With <code>rejectAcquire</code>, the <code>acquire</code> call numbered <code>at</code>, counting from 0, rejects with the error.</li>
       <li>With <code>waits</code>, each <code>acquire</code> first calls <code>onWait</code> with each text, then with null.</li>
+      <li>The default <code>mode</code> of a <code>fakeSession</code> is <code>scheduled</code>, and the default <code>env</code> is empty.</li>
+      <li>Every <code>acquire</code> call is recorded in <code>acquired</code>, a rejected one included. An option the caller left out is recorded as <code>attempt</code> 1, <code>exclusive</code> false and a null <code>maxWaitMs</code>.</li>
+      <li>A rejected <code>acquire</code> calls no <code>onWait</code> and uses up no grant id: the next grant has the next number.</li>
+      <li>A grant's <code>started</code> and <code>release</code> are recorded in <code>started</code> and <code>released</code>. <code>close</code> sets <code>closed</code>.</li>
       <li><code>fakeProbe</code> returns its scripted samples in order and repeats the last one.</li>
+      <li>With no <code>machine</code> script, or an empty one, <code>machine()</code> returns the idle sample below. With no <code>trees</code> script, or an empty one, <code>trees()</code> returns an empty array.</li>
       <li><code>fakePolicy</code> fills the fields its function leaves out: no admission, no brake, no reasons, a recheck of 5000.</li>
+      <li>A <code>fakePolicy</code> has the name <code>fake</code>, the version 1 and no defaults.</li>
       <li><code>fakeHistory</code> is keyed by <code>keyOf</code>, which joins repo, label and variant with a space.</li>
-      <li><code>memoryJobs.submitJob</code> follows the join and refusal rules of S14 and creates jobs in state <code>running</code>. Its refusal is a <code>JobRefused</code>.</li>
+      <li><code>memoryJobs.submitJob</code> follows the join and refusal rules of S14 and creates jobs in state <code>running</code>. Its refusal is a <code>JobRefused</code>, with the message below.</li>
       <li>With <code>failSubmit</code>, every <code>submitJob</code> rejects with that error and creates nothing.</li>
+      <li>A <code>memoryJobs</code> job id is eight digits counting from <code>00000001</code>, so a test can name it.</li>
+      <li>A new job has its <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code> from the spec, <code>createdAt</code> and <code>startedAt</code> 0, an empty <code>steps</code>, and null in every other field.</li>
+      <li><code>finish</code> lays its patch over the record and resolves every watcher of that job.</li>
       <li><code>memoryJobs.watchJob</code> resolves when <code>finish</code> is called for that job. With a <code>waitMs</code>, it resolves at once with the job as it is.</li>
+      <li><code>watchJob</code> on a job whose state is already final resolves at once. It writes nothing to <code>out</code>.</li>
+      <li><code>memoryJobs.cancelJob</code> on an active job sets its state to <code>cancelled</code>, its <code>exitCode</code> to 130 and its <code>finishedAt</code> to 0, resolves its watchers and returns the record. On a job in a final state it returns the record unchanged.</li>
+      <li><code>watchJob</code> and <code>cancelJob</code> reject for an unknown id, and <code>finish</code> throws. <code>readJob</code> returns null.</li>
+      <li><code>memoryJobs.listJobs</code> filters by an equal <code>cwd</code> and, with <code>active</code>, by state <code>queued</code> or <code>running</code>, in the order the jobs were created.</li>
     </ul>
+    <pre><code data-lang="ts">// fakeProbe's idle sample
+const idle: MachineSample = {
+  at: 0,
+  loadAvg1: 0,
+  pressureLevel: 1,
+  swapUsedBytes: null,
+  swapOutPages: null,
+  compressorBytes: null,
+  freeBytes: 0,
+  kernelCpuMs: null,
+  kernelCores: null
+};</code></pre>
+    <pre><code data-lang="text">job &lt;id&gt; (&lt;kind&gt;) is already active in &lt;cwd&gt;</code></pre>
   </section>
 
   <section id="sec-tests">
