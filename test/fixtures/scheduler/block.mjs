@@ -1,23 +1,30 @@
-// Usage: node block.mjs <release-path> [exit-code]
-// Prints `ready`, then exits with exit-code (default 0) once release-path exists.
-// Exits 1 when the directory of release-path no longer exists. No timer: a
-// directory watch is the only thing that wakes it.
-import { existsSync, watch } from 'node:fs';
-import { dirname } from 'node:path';
+// Usage: node block.mjs <release-socket> <name>
+// Connects to the test's release socket and writes its name on one line, prints
+// `blocked <name>`, then waits for one line holding an exit code and exits with it.
+// Exits 1 when it cannot connect, and when the connection ends or fails before
+// the line arrives. No timer and no file watch: the connection is what wakes it.
+import { createConnection } from 'node:net';
 
-const release = process.argv[2];
-const code = Number(process.argv[3] ?? 0);
-const dir = dirname(release);
+const [path, name] = process.argv.slice(2);
+let buffer = '';
+let released = false;
 
-function check() {
-  if (existsSync(release)) process.exit(code);
-  if (!existsSync(dir)) process.exit(1);
-}
-
-try {
-  watch(dir, check);
-} catch {
-  process.exit(1);
-}
-console.log('ready');
-check();
+const socket = createConnection(path);
+socket.setEncoding('utf8');
+socket.on('connect', () => {
+  socket.write(`${name}\n`);
+  console.log(`blocked ${name}`);
+});
+socket.on('data', (chunk) => {
+  buffer += chunk;
+  const end = buffer.indexOf('\n');
+  if (end < 0 || released) return;
+  released = true;
+  process.exitCode = Number(buffer.slice(0, end));
+  socket.destroy();
+});
+// Every failure, refused connection included, ends in `close`.
+socket.on('error', () => {});
+socket.on('close', () => {
+  if (!released) process.exitCode = 1;
+});
