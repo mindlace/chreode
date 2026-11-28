@@ -1319,7 +1319,8 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
       <li>The config types, validator and tests gain S10. <code>PlannedStep</code> gains <code>holds</code>.</li>
       <li><code>FlakeEvent.runner</code> widens as in S8.</li>
       <li><code>src/jobs/runner.ts</code> exists as the job runner's entry point, calling <code>runJob</code> with the CLI's <code>main</code>.</li>
-      <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions.</li>
+      <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions, with the environment it was called with.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> live in <code>src/signoff/flags.ts</code>, so the command modules and <code>src/cli.ts</code> do not import each other.</li>
       <li>The plain <code>npm run signoff</code>, which submits a job, is expected to work only once every unit has landed.</li>
       <li>The stand-ins do not support cancelling. Cancellation is complete once <code>client</code> and <code>runner</code> have landed.</li>
       <li>Three stubs are working stand-ins, so <code>chreode signoff --no-detach</code> works on the branch after every merge, whatever order the units land in.
@@ -1345,7 +1346,7 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
         <tr><th scope="col">Subsystem</th><th scope="col">Writes</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">contracts</th><td><code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, one stub export in <code>src/signoff/run.ts</code>, and the stub files of every directory below.</td></tr>
+        <tr><th scope="row">contracts</th><td><code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/signoff/flags.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, one stub export in <code>src/signoff/run.ts</code>, and the stub files of every directory below.</td></tr>
         <tr><th scope="row">probe</th><td><code>src/scheduler/probe/**</code></td></tr>
         <tr><th scope="row">log</th><td><code>src/scheduler/log/**</code></td></tr>
         <tr><th scope="row">policy</th><td><code>src/scheduler/policy/**</code></td></tr>

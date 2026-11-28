@@ -72,6 +72,7 @@ export const stopCommand: CommandFn&lt;Record&lt;string, never&gt;, ClientDeps &
     <ul>
       <li>If step 3 or 4 fails or times out, log one line that says the scheduler is unavailable and why, and return a <code>serial-fallback</code> session.</li>
       <li>The retiring loop of step 5 has no limit of its own. The session's <code>maxWaitMs</code> bounds it; past that, the session falls back as above.</li>
+      <li>An inherited session's grant has the value of <code>CHREODE_GRANT</code> as its id, and its <code>started</code> does nothing.</li>
       <li>The request's <code>jobId</code> is <code>CHREODE_JOB</code> from <code>deps.env</code>, or null.</li>
       <li><code>openSession</code> never rejects. When <code>deps.signal</code> is already aborted, it returns a session whose first <code>acquire</code> rejects with <code>SchedulerCancelled</code>.</li>
     </ul>

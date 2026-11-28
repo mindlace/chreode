@@ -8,6 +8,7 @@ export type {
   ChreodeConfig,
   FlakesConfig,
   Matcher,
+  MediatedCommand,
   ProtectionConfig,
   RuleConfig,
   StepConfig,

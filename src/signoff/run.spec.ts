@@ -21,6 +21,7 @@ const CONFIG: ResolvedConfig = {
   burnIn: null,
   timing: resolveTiming(),
   versionBumpTriggers: [],
+  mediate: [],
   rules: [
     { match: 'docs/**', triggers: [] },
     { match: 'src/**', triggers: ['lint'] }
@@ -32,7 +33,8 @@ const CONFIG: ResolvedConfig = {
       when: ['lint'],
       supersededBy: [],
       policeStderr: false,
-      timeoutMs: 1000
+      timeoutMs: 1000,
+      holds: []
     }
   ]
 };
