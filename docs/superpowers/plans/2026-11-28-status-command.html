@@ -13,7 +13,6 @@
       <dt>Tech Stack</dt><dd>TypeScript (ESM, Node 22.12+), Vitest, colocated <code>*.spec.ts</code>.</dd>
       <dt>Spec</dt><dd><code>docs/superpowers/specs/2026-11-27-scheduler-commands-design.html</code> §sec-deps (<code>StatusDeps</code>, <code>statusCommand</code>), §sec-status, §sec-tests (the <code>status</code> case). Types come from <code>src/scheduler/contract/index.ts</code> (unit <code>contracts</code>); <code>queryStatus</code> from <code>src/scheduler/client/index.ts</code>.</dd>
     </dl>
-    <aside data-kind="question"><strong>Question status-1</strong> The spec does not decide how absent values (<code>sample</code>, swap, footprint), sizes, elapsed times, JSON layout or a rejecting <code>queryStatus</code> are shown. This plan is written to option A of question <code>status-1</code> (ledger <code>questions/status-1.md</code>). The steps marked <em>(status-1)</em> are held until it is ruled and brought into line with the spec as it then reads.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -216,60 +215,60 @@ export interface SchedulerStatus {
     </ul>
     <h3>Interfaces</h3>
     <ul>
-      <li>Consumes: <code>SchedulerStatus</code>, <code>WaitReason</code> types and <code>describeWait(reason: WaitReason): string</code> from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Consumes: <code>SchedulerStatus</code> and <code>WaitReason</code> types and <code>describeWait(reason: WaitReason): string</code> from <code>../scheduler/contract/index.js</code>.</li>
       <li>Produces: <code>formatStatus(status: SchedulerStatus, now: number): string</code> (lines joined with <code>\n</code>, no trailing newline); <code>formatBytes(bytes: number | null): string</code>; <code>formatElapsed(ms: number): string</code>.</li>
     </ul>
     <h3>Layout</h3>
-    <p>Fields on a line are separated by two spaces. Blocks are separated by one empty line. The output is a listing, so it carries no <code>[chreode]</code> prefix.</p>
-    <pre><code data-lang="text">scheduler pid 4242  policy fit-fifo  load 3.25  pressure warning  swap 1.2 GB  braked: swap, kernel
-
-running
-  acme/app  vitest  signoff  job j1  ran 3m12s  footprint 2.1 GB  /w/app
-
-waiting
-  1. acme/app  e2e  check  job j2  waited 45s  waiting behind 1 other unit(s)
-  2. acme/lib  unit  direct  waited 1h05m  waiting for the machine to settle</code></pre>
+    <p>The text form is fixed by the commands spec §sec-status: its sample output and the rules under it. Read that section before writing code; the two outputs below are copied from it and are the test's expected strings.</p>
+    <pre><code data-lang="text">scheduler pid 4242, policy fit-fifo, load 3.21, pressure normal, swap 1.2 GB, braked: swap, load
+running:
+  acme/widget test:unit (signoff, job 1a2b3c4d) 3m12s, 2.4 GB, /Users/me/widget
+  acme/widget unit (direct) 45s, unknown, /Users/me/widget-2
+waiting:
+  1. acme/other test:e2e (check, job 5e6f7a8b) 1h05m, waiting for memory: needs 6.0 GB, 3.1 GB free</code></pre>
+    <pre><code data-lang="text">scheduler pid 4242, policy fit-fifo, no machine sample yet
+nothing running
+nothing waiting</code></pre>
     <ul>
-      <li>Scheduler line: <code>scheduler pid &lt;schedulerPid&gt;</code>, <code>policy &lt;policy&gt;</code>, then from <code>sample</code>: <code>load &lt;loadAvg1.toFixed(2)&gt;</code>, <code>pressure &lt;normal|warning|critical&gt;</code> for <code>pressureLevel</code> 1, 2, 4, <code>swap &lt;formatBytes(swapUsedBytes)&gt;</code>. With <code>sample</code> null, those three fields are replaced by the one field <code>no machine sample yet</code>. Then <code>braked: &lt;braked joined by ", "&gt;</code> only when <code>braked</code> is not empty. <em>(status-1)</em></li>
-      <li>Running block: the line <code>running</code>, then one line per entry indented two spaces: <code>unit.key.repo</code>, <code>unit.key.label</code>, <code>origin</code>, <code>job &lt;jobId&gt;</code> only when <code>jobId</code> is not null, <code>ran &lt;formatElapsed(now - grantedAt)&gt;</code>, <code>footprint &lt;formatBytes(footprintBytes)&gt;</code>, <code>unit.cwd</code>. With no entries the whole block is the one line <code>nothing running</code>.</li>
-      <li>Waiting block: the line <code>waiting</code>, then one line per entry in array order, indented two spaces, starting <code>&lt;position&gt;.</code> (from 1): repo, label, origin, <code>job &lt;jobId&gt;</code> when not null, <code>waited &lt;formatElapsed(now - enqueuedAt)&gt;</code>, <code>describeWait(reason)</code>. With no entries the whole block is the one line <code>nothing waiting</code>.</li>
-      <li><code>formatBytes</code>: null gives <code>unknown</code>; otherwise gigabytes, powers of 1000, one decimal place, suffix <code> GB</code> (as in <code>describeWait</code>). <em>(status-1)</em></li>
-      <li><code>formatElapsed</code>: negative is treated as 0; the largest two units among <code>d</code>, <code>h</code>, <code>m</code>, <code>s</code>, the second zero-padded to two digits; under a minute just seconds. <em>(status-1)</em></li>
+      <li>Scheduler line: <code>scheduler pid &lt;schedulerPid&gt;, policy &lt;policy&gt;</code>, then either <code>, load &lt;loadAvg1.toFixed(2)&gt;, pressure &lt;normal|warning|critical&gt;, swap &lt;formatBytes(swapUsedBytes)&gt;</code> (pressure levels 1, 2, 4) or, when <code>sample</code> is null, <code>, no machine sample yet</code>; then <code>, braked: &lt;braked.join(', ')&gt;</code> only when <code>braked</code> is not empty.</li>
+      <li>Running line: <code>  &lt;repo&gt; &lt;label&gt; (&lt;origin&gt;[, job &lt;jobId&gt;]) &lt;formatElapsed(now - grantedAt)&gt;, &lt;formatBytes(footprintBytes)&gt;, &lt;unit.cwd&gt;</code>.</li>
+      <li>Waiting line: <code>  &lt;position&gt;. &lt;repo&gt; &lt;label&gt; (&lt;origin&gt;[, job &lt;jobId&gt;]) &lt;formatElapsed(now - enqueuedAt)&gt;, &lt;describeWait(reason)&gt;</code>, position from 1 in the order of <code>waiting</code>.</li>
+      <li>A non-empty block is its heading (<code>running:</code> / <code>waiting:</code>) and its lines; an empty block is the one line <code>nothing running</code> / <code>nothing waiting</code>. No blank lines between blocks, no <code>[chreode]</code> prefix.</li>
+      <li><code>formatBytes</code>: null gives <code>unknown</code>; otherwise <code>(bytes / 1e9).toFixed(1) + ' GB'</code>.</li>
+      <li><code>formatElapsed</code>: negative is 0; whole units rounded down; the two largest of <code>d</code>, <code>h</code>, <code>m</code>, <code>s</code>, the second padded to two digits; under a minute, seconds only.</li>
     </ul>
     <ol>
-      <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>src/status/format.spec.ts</code>. Build the status by hand (no fakes needed).
-        <pre><code data-lang="ts">it('formats a full status in three blocks', () => {
-  // status as in the Layout example: schedulerPid 4242, policy 'fit-fifo',
-  // braked ['swap', 'kernel'], sample { loadAvg1: 3.25, pressureLevel: 2, swapUsedBytes: 1_200_000_000, ... },
-  // running: [{ jobId: 'j1', grantedAt: now - 192_000, footprintBytes: 2_100_000_000, unit.cwd '/w/app', ... }],
-  // waiting: [{ jobId: 'j2', enqueuedAt: now - 45_000, reason: { kind: 'ahead', units: 1 } },
-  //           { jobId: null, enqueuedAt: now - 3_900_000, reason: { kind: 'settling', ms: 2000 }, origin 'direct' }]
-  expect(formatStatus(status, now)).toBe(EXPECTED); // EXPECTED = the Layout example verbatim
+      <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>src/status/format.spec.ts</code>, building the status by hand (no fakes needed).
+        <pre><code data-lang="ts">it('formats the spec sample with a sample, a brake and units', () =&gt; {
+  // status: schedulerPid 4242, policy 'fit-fifo', braked ['swap', 'load'],
+  // sample { loadAvg1: 3.21, pressureLevel: 1, swapUsedBytes: 1_200_000_000, ... },
+  // running: [{ repo acme/widget, label test:unit, origin signoff, jobId '1a2b3c4d', grantedAt now - 192_000, footprintBytes 2_400_000_000, cwd /Users/me/widget },
+  //           { repo acme/widget, label unit, origin direct, jobId null, grantedAt now - 45_000, footprintBytes null, cwd /Users/me/widget-2 }],
+  // waiting: [{ repo acme/other, label test:e2e, origin check, jobId '5e6f7a8b', enqueuedAt now - 3_900_000,
+  //             reason { kind: 'no-room', neededBytes: 6_000_000_000, freeBytes: 3_100_000_000 } }]
+  expect(formatStatus(status, now)).toBe(FIRST_SAMPLE); // first spec output, verbatim
 });
-it('says so when there is no machine sample yet', () => {
-  const out = formatStatus({ ...status, sample: null, braked: [] }, now);
-  expect(out.split('\n')[0]).toBe('scheduler pid 4242  policy fit-fifo  no machine sample yet');
+it('formats the spec sample with none of them', () =&gt; {
+  // sample null, braked [], running [], waiting []
+  expect(formatStatus(empty, now)).toBe(SECOND_SAMPLE); // second spec output, verbatim
 });
-it('prints unknown for a null swap or footprint');      // 'swap unknown', 'footprint unknown'
-it('omits braked when nothing is braked');              // first line has no 'braked'
-it('omits the job field when jobId is null');           // waiting line 2 of the example
-it('prints nothing running / nothing waiting for empty blocks');
-  // running: [], waiting: [] -> lines[2] === 'nothing running', lines[4] === 'nothing waiting'
+it('shows a null swap as swap unknown');                    // first line contains ', swap unknown'
+it('ends after swap when braked is empty');                 // first line ends with ', swap 1.2 GB'
+it('ends after no machine sample yet with a brake');        // sample null, braked ['kernel'] -&gt; '..., no machine sample yet, braked: kernel'
 it('maps pressure levels 1, 2, 4 to normal, warning, critical');
-it('uses describeWait for each reason');                // line ends with describeWait(reason)
-describe('formatElapsed', () => {
-  // 0 -> '0s', -5000 -> '0s', 45_000 -> '45s', 192_000 -> '3m12s',
-  // 3_900_000 -> '1h05m', 183_600_000 -> '2d03h'
+it('writes the waiting reason with describeWait');          // line ends with describeWait(reason)
+describe('formatElapsed', () =&gt; {
+  // 0 -&gt; '0s', -5000 -&gt; '0s', 45_999 -&gt; '45s', 192_000 -&gt; '3m12s', 3_900_000 -&gt; '1h05m', 183_600_000 -&gt; '2d03h'
 });
-describe('formatBytes', () => {
-  // null -> 'unknown', 2_100_000_000 -> '2.1 GB', 0 -> '0.0 GB'
+describe('formatBytes', () =&gt; {
+  // null -&gt; 'unknown', 2_400_000_000 -&gt; '2.4 GB', 0 -&gt; '0.0 GB'
 });</code></pre>
       </li>
       <li id="t1-s2"><input type="checkbox"> Run them and see them fail (module not found).
         <pre><code data-lang="sh">npx vitest run src/status/format.spec.ts</code></pre>
       </li>
       <li id="t1-s3"><input type="checkbox"> Implement <code>formatStatus</code>, <code>formatBytes</code> and <code>formatElapsed</code> in <code>src/status/format.ts</code> to the Layout above.</li>
-      <li id="t1-s4"><input type="checkbox"> Run the tests and the type check; all pass.
+      <li id="t1-s4"><input type="checkbox"> Run the tests, the type check and lint; all pass.
         <pre><code data-lang="sh">npx vitest run src/status/format.spec.ts
 npm run typecheck
 npx prettier --check src/status &amp;&amp; npx eslint src/status</code></pre>
@@ -291,36 +290,37 @@ git commit -m "feat(status): format a scheduler status as text"</code></pre>
     </ul>
     <h3>Interfaces</h3>
     <ul>
-      <li>Consumes: <code>formatStatus</code> (Task 1); <code>queryStatus</code> from <code>../scheduler/client/index.js</code>; <code>CommandFn</code>, <code>SchedulerStatus</code> from <code>../scheduler/contract/index.js</code>.</li>
-      <li>Produces: <code>export interface StatusDeps { queryStatus: typeof queryStatus; now: () =&gt; number; write: (text: string) =&gt; void; }</code> and <code>export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;</code>, used by <code>src/cli.ts</code> (already wired by contracts).</li>
+      <li>Consumes: <code>formatStatus</code> (Task 1); <code>queryStatus</code> from <code>../scheduler/client/index.js</code>; <code>CommandFn</code> and <code>SchedulerStatus</code> from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces: <code>export interface StatusDeps { queryStatus: typeof queryStatus; now: () =&gt; number; write: (text: string) =&gt; void; }</code> and <code>export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;</code>, called from <code>src/cli.ts</code> (wired by contracts).</li>
     </ul>
     <ul>
-      <li>Defaults: <code>queryStatus</code> is the real one, <code>now</code> is <code>Date.now</code>, <code>write</code> writes to <code>process.stdout</code>.</li>
+      <li>Defaults: the real <code>queryStatus</code>, <code>Date.now</code>, and a <code>write</code> to <code>process.stdout</code>.</li>
       <li>It calls <code>deps.queryStatus()</code> with no arguments; <code>ctx</code> is ignored.</li>
       <li>Null: writes <code>[chreode] no scheduler is running\n</code>, returns 0.</li>
-      <li><code>json</code>: writes <code>JSON.stringify(status, null, 2) + '\n'</code>, returns 0. <em>(status-1)</em></li>
+      <li><code>json</code>: writes <code>JSON.stringify(status) + '\n'</code> (one line), returns 0.</li>
       <li>Otherwise: writes <code>formatStatus(status, now()) + '\n'</code>, returns 0.</li>
-      <li>A rejection from <code>queryStatus</code> propagates. <em>(status-1)</em></li>
-      <li>Each case makes exactly one <code>write</code> call.</li>
+      <li>A rejection from <code>queryStatus</code> rejects <code>statusCommand</code> with the same error, and nothing is written.</li>
+      <li>Each resolving case makes exactly one <code>write</code> call.</li>
     </ul>
     <ol>
       <li id="t2-s1"><input type="checkbox"> Write the failing tests in <code>src/status/index.spec.ts</code>, with a fake <code>queryStatus</code>, a fixed <code>now</code> and a <code>write</code> that collects into an array.
-        <pre><code data-lang="ts">it('reports no scheduler and returns 0', async () => {
+        <pre><code data-lang="ts">it('reports no scheduler and returns 0', async () =&gt; {
   const out: string[] = [];
   const code = await statusCommand({}, null, { queryStatus: async () =&gt; null, write: (t) =&gt; out.push(t) });
   expect(code).toBe(0);
   expect(out).toEqual(['[chreode] no scheduler is running\n']);
 });
-it('writes the status as JSON with --json', async () =&gt; {
-  // out has one entry; JSON.parse(out[0]) toEqual(status); out[0].endsWith('\n'); code 0
-});
-it('writes the text form from a hand-built status', async () =&gt; {
+it('writes the status as one line of JSON with --json');
+  // out.length 1; out[0] === JSON.stringify(status) + '\n'; out[0].trimEnd() has no '\n'; JSON.parse equals status; code 0
+it('writes the text form from a hand-built status');
   // now: () =&gt; 1_000_000; out toEqual([formatStatus(status, 1_000_000) + '\n']); code 0
-});
 it('calls queryStatus with no arguments');
-it('lets a queryStatus rejection propagate', async () =&gt; {
-  await expect(statusCommand({}, null, { queryStatus: () =&gt; Promise.reject(new Error('boom')), write: () =&gt; {} }))
-    .rejects.toThrow('boom');
+it('rejects with the queryStatus error and writes nothing', async () =&gt; {
+  const out: string[] = [];
+  const err = new Error('boom');
+  await expect(statusCommand({}, null, { queryStatus: () =&gt; Promise.reject(err), write: (t) =&gt; out.push(t) }))
+    .rejects.toBe(err);
+  expect(out).toEqual([]);
 });</code></pre>
       </li>
       <li id="t2-s2"><input type="checkbox"> Run them and see them fail (the stub throws <code>not implemented: statusCommand</code>).
