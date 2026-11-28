@@ -122,6 +122,11 @@ child.unref();</code></pre>
       <li>When <code>deps.signal</code> aborts during a wait, the session sends <code>cancel</code>, closes and rejects with <code>SchedulerCancelled</code>.</li>
       <li>An <code>error</code> message for a pending want rejects that <code>acquire</code> with the message text.</li>
       <li>A <code>close</code> made while a want is pending sends <code>cancel</code>, closes the connection and rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
+      <li><code>close</code> sends <code>cancel</code> before it closes the connection unless the request is finished. Units remain, in S6's words, for as long as it is not.</li>
+      <li>The request is finished, as in S5, when its last unit has been released and the session has neither a pending want nor a held grant.</li>
+      <li>The rerun of the last unit is therefore cancelled like any other wait: a <code>close</code> made while its want is pending, or while its grant is held, sends <code>cancel</code>.</li>
+      <li>A <code>close</code> of a finished request sends no <code>cancel</code> and only closes the connection.</li>
+      <li>The scheduler's log then gives the cause <code>client</code> to every request its own session ended early, and <code>disconnect</code> only to one whose connection was lost.</li>
       <li>An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>. It does not reconnect and enqueues nothing.</li>
       <li>On a grant that outlives its session's <code>close</code>, <code>started</code> does nothing and <code>release</code> resolves with <code>coRan</code> false. The scheduler ended that grant when the connection closed.</li>
     </ul>
@@ -252,6 +257,7 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
       <li>Inherited and fallback sessions, including the lock taken once and released on close.</li>
       <li>A closed session, in each of the three modes: an <code>acquire</code> after <code>close</code> rejects with <code>SchedulerCancelled</code>, takes no lock and sends nothing.</li>
       <li>A <code>close</code> while an <code>acquire</code> is pending: a scheduled session sends <code>cancel</code> and rejects it; a serial session rejects it and releases the lock when it arrives.</li>
+      <li>The <code>cancel</code> of a <code>close</code>, each case asserting whether the message was sent: sent with a first want pending; sent with units not yet released; not sent once the last unit is released and nothing is pending or held; sent while the last unit's rerun want is pending; sent while that rerun's grant is held.</li>
       <li><code>jobId</code> taken from <code>CHREODE_JOB</code>.</li>
       <li>The gate's six steps, with <code>spawnSync</code> injected.</li>
       <li>The helper, against the fake scheduler: the grant line, each exit code, <code>holderPid</code>, no <code>started</code>.</li>
