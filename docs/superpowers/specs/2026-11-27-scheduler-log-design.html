@@ -206,7 +206,8 @@ export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;Log
         <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
         <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
         <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
-        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
         <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
         <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
         <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
