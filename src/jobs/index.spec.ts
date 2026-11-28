@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as mod from './index.js';
-import { createJobs, defaultJobsDeps, type JobsDeps } from './index.js';
+import { createJobs, defaultJobsDeps, makeStartOf, type JobsDeps } from './index.js';
 import { harness, sink } from './testing.js';
 
 const tempDirs: string[] = [];
@@ -91,6 +91,10 @@ describe('defaultJobsDeps', () => {
     }
   });
 
+  it('exports START_OF_LIMIT_MS as 2000', () => {
+    expect(mod.START_OF_LIMIT_MS).toBe(2_000);
+  });
+
   it('newId gives eight hex characters', () => {
     expect(defaultJobsDeps().newId()).toMatch(/^[0-9a-f]{8}$/);
   });
@@ -135,5 +139,51 @@ describe('defaultJobsDeps', () => {
     const releaseSecond = await second;
     await releaseSecond();
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('makeStartOf with its command replaced', () => {
+  type Run = NonNullable<Parameters<typeof makeStartOf>[0]>;
+  const fail = (props: Record<string, unknown>) => () => {
+    throw Object.assign(new Error('failed'), props);
+  };
+  const stub = (impl: (...a: unknown[]) => unknown) => {
+    const run = vi.fn(impl);
+    return { run, startOf: makeStartOf(run as unknown as Run) };
+  };
+
+  it.each([
+    ['cannot be started', { code: 'ENOENT', errno: -2 }],
+    ['runs out its limit', { code: 'ETIMEDOUT', signal: 'SIGKILL', status: null }]
+  ])('gives null for a command that %s, and runs nothing afterwards', (_name, props) => {
+    const { run, startOf } = stub(fail(props));
+    expect(startOf(123)).toBeNull();
+    expect(startOf(456)).toBeNull();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives null for a command that ends with a failure, and runs it again', () => {
+    const { run, startOf } = stub(fail({ status: 1 }));
+    expect(startOf(123)).toBeNull();
+    expect(startOf(123)).toBeNull();
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('remembers per instance, not across instances', () => {
+    const a = stub(fail({ code: 'ENOENT' }));
+    const b = stub(() => 'Sat Nov 28 10:40:00 2026\n');
+    expect(a.startOf(1)).toBeNull();
+    expect(b.startOf(1)).toBe(Date.UTC(2026, 10, 28, 10, 40, 0));
+    expect(b.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the command START_OF_LIMIT_MS as its time limit', () => {
+    const { run, startOf } = stub(() => '');
+    startOf(123);
+    const [file, args, options] = run.mock.calls[0] as [string, string[], Record<string, unknown>];
+    expect(file).toBe('ps');
+    expect(args).toEqual(['-o', 'lstart=', '-p', '123']);
+    expect(options.timeout).toBe(mod.START_OF_LIMIT_MS);
+    expect(options.killSignal).toBe('SIGKILL');
   });
 });

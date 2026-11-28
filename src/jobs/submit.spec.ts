@@ -142,6 +142,29 @@ describe('submitJob', () => {
     expect(h.mem.files.has('/s/jobs/dddddddd/job.json')).toBe(true);
   });
 
+  it('removes nothing for a record whose id is not its directory, however old its finishedAt', async () => {
+    const h = harness();
+    const t = JOB_RETENTION_MS * 3;
+    h.clock.t = t;
+    h.ids.push('eeeeeeee');
+    const old = t - JOB_RETENTION_MS - 1;
+    for (const [dirName, id] of [
+      ['aaaaaaaa', '../..'],
+      ['bbbbbbbb', 'cccccccc']
+    ]) {
+      h.mem.dirs.add(`/s/jobs/${dirName}`);
+      h.mem.files.set(
+        `/s/jobs/${dirName}/job.json`,
+        Buffer.from(JSON.stringify({ ...record({ id, state: 'passed' }), finishedAt: old }))
+      );
+    }
+    await submitJob(h.deps, spec());
+    expect(h.mem.dirs.has('/s/jobs/aaaaaaaa')).toBe(true);
+    expect(h.mem.dirs.has('/s/jobs/bbbbbbbb')).toBe(true);
+    expect(h.mem.files.has('/s/jobs/aaaaaaaa/job.json')).toBe(true);
+    expect(h.mem.log.filter((l) => l.startsWith('rm '))).toEqual([]);
+  });
+
   it('removes a lost job once it was created more than JOB_RETENTION_MS ago, and leaves a younger one', async () => {
     const h = harness();
     const t = JOB_RETENTION_MS * 3;

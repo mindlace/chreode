@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { InlineMain, JobRecord, RunContext } from '../scheduler/contract/index.js';
 import type { JobsDeps } from './deps.js';
-import { jobDir, readStored, writeRecord } from './store.js';
+import { jobDir, QUEUED_LIMIT_MS, readStored, writeRecord } from './store.js';
 
 /** The arguments the job runner gives the CLI's entry function for this job. */
 export function runnerArgs(job: JobRecord): string[] {
@@ -30,6 +30,12 @@ export async function runJob(deps: JobsDeps, id: string, main: InlineMain): Prom
     const stored = readStored(deps, id);
     if (!stored) {
       console.error(`[chreode] job ${id} not found`);
+      return 1;
+    }
+    if (stored.state === 'queued' && deps.now() - stored.createdAt > QUEUED_LIMIT_MS) {
+      console.error(
+        `[chreode] job ${id} waited too long for its runner and was given up as lost; not running it`
+      );
       return 1;
     }
     let job: JobRecord = stored;

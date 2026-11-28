@@ -415,3 +415,32 @@ describe('lost by age', () => {
     expect(START_SLACK_MS).toBe(5_000);
   });
 });
+
+describe('a job.json whose id is not its directory', () => {
+  const put = (h: Harness, dirName: string, id: unknown) => {
+    h.mem.dirs.add(dir(dirName));
+    h.mem.files.set(jobFile(dirName), Buffer.from(JSON.stringify(record({ id: id as string }))));
+  };
+
+  it.each(['../..', 'bbbbbbbb', '', 'AAAAAAAA'])('readJob gives null for id %j', (id) => {
+    const h = harness();
+    put(h, 'aaaaaaaa', id);
+    expect(readJob(h.deps, 'aaaaaaaa')).toBeNull();
+    expect(readStored(h.deps, 'aaaaaaaa')).toBeNull();
+  });
+
+  it('gives null for an id that is not a string', () => {
+    const h = harness();
+    h.mem.dirs.add(dir('aaaaaaaa'));
+    h.mem.files.set(jobFile('aaaaaaaa'), Buffer.from('{"id":null,"state":"queued"}'));
+    expect(readJob(h.deps, 'aaaaaaaa')).toBeNull();
+  });
+
+  it('listJobs leaves it out and keeps the others', () => {
+    const h = harness();
+    h.put({ id: 'cccccccc' });
+    put(h, 'aaaaaaaa', '../..');
+    put(h, 'bbbbbbbb', 'cccccccc');
+    expect(listJobs(h.deps).map((j) => j.id)).toEqual(['cccccccc']);
+  });
+});

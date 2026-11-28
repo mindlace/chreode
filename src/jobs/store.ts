@@ -38,6 +38,8 @@ export function readStored(deps: JobsDeps, id: string): JobRecord | null {
     const text = deps.fs.readFileSync(path.join(jobDir(deps, id), 'job.json'), 'utf8');
     const parsed: unknown = JSON.parse(text);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    // A job's id is the name of its directory; a record that says otherwise is not a record.
+    if ((parsed as { id?: unknown }).id !== id) return null;
     return parsed as JobRecord;
   } catch {
     return null;

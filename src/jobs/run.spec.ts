@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InlineMain, StepResult } from '../scheduler/contract/index.js';
-import { readStored } from './store.js';
+import { QUEUED_LIMIT_MS, readStored } from './store.js';
 import { harness, record } from './testing.js';
 import { runJob, runnerArgs } from './run.js';
 
@@ -331,5 +331,49 @@ describe('runJob cancelled', () => {
     });
     expect(code).toBe(0);
     expect(readStored(h.deps, ID)).toMatchObject({ state: 'passed', exitCode: 0 });
+  });
+});
+
+describe("runJob for a record that is not the directory's", () => {
+  it.each(['../..', 'bbbbbbbb'])('returns 1 without calling main when the id is %j', async (id) => {
+    const h = harness();
+    h.mem.dirs.add('/s/jobs/aaaaaaaa');
+    h.mem.files.set('/s/jobs/aaaaaaaa/job.json', Buffer.from(JSON.stringify(record({ id }))));
+    const main = vi.fn<InlineMain>(async () => 0);
+    expect(await runJob(h.deps, ID, main)).toBe(1);
+    expect(main).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith('[chreode] job aaaaaaaa not found');
+    expect(h.mem.log).toEqual([]);
+  });
+});
+
+describe('runJob that starts late', () => {
+  it('gives the job up when now is just past QUEUED_LIMIT_MS after createdAt', async () => {
+    const h = harness();
+    h.put({ id: ID, createdAt: 1_000_000 });
+    h.mem.log.length = 0;
+    h.clock.t = 1_000_000 + QUEUED_LIMIT_MS + 1;
+    h.starts.set(process.pid, 5);
+    const main = vi.fn<InlineMain>(async () => 0);
+    expect(await runJob(h.deps, ID, main)).toBe(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[chreode] job aaaaaaaa waited too long for its runner and was given up as lost; not running it'
+    );
+    expect(main).not.toHaveBeenCalled();
+    expect(h.mem.log).toEqual([]);
+    expect(h.startCalls).toEqual([]);
+    expect(readStored(h.deps, ID)?.state).toBe('queued');
+    expect(h.sigterm.listeners()).toBe(0);
+  });
+
+  it('runs the job when now is exactly QUEUED_LIMIT_MS after createdAt', async () => {
+    const h = harness();
+    h.put({ id: ID, createdAt: 1_000_000 });
+    h.clock.t = 1_000_000 + QUEUED_LIMIT_MS;
+    const main = vi.fn<InlineMain>(async () => 0);
+    expect(await runJob(h.deps, ID, main)).toBe(0);
+    expect(main).toHaveBeenCalledTimes(1);
+    expect(readStored(h.deps, ID)?.state).toBe('passed');
   });
 });
