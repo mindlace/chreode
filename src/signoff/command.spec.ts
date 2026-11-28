@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import type { RunContext } from '../scheduler/contract/index.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  JobRefused,
+  type JobsApi,
+  type RunContext,
+  type WatchIo
+} from '../scheduler/contract/index.js';
+import { memoryJobs } from '../scheduler/contract/fakes.js';
+import { fakeExec } from '../../test/support/fake-exec.js';
 import { repoConfigLoader } from '../config/repo.js';
-import { commandDeps, jobArgv, runsInline } from './command.js';
+import { commandDeps, jobArgv, runsInline, submitAndWatch, type CommandDeps } from './command.js';
 
 const ON = { CHREODE_SCHEDULER_DIR: '/tmp/s' }; // a scheduler that is enabled
 const ctx: RunContext = {
@@ -58,6 +65,154 @@ describe('jobArgv', () => {
       '--',
       'a'
     ]));
+});
+
+type Watched = [
+  string,
+  { waitMs: number | null; json: 'record' | 'report' | null },
+  WatchIo,
+  JobsApi
+];
+
+function fakeDeps(over: Partial<CommandDeps> = {}) {
+  const watched: Watched[] = [];
+  const rec = { out: '', err: '', watched, calls: [] as string[] };
+  const scripted = fakeExec({
+    'git rev-parse --show-toplevel': '/repo\n',
+    'git rev-parse HEAD': 'abc\n'
+  });
+  rec.calls = scripted.calls;
+  const deps: CommandDeps = {
+    jobs: memoryJobs(),
+    watchToEnd: (id, opts, io, api) => {
+      watched.push([id, opts, io, api as JobsApi]);
+      return Promise.resolve(7);
+    },
+    io: {
+      stdout: {
+        write: (s: string) => {
+          rec.out += s;
+          return true;
+        }
+      } as NodeJS.WritableStream,
+      stderr: {
+        write: (s: string) => {
+          rec.err += s;
+          return true;
+        }
+      } as NodeJS.WritableStream,
+      stdinIsTerminal: false,
+      onSigint: () => () => {}
+    },
+    exec: scripted.exec,
+    env: { CHREODE_SCHEDULER_DIR: '/tmp/s' },
+    argv: [],
+    cwd: () => '/repo/pkg',
+    loadConfig: () => () => Promise.reject(new Error('unused')),
+    ...over
+  };
+  return { deps, rec };
+}
+
+describe('submitAndWatch', () => {
+  it('submits a new job and watches it', async () => {
+    const { deps, rec } = fakeDeps({ argv: ['--full', '--json'] });
+    expect(await submitAndWatch('signoff', { json: true }, deps)).toBe(7);
+    const [job] = deps.jobs.listJobs();
+    expect(job).toMatchObject({ kind: 'signoff', cwd: '/repo', head: 'abc', argv: ['--full'] });
+    expect(rec.err).toBe(
+      `[chreode] job ${job.id} submitted; its output is kept, and \`npx chreode wait ${job.id}\` prints it again\n`
+    );
+    expect(rec.watched[0]).toEqual([job.id, { waitMs: null, json: 'report' }, deps.io, deps.jobs]);
+  });
+
+  it('builds the check spec like signoff', async () => {
+    const { deps } = fakeDeps();
+    await submitAndWatch('check', {}, deps);
+    expect(deps.jobs.listJobs()[0]).toMatchObject({ kind: 'check', cwd: '/repo', head: 'abc' });
+  });
+
+  it('builds the run spec from the typed directory', async () => {
+    const { deps, rec } = fakeDeps({ argv: ['--', 'npm', 'test'] });
+    await submitAndWatch('run', {}, deps);
+    expect(deps.jobs.listJobs()[0]).toMatchObject({
+      kind: 'run',
+      cwd: '/repo/pkg',
+      head: null,
+      argv: ['--', 'npm', 'test']
+    });
+    expect(rec.calls).toEqual([]);
+  });
+
+  it('passes the environment to the job', async () => {
+    const { deps } = fakeDeps();
+    const submitJob = vi.spyOn(deps.jobs, 'submitJob');
+    await submitAndWatch('signoff', {}, deps);
+    expect(submitJob.mock.calls[0][0].env).toBe(deps.env);
+  });
+
+  it('says so when it joins', async () => {
+    const { deps, rec } = fakeDeps();
+    await submitAndWatch('signoff', {}, deps);
+    rec.err = '';
+    await submitAndWatch('signoff', {}, deps);
+    const id = deps.jobs.listJobs()[0].id;
+    expect(rec.err).toBe(`[chreode] joined job ${id}, already running\n`);
+    expect(rec.watched.map((w) => w[0])).toEqual([id, id]);
+  });
+
+  it('returns 1 on a refusal', async () => {
+    const { deps, rec } = fakeDeps();
+    await submitAndWatch('signoff', {}, deps);
+    const id = deps.jobs.listJobs()[0].id;
+    expect(await submitAndWatch('check', {}, deps)).toBe(1);
+    expect(rec.err.endsWith(`[chreode] job ${id} (signoff) is already active in /repo\n`)).toBe(
+      true
+    );
+    expect(rec.watched).toHaveLength(1);
+  });
+
+  it('does not double the prefix on a refusal that has it', async () => {
+    const refusing = memoryJobs();
+    refusing.submitJob = () => Promise.reject(new JobRefused('[chreode] busy'));
+    const { deps, rec } = fakeDeps({ jobs: refusing });
+    expect(await submitAndWatch('signoff', {}, deps)).toBe(1);
+    expect(rec.err).toBe('[chreode] busy\n');
+  });
+
+  it('reads --wait', async () => {
+    const { deps, rec } = fakeDeps();
+    await submitAndWatch('signoff', { wait: '5m' }, deps);
+    expect(rec.watched[0][1]).toEqual({ waitMs: 300000, json: null });
+  });
+
+  it('rejects a bad --wait before submitting', async () => {
+    const { deps, rec } = fakeDeps();
+    expect(await submitAndWatch('signoff', { wait: 'soon' }, deps)).toBe(1);
+    expect(rec.err.startsWith('[chreode] ')).toBe(true);
+    expect(rec.err).toContain('soon');
+    expect(deps.jobs.listJobs()).toEqual([]);
+  });
+
+  it('gives inline when no job can be created', async () => {
+    const { deps, rec } = fakeDeps({ jobs: memoryJobs({ failSubmit: new Error('disk full') }) });
+    expect(await submitAndWatch('signoff', {}, deps)).toBe('inline');
+    expect(rec.err).toBe(
+      '[chreode] could not create a job (disk full); running in this process instead\n'
+    );
+    expect(rec.watched).toEqual([]);
+  });
+
+  it('gives inline when git cannot describe the checkout', async () => {
+    const { exec } = fakeExec({
+      'git rev-parse --show-toplevel': new Error('not a git repository')
+    });
+    const { deps, rec } = fakeDeps({ exec });
+    expect(await submitAndWatch('signoff', {}, deps)).toBe('inline');
+    expect(rec.err).toBe(
+      '[chreode] could not create a job (not a git repository); running in this process instead\n'
+    );
+  });
 });
 
 describe('commandDeps', () => {

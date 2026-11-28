@@ -5,10 +5,14 @@ import { jobs } from '../jobs/index.js';
 import { defaultExec, type Exec } from '../run/exec.js';
 import {
   ENV,
+  JobRefused,
+  parseDuration,
   schedulerPaths,
   type CommandFn,
   type JobFlags,
   type JobKind,
+  type JobRecord,
+  type JobSpec,
   type JobsApi,
   type RunContext,
   type WatchIo
@@ -94,6 +98,60 @@ export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.Proc
     }
   }
   return [...kept, ...tail];
+}
+
+const say = (deps: CommandDeps, line: string): void => {
+  deps.io.stderr.write(`${line.startsWith('[chreode] ') ? line : `[chreode] ${line}`}\n`);
+};
+
+export async function submitAndWatch(
+  kind: JobKind,
+  flags: JobFlags,
+  deps: CommandDeps
+): Promise<number | 'inline'> {
+  let waitMs: number | null = null;
+  if (flags.wait !== undefined) {
+    try {
+      waitMs = parseDuration(flags.wait);
+    } catch (err) {
+      say(deps, (err as Error).message);
+      return 1;
+    }
+  }
+
+  let submitted: { job: JobRecord; joined: boolean };
+  try {
+    const spec: JobSpec = {
+      kind,
+      cwd: kind === 'run' ? deps.cwd() : deps.exec('git', ['rev-parse', '--show-toplevel']).trim(),
+      argv: jobArgv(kind, deps.argv, deps.env),
+      head: kind === 'run' ? null : deps.exec('git', ['rev-parse', 'HEAD']).trim(),
+      env: deps.env
+    };
+    submitted = await deps.jobs.submitJob(spec);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof JobRefused) {
+      say(deps, message);
+      return 1;
+    }
+    say(deps, `could not create a job (${message}); running in this process instead`);
+    return 'inline';
+  }
+
+  const { job, joined } = submitted;
+  say(
+    deps,
+    joined
+      ? `joined job ${job.id}, already ${job.state}`
+      : `job ${job.id} submitted; its output is kept, and \`npx chreode wait ${job.id}\` prints it again`
+  );
+  return deps.watchToEnd(
+    job.id,
+    { waitMs, json: flags.json === true ? 'report' : null },
+    deps.io,
+    deps.jobs
+  );
 }
 
 export const signoffCommand: CommandFn<SignoffFlags, CommandDeps> = async (flags, _ctx, deps) =>
