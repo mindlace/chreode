@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { fakeExec } from '../../test/support/fake-exec.js';
 import { fakeSession, memoryJobs, type FakeSession } from '../scheduler/contract/fakes.js';
 import {
@@ -17,13 +17,17 @@ function setup(
   over: Partial<RunCommandDeps> = {},
   opts: { env?: NodeJS.ProcessEnv; session?: FakeSession } = {}
 ) {
-  const rec = { err: '' };
+  const rec = { err: '', out: '' };
   const session =
     opts.session ?? fakeSession({ env: { CHREODE_GRANT: 'g1', CHREODE_TELEMETRY: '/t' } });
   const requests: Array<{ request: { origin: string; units: UnitSpec[] }; deps: unknown }> = [];
   const spawned: Array<{ file: string; args: string[]; options: Record<string, unknown> }> = [];
   const children: EventEmitter[] = [];
   const killed: Array<[number, NodeJS.Signals]> = [];
+  let markSpawned: () => void = () => {};
+  const firstSpawn = new Promise<void>((resolve) => {
+    markSpawned = resolve;
+  });
   const submitted: JobSpec[] = [];
   const store = memoryJobs();
   const state = {
@@ -42,7 +46,12 @@ function setup(
     },
     watchToEnd: () => Promise.resolve(7),
     io: {
-      stdout: { write: () => true } as unknown as NodeJS.WritableStream,
+      stdout: {
+        write: (s: string) => {
+          rec.out += s;
+          return true;
+        }
+      } as unknown as NodeJS.WritableStream,
       stderr: {
         write: (s: string) => {
           rec.err += s;
@@ -67,6 +76,7 @@ function setup(
       const child = new EventEmitter() as EventEmitter & { pid?: number };
       child.pid = 4242;
       children.push(child);
+      markSpawned();
       return child;
     }) as unknown as RunCommandDeps['spawn'],
     onSignal: (fn) => {
@@ -82,7 +92,19 @@ function setup(
     now: () => state.clock.shift() ?? 0,
     ...over
   };
-  return { deps, rec, session, submitted, requests, spawned, children, killed, state };
+  return {
+    deps,
+    rec,
+    session,
+    submitted,
+    requests,
+    spawned,
+    children,
+    killed,
+    state,
+    firstSpawn,
+    markSpawned
+  };
 }
 
 const flags = (over: Partial<RunFlags> = {}): RunFlags => ({
@@ -92,7 +114,7 @@ const flags = (over: Partial<RunFlags> = {}): RunFlags => ({
 });
 
 async function started(t: ReturnType<typeof setup>): Promise<EventEmitter> {
-  await vi.waitFor(() => expect(t.spawned).toHaveLength(1));
+  await t.firstSpawn;
   return t.children[0];
 }
 
@@ -184,6 +206,7 @@ describe('runCommand', () => {
         const child = new EventEmitter();
         t.children.push(child);
         t.spawned.push({ file: 'nope', args: [], options: {} });
+        t.markSpawned();
         return child;
       }) as unknown as RunCommandDeps['spawn']
     });
@@ -291,6 +314,7 @@ describe('runCommand', () => {
     (await started(withCtx)).emit('exit', 0, null);
     await a;
     expect(withCtx.requests[0].deps).toMatchObject({ onWait: ctx.onWait, signal: ctx.signal });
+    expect(withCtx.requests[0].deps).toHaveProperty('env', withCtx.deps.env);
 
     const without = setup();
     const b = runCommand(flags(), null, without.deps);
@@ -298,6 +322,90 @@ describe('runCommand', () => {
     await b;
     expect(without.requests[0].deps).not.toHaveProperty('onWait');
     expect(without.requests[0].deps).not.toHaveProperty('signal');
+    expect(without.requests[0].deps).toHaveProperty('env', without.deps.env);
+  });
+
+  it('gives the session a log that writes to stderr', async () => {
+    const t = setup();
+    const done = runCommand(flags(), null, t.deps);
+    (await started(t)).emit('exit', 0, null);
+    await done;
+    const { log } = t.requests[0].deps as { log: (m: string) => void };
+    t.rec.err = '';
+    log('[chreode] waiting');
+    expect(t.rec.err).toBe('[chreode] waiting\n');
+    expect(t.rec.out).toBe('');
+  });
+
+  it('releases as interrupted after a forwarded signal even on exit 0', async () => {
+    const t = setup();
+    const done = runCommand(flags(), null, t.deps);
+    const child = await started(t);
+    t.state.signalHandler?.('SIGTERM');
+    child.emit('exit', 0, null);
+    expect(await done).toBe(0);
+    expect(t.session.released).toEqual([
+      { grantId: 'g1', outcome: { state: 'interrupted', exitCode: 0, durationMs: 250 } }
+    ]);
+  });
+
+  describe('--json inline', () => {
+    const json = (over: Partial<RunFlags> = {}) => flags({ json: true, ...over });
+    const report = (code: number) => `{"exitCode":${code},"steps":[]}\n`;
+
+    it('writes the report after the command exits', async () => {
+      const t = setup();
+      const done = runCommand(json(), null, t.deps);
+      (await started(t)).emit('exit', 3, null);
+      expect(await done).toBe(3);
+      expect(t.rec.out).toBe(report(3));
+    });
+    it('writes it for a command that cannot start', async () => {
+      const t = setup();
+      const done = runCommand(json(), null, t.deps);
+      (await started(t)).emit('error', new Error('ENOENT'));
+      await done;
+      expect(t.rec.out).toBe(report(1));
+    });
+    it('writes it for a spawn that throws', async () => {
+      const t = setup({
+        spawn: (() => {
+          throw new Error('bad');
+        }) as unknown as RunCommandDeps['spawn']
+      });
+      await runCommand(json(), null, t.deps);
+      expect(t.rec.out).toBe(report(1));
+    });
+    it('writes it for a rejected acquire', async () => {
+      const session = fakeSession({ rejectAcquire: { at: 0, error: new Error('late') } });
+      const t = setup({}, { session });
+      await runCommand(json(), null, t.deps);
+      expect(t.rec.out).toBe(report(1));
+    });
+    it('writes none with a context', async () => {
+      const t = setup();
+      const ctx: RunContext = {
+        signal: new AbortController().signal,
+        onWait: () => {},
+        onStep: () => {}
+      };
+      const done = runCommand(json(), ctx, t.deps);
+      (await started(t)).emit('exit', 0, null);
+      await done;
+      expect(t.rec.out).toBe('');
+    });
+    it('writes none for a missing command', async () => {
+      const t = setup();
+      await runCommand(json({ command: [] }), null, t.deps);
+      expect(t.rec.out).toBe('');
+    });
+    it('writes none without --json', async () => {
+      const t = setup();
+      const done = runCommand(flags(), null, t.deps);
+      (await started(t)).emit('exit', 0, null);
+      await done;
+      expect(t.rec.out).toBe('');
+    });
   });
 
   it('submits a run job', async () => {

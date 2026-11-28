@@ -17,6 +17,8 @@ const GRANT_ENV = { CHREODE_GRANT: 'g', CHREODE_TELEMETRY: '/t/1' };
 
 function harness(failOn?: string, sessionOpts: FakeSessionOptions = {}) {
   const ran: { command: string; env: NodeJS.ProcessEnv }[] = [];
+  /** The arguments after `onSpawn` that each `runShell` call was given. */
+  const rest: unknown[][] = [];
   const requests: Pick<RequestSpec, 'origin' | 'units'>[] = [];
   /** The acquire takes 30 ms of this clock and each command 40 ms. */
   const clock = { t: 0 };
@@ -31,15 +33,16 @@ function harness(failOn?: string, sessionOpts: FakeSessionOptions = {}) {
       requests.push(request);
       return session;
     },
-    runShell: async (command, env, onSpawn) => {
+    runShell: async (command, env, onSpawn, ...more) => {
       ran.push({ command, env });
+      rest.push(more);
       onSpawn(ran.length);
       clock.t += 40;
       if (command === failOn) throw new Error('exit 1');
     },
     now: () => clock.t
   };
-  return { deps, ran, requests, session, clock };
+  return { deps, ran, rest, requests, session, clock };
 }
 
 describe('withGrant', () => {
@@ -144,6 +147,58 @@ describe('withGrant', () => {
     expect(h.session.released).toEqual([
       { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 40 } }
     ]);
+  });
+
+  describe("the command's process group follows the session's mode", () => {
+    const twice = async (mode: FakeSessionOptions['mode']) => {
+      const h = harness(undefined, { mode });
+      await withGrant(
+        { origin: 'burn-in', unit: UNIT },
+        {},
+        async (run) => {
+          await run('a');
+          await run('b');
+        },
+        h.deps
+      );
+      return h;
+    };
+
+    it("inherited: stays in the caller's group, and started gets a null group", async () => {
+      const h = await twice('inherited');
+      expect(h.rest).toEqual([
+        [undefined, false],
+        [undefined, false]
+      ]);
+      expect(h.session.started).toEqual([
+        { grantId: 'g1', rootPid: 1, pgid: null },
+        { grantId: 'g1', rootPid: 2, pgid: null }
+      ]);
+    });
+
+    it('scheduled: its own group, and started gets the pid as the group', async () => {
+      const h = await twice('scheduled');
+      expect(h.rest).toEqual([
+        [undefined, true],
+        [undefined, true]
+      ]);
+      expect(h.session.started).toEqual([
+        { grantId: 'g1', rootPid: 1, pgid: 1 },
+        { grantId: 'g1', rootPid: 2, pgid: 2 }
+      ]);
+    });
+
+    it('serial-fallback: its own group, and started gets the pid as the group', async () => {
+      const h = await twice('serial-fallback');
+      expect(h.rest).toEqual([
+        [undefined, true],
+        [undefined, true]
+      ]);
+      expect(h.session.started).toEqual([
+        { grantId: 'g1', rootPid: 1, pgid: 1 },
+        { grantId: 'g1', rootPid: 2, pgid: 2 }
+      ]);
+    });
   });
 
   it('a rejected acquire runs nothing, closes the session and reports the error', async () => {

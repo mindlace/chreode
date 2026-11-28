@@ -20,23 +20,27 @@ export const defaultRun: Run = (command, env) => {
 };
 
 /**
- * Run a shell command with inherited stdio in its OWN process group, calling onSpawn with
- * the pid (also the group id). Being in its own group it no longer receives the terminal's
- * Ctrl-C, so SIGINT/SIGTERM from `signals` are forwarded to the group: SIGTERM, SIGKILL
- * after INTERRUPT_GRACE_MS, SIGKILL at once on a second signal. Resolves on exit 0; rejects
- * on a non-zero exit, death by signal, or a spawn error.
+ * Run a shell command with inherited stdio and no timeout, calling onSpawn with its pid.
+ * With `ownGroup` (the default) it runs in its OWN process group, so the pid is also the
+ * group id; being in its own group it no longer receives the terminal's Ctrl-C, so
+ * SIGINT/SIGTERM from `signals` are forwarded to the group: SIGTERM, SIGKILL after
+ * INTERRUPT_GRACE_MS, SIGKILL at once on a second signal. With `ownGroup` false it stays in
+ * the caller's process group, so whatever kills that group kills it too, and the same
+ * signals are forwarded to its process alone. Resolves on exit 0; rejects on a non-zero
+ * exit, death by signal, or a spawn error.
  */
 export function runShell(
   command: string,
   env: NodeJS.ProcessEnv,
   onSpawn: (pid: number) => void,
-  signals: SignalSource = process
+  signals: SignalSource = process,
+  ownGroup = true
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, { shell: true, stdio: 'inherit', detached: true, env });
+    const child = spawn(command, { shell: true, stdio: 'inherit', detached: ownGroup, env });
     if (child.pid !== undefined) onSpawn(child.pid);
 
-    const group = forwardToGroup(child, signals);
+    const group = forwardToGroup(child, signals, ownGroup ? 'group' : 'process');
 
     let settled = false;
     const finish = (error?: Error) => {
