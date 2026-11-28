@@ -1,4 +1,5 @@
-import { EXIT_PENDING } from '../scheduler/contract/index.js';
+import { defaultExec } from '../run/exec.js';
+import { EXIT_PENDING, parseDuration } from '../scheduler/contract/index.js';
 import type {
   CommandFn,
   JobRecord,
@@ -76,14 +77,115 @@ export async function watchToEnd(
   return exitCodeFor(job);
 }
 
-export const waitCommand: CommandFn<WaitFlags> = () => {
-  throw new Error('not implemented: waitCommand');
+export interface JobCommandDeps {
+  api: JobsApi;
+  io: WatchIo;
+  cwd: () => string;
+  root: (dir: string) => string | null;
+  now: () => number;
+}
+
+export function processIo(): WatchIo {
+  return {
+    stdout: process.stdout,
+    stderr: process.stderr,
+    stdinIsTerminal: process.stdin.isTTY === true,
+    onSigint(fn) {
+      process.on('SIGINT', fn);
+      return () => {
+        process.off('SIGINT', fn);
+      };
+    }
+  };
+}
+
+export function formatAge(ms: number): string {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+export function defaultJobCommandDeps(): JobCommandDeps {
+  return {
+    api: jobs,
+    io: processIo(),
+    cwd: process.cwd,
+    root: (dir) => {
+      try {
+        return defaultExec('git', ['-C', dir, 'rev-parse', '--show-toplevel']).trim();
+      } catch {
+        return null;
+      }
+    },
+    now: Date.now
+  };
+}
+
+export const waitCommand: CommandFn<WaitFlags, JobCommandDeps> = async (flags, _ctx, deps) => {
+  const { api, io } = { ...defaultJobCommandDeps(), ...deps };
+  let waitMs: number | null = null;
+  if (flags.wait !== undefined) {
+    try {
+      waitMs = parseDuration(flags.wait);
+    } catch (error) {
+      io.stderr.write(`[chreode] ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+  if (api.readJob(flags.job) === null) {
+    io.stderr.write(`[chreode] no such job: ${flags.job}\n`);
+    return 1;
+  }
+  return watchToEnd(flags.job, { waitMs, json: flags.json ? 'record' : null }, io, api);
 };
 
-export const cancelCommand: CommandFn<{ job: string }> = () => {
-  throw new Error('not implemented: cancelCommand');
+export const cancelCommand: CommandFn<{ job: string }, JobCommandDeps> = async (
+  flags,
+  _ctx,
+  deps
+) => {
+  const { api, io } = { ...defaultJobCommandDeps(), ...deps };
+  if (api.readJob(flags.job) === null) {
+    io.stderr.write(`[chreode] no such job: ${flags.job}\n`);
+    return 1;
+  }
+  const record = await api.cancelJob(flags.job);
+  io.stdout.write(`[chreode] job ${record.id} is ${record.state}\n`);
+  return 0;
 };
 
-export const jobsCommand: CommandFn<{ all?: boolean; json?: boolean }> = () => {
-  throw new Error('not implemented: jobsCommand');
+export const jobsCommand: CommandFn<{ all?: boolean; json?: boolean }, JobCommandDeps> = async (
+  flags,
+  _ctx,
+  deps
+) => {
+  const { api, io, cwd, root, now } = { ...defaultJobCommandDeps(), ...deps };
+  let list: JobRecord[];
+  if (flags.all) {
+    list = api.listJobs();
+  } else {
+    const here = cwd();
+    const tree = root(here);
+    list = api
+      .listJobs({ active: true })
+      .filter((j) => (tree === null ? j.cwd === here : root(j.cwd) === tree));
+  }
+  if (flags.json) {
+    io.stdout.write(JSON.stringify(list) + '\n');
+  } else if (list.length === 0) {
+    io.stdout.write('no jobs\n');
+  } else {
+    for (const j of list) {
+      const last = j.steps[j.steps.length - 1];
+      const tail = j.waitingFor ?? last?.label ?? null;
+      const fields = [j.id, j.kind, j.state, formatAge(now() - j.createdAt)];
+      if (tail !== null) fields.push(tail);
+      io.stdout.write(fields.join('  ') + '\n');
+    }
+  }
+  return 0;
 };

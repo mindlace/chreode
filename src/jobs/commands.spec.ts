@@ -1,7 +1,19 @@
 import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { JobRecord, JobsApi, StepResult, WatchIo } from '../scheduler/contract/index.js';
-import { exitCodeFor, lostMessage, pendingMessage, reportOf, watchToEnd } from './commands.js';
+import {
+  cancelCommand,
+  defaultJobCommandDeps,
+  exitCodeFor,
+  formatAge,
+  jobsCommand,
+  lostMessage,
+  pendingMessage,
+  reportOf,
+  waitCommand,
+  watchToEnd
+} from './commands.js';
+import type { JobCommandDeps } from './commands.js';
 
 function sink(): { stream: Writable; text(): string } {
   let text = '';
@@ -283,5 +295,289 @@ describe('watchToEnd', () => {
     await expect(watchToEnd('aaaaaaaa', { waitMs: null, json: null }, io(), api)).rejects.toThrow(
       'no such job'
     );
+  });
+});
+
+const ROOTS: Record<string, string | null> = {
+  '/w': '/w',
+  '/w/sub': '/w',
+  '/w/other': '/w',
+  '/w/nested': '/w/nested',
+  '/gone': null,
+  '/tmp/out': null
+};
+
+function deps(over: Partial<JobCommandDeps> = {}): JobCommandDeps & ReturnType<typeof io> {
+  const i = io();
+  return {
+    api: stubApi({}),
+    cwd: () => '/w/sub',
+    root: (dir) => ROOTS[dir] ?? null,
+    now: () => 10_000_000,
+    ...i,
+    io: i,
+    ...over
+  } as JobCommandDeps & ReturnType<typeof io>;
+}
+
+describe('waitCommand', () => {
+  it('writes the error and returns 1 for a bad --wait', async () => {
+    let reads = 0;
+    const d = deps({
+      api: stubApi({
+        readJob: () => {
+          reads++;
+          return job();
+        }
+      })
+    });
+    expect(await waitCommand({ job: 'aaaaaaaa', wait: 'soon' }, null, d)).toBe(1);
+    expect(d.err().startsWith('[chreode] ')).toBe(true);
+    expect(d.err()).toContain('soon');
+    expect(reads).toBe(0);
+  });
+
+  it('returns 1 with a message when the job does not exist', async () => {
+    const d = deps({ api: stubApi({ readJob: () => null }) });
+    expect(await waitCommand({ job: 'aaaaaaaa' }, null, d)).toBe(1);
+    expect(d.err()).toBe('[chreode] no such job: aaaaaaaa\n');
+  });
+
+  it('watches with no limit by default', async () => {
+    const limits: Array<number | null> = [];
+    const d = deps({
+      api: stubApi({
+        readJob: () => job(),
+        watchJob: async (_id, opts) => {
+          limits.push(opts.waitMs);
+          return job({ state: 'failed', exitCode: 3 });
+        }
+      })
+    });
+    expect(await waitCommand({ job: 'aaaaaaaa' }, null, d)).toBe(3);
+    expect(limits).toEqual([null]);
+  });
+
+  it('passes the parsed --wait as the limit', async () => {
+    const limits: Array<number | null> = [];
+    const d = deps({
+      api: stubApi({
+        readJob: () => job(),
+        watchJob: async (_id, opts) => {
+          limits.push(opts.waitMs);
+          return job();
+        }
+      })
+    });
+    expect(await waitCommand({ job: 'aaaaaaaa', wait: '2m' }, null, d)).toBe(0);
+    expect(limits).toEqual([120_000]);
+  });
+
+  it('prints the record as JSON with --json', async () => {
+    const record = job({ state: 'failed', exitCode: 2, steps: [step] });
+    const d = deps({ api: { ...watching(record), readJob: () => record } });
+    expect(await waitCommand({ job: 'aaaaaaaa', json: true }, null, d)).toBe(2);
+    expect(JSON.parse(d.out())).toEqual(record);
+  });
+
+  it('returns EXIT_PENDING and the pending message when the limit passes', async () => {
+    const running = job({ state: 'running', exitCode: null, waitingFor: 'memory is short' });
+    const d = deps({ api: { ...watching(running, ''), readJob: () => running } });
+    expect(await waitCommand({ job: 'aaaaaaaa', wait: '1s' }, null, d)).toBe(75);
+    expect(d.err()).toBe(pendingMessage(running) + '\n');
+  });
+});
+
+describe('cancelCommand', () => {
+  it('returns 1 with a message when the job does not exist', async () => {
+    let cancels = 0;
+    const d = deps({
+      api: stubApi({
+        readJob: () => null,
+        cancelJob: async () => {
+          cancels++;
+          return job();
+        }
+      })
+    });
+    expect(await cancelCommand({ job: 'aaaaaaaa' }, null, d)).toBe(1);
+    expect(d.err()).toBe('[chreode] no such job: aaaaaaaa\n');
+    expect(cancels).toBe(0);
+  });
+
+  it('writes the state after cancelling and returns 0', async () => {
+    const d = deps({
+      api: stubApi({
+        readJob: () => job({ state: 'running' }),
+        cancelJob: async () => job({ state: 'cancelled' })
+      })
+    });
+    expect(await cancelCommand({ job: 'aaaaaaaa' }, null, d)).toBe(0);
+    expect(d.out()).toBe('[chreode] job aaaaaaaa is cancelled\n');
+  });
+
+  it('writes the state it got when the job did not stop in time', async () => {
+    const d = deps({
+      api: stubApi({
+        readJob: () => job({ state: 'running' }),
+        cancelJob: async () => job({ state: 'running' })
+      })
+    });
+    expect(await cancelCommand({ job: 'aaaaaaaa' }, null, d)).toBe(0);
+    expect(d.out()).toBe('[chreode] job aaaaaaaa is running\n');
+  });
+});
+
+describe('formatAge', () => {
+  it.each([
+    [0, '0s'],
+    [59_999, '59s'],
+    [60_000, '1m'],
+    [3_599_999, '59m'],
+    [3_600_000, '1h'],
+    [86_399_999, '23h'],
+    [86_400_000, '1d'],
+    [-5, '0s']
+  ])('%i ms is %s', (ms, text) => expect(formatAge(ms)).toBe(text));
+});
+
+describe('jobsCommand', () => {
+  const s1 = job({ id: 's1', kind: 'signoff', cwd: '/w', state: 'running', createdAt: 9_000_000 });
+  const r1 = job({ id: 'r1', kind: 'run', cwd: '/w/other', state: 'queued', createdAt: 9_000_000 });
+  const n1 = job({
+    id: 'n1',
+    kind: 'check',
+    cwd: '/w/nested',
+    state: 'running',
+    createdAt: 9_000_000
+  });
+  const g1 = job({ id: 'g1', kind: 'run', cwd: '/gone', state: 'running', createdAt: 9_000_000 });
+  const f1 = job({ id: 'f1', kind: 'signoff', cwd: '/w', state: 'passed', createdAt: 9_000_000 });
+  const all = [s1, r1, n1, g1, f1];
+  const listing = (list: JobRecord[]) =>
+    stubApi({
+      listJobs: (opts) => (opts?.active ? list.filter((j) => j.state !== 'passed') : list)
+    });
+  const ids = (text: string) =>
+    text
+      .trim()
+      .split('\n')
+      .map((l) => l.split('  ')[0]);
+
+  it("typed in a subdirectory, lists the worktree's signoff and a run job from another subdirectory", async () => {
+    const d = deps({ api: listing(all) });
+    expect(await jobsCommand({}, null, d)).toBe(0);
+    expect(ids(d.out())).toEqual(expect.arrayContaining(['s1', 'r1']));
+  });
+
+  it("leaves out a nested worktree's job and a job whose cwd has no root", async () => {
+    const d = deps({ api: listing(all) });
+    await jobsCommand({}, null, d);
+    expect(ids(d.out())).toEqual(['s1', 'r1']);
+  });
+
+  it('asks listJobs for active jobs only', async () => {
+    const calls: unknown[] = [];
+    const d = deps({
+      api: stubApi({
+        listJobs: (opts) => {
+          calls.push(opts);
+          return [];
+        }
+      })
+    });
+    await jobsCommand({}, null, d);
+    expect(calls).toEqual([{ active: true }]);
+  });
+
+  it('outside a checkout, matches by cwd', async () => {
+    const out = job({ id: 'o1', kind: 'run', cwd: '/tmp/out', state: 'running' });
+    const d = deps({ api: listing([...all, out]), cwd: () => '/tmp/out' });
+    await jobsCommand({}, null, d);
+    expect(ids(d.out())).toEqual(['o1']);
+  });
+
+  it('--all lists every job and calls root for nothing', async () => {
+    const calls: unknown[] = [];
+    const roots: string[] = [];
+    let cwds = 0;
+    const d = deps({
+      api: stubApi({
+        listJobs: (opts) => {
+          calls.push(opts);
+          return all;
+        }
+      }),
+      root: (dir) => {
+        roots.push(dir);
+        return null;
+      },
+      cwd: () => {
+        cwds++;
+        return '/w/sub';
+      }
+    });
+    await jobsCommand({ all: true }, null, d);
+    expect(calls).toEqual([undefined]);
+    expect(roots).toEqual([]);
+    expect(cwds).toBe(0);
+    expect(ids(d.out())).toEqual(['s1', 'r1', 'n1', 'g1', 'f1']);
+  });
+
+  it('writes id, kind, state, age and waitingFor', async () => {
+    const j = job({
+      id: 's1',
+      state: 'running',
+      cwd: '/w',
+      createdAt: 10_000_000 - 125_000,
+      waitingFor: 'memory is short'
+    });
+    const d = deps({ api: listing([j]) });
+    await jobsCommand({}, null, d);
+    expect(d.out()).toBe('s1  signoff  running  2m  memory is short\n');
+  });
+
+  it('writes the label of the last finished step when nothing is waited for', async () => {
+    const j = job({
+      id: 's1',
+      state: 'running',
+      cwd: '/w',
+      createdAt: 10_000_000 - 125_000,
+      steps: [step, { ...step, label: 'test' }]
+    });
+    const d = deps({ api: listing([j]) });
+    await jobsCommand({}, null, d);
+    expect(d.out()).toBe('s1  signoff  running  2m  test\n');
+  });
+
+  it('ends the line after the age when there is neither', async () => {
+    const j = job({ id: 's1', state: 'running', cwd: '/w', createdAt: 10_000_000 - 125_000 });
+    const d = deps({ api: listing([j]) });
+    await jobsCommand({}, null, d);
+    expect(d.out()).toBe('s1  signoff  running  2m\n');
+  });
+
+  it('writes the list as a JSON array with --json', async () => {
+    const d = deps({ api: listing(all) });
+    expect(await jobsCommand({ json: true }, null, d)).toBe(0);
+    expect(JSON.parse(d.out())).toEqual([s1, r1]);
+  });
+
+  it('writes "no jobs" when there are none', async () => {
+    const d = deps({ api: listing([]) });
+    expect(await jobsCommand({}, null, d)).toBe(0);
+    expect(d.out()).toBe('no jobs\n');
+  });
+
+  it('writes [] with --json when there are none', async () => {
+    const d = deps({ api: listing([]) });
+    expect(await jobsCommand({ json: true }, null, d)).toBe(0);
+    expect(d.out()).toBe('[]\n');
+  });
+});
+
+describe('default root', () => {
+  it('gives null for a directory that does not exist', () => {
+    expect(defaultJobCommandDeps().root('/no/such/dir')).toBeNull();
   });
 });
