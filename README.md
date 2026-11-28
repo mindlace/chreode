@@ -14,7 +14,9 @@ whether the feedback it receives is **deterministic, selective, and
 unavoidable**:
 
 - **Deterministic** — the same change gets the same verdict, every time, on
-  any machine. No "it passed when I re-ran it".
+  any machine. No "it passed when I re-ran it". One exception: a step that
+  failed alongside other work is rerun once alone, and a pass is recorded as a
+  flake.
 - **Selective** — the feedback discriminates: a change that weakens the
   codebase fails, and says why, in terms the agent can act on.
 - **Unavoidable** — the agent cannot route around it: no wrapping the gate in
@@ -43,14 +45,29 @@ Add `chreode.config.ts` at the repo root (see below), then:
 ```bash
 npx chreode signoff            # merge origin/main, run what changed, push, post the status
 npx chreode signoff --dry-run  # merge, then print the plan and stop
+npx chreode check              # run the steps your changes need, without merging or pushing
+npx chreode run -- <command>   # run one heavy command through the test queue
+npx chreode wait <job>         # watch a job again; its stored output is printed from the start
+npx chreode cancel <job>       # cancel a job
+npx chreode jobs               # this worktree's active jobs; --all lists every job
+npx chreode status             # what is running and what is waiting, with each wait reason
 npx chreode protect            # require the status on main (idempotent); --dry-run previews
 npx chreode flake-report       # report logged flakes to GitHub issues (signoff does this itself)
 npx chreode burn-in --base <sha> --head <sha>  # run changed test files N times, retries off
 npx chreode timing-check        # fail on timing crutches the branch adds to tests
+npx chreode install             # set a repo up: wrap-scripts, hook install, then protect
+npx chreode wrap-scripts        # send package.json scripts that run a mediated program through the queue
+npx chreode hook install        # add the chreode hooks to .claude/settings.json
+npx chreode hook                # the hook itself; Claude Code runs it
+npx chreode scheduler report    # throughput, waits and reruns, from the scheduler's log
+npx chreode scheduler replay --policy <name>  # compare a policy with the recorded decisions
+npx chreode scheduler stop      # stop the scheduler
 ```
 
 Wire them into `package.json` as `"signoff": "chreode signoff"` and
 `"branch-protection": "chreode protect"`. Run signoff instead of pushing: it pushes for you.
+Signoff is a job: the command submits it and watches it, and the work carries on if the
+command is killed.
 
 ### `chreode signoff`
 
@@ -65,31 +82,39 @@ Wire them into `package.json` as `"signoff": "chreode signoff"` and
    matching rule; a path no rule matches fires every trigger, unless it is a version-only
    `package.json` / `package-lock.json` bump, which fires `versionBumpTriggers`) → steps
    (`when`, `if`, `--skip`, `supersededBy`). The plan and every skipped step's reason are printed.
-5. **Run** the steps in order under one machine-wide lock shared by every chreode repo on the
-   machine. Each step runs in its own process group with a hard timeout; policed steps fail
-   on unexpected stderr. Children see `CHREODE_SIGNOFF=1`.
+5. **Run** the steps in order. Each step waits for a grant from the machine's scheduler,
+   which runs work from every chreode repo side by side when the machine can carry it. A
+   step that fails alongside other work is rerun once alone. Each step runs in its own
+   process group with a hard timeout; policed steps fail on unexpected stderr. Children see
+   `CHREODE_SIGNOFF=1`.
 6. **Tail**: refuse if the steps changed the checkout; push; post `<statusContext>` = success
    naming the signer and disclosing any `--skip`'d steps, stderr waived by `--allow-stderr`,
    and `base=<ref>` for `--base`; write the note. A partial run (any of those three) writes
    no note, so it never becomes the incremental base: the next signoff diffs from the last
    full one and re-plans what was skipped.
 
-| Flag              | Env                      | Effect                                                                                                                       |
-| ----------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `--full`          | `CHREODE_FULL=1`         | Ignore the incremental base; run every step                                                                                  |
-| `--dry-run`       |                          | Merge and run `afterMerge`, then print the plan and stop without running steps; add `--no-merge` for a side-effect-free look |
-| `--no-merge`      | `CHREODE_NO_MERGE=1`     | Do not merge `origin/<baseBranch>` first                                                                                     |
-| `--no-push`       | `CHREODE_NO_PUSH=1`      | Do not push (the commit must already be on origin)                                                                           |
-| `--allow-stderr`  | `CHREODE_ALLOW_STDERR=1` | Downgrade policed stderr to a warning (named in the status; no note)                                                         |
-| `--base <ref>`    |                          | Diff from this ref (named in the status; no note)                                                                            |
-| `--skip <label>`  |                          | Skip a planned step (repeatable; named in the status; no note)                                                               |
-| `--config <path>` |                          | Config file (default `<repo root>/chreode.config.ts`)                                                                        |
+| Flag                | Env                      | Effect                                                                                                                       |
+| ------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--full`            | `CHREODE_FULL=1`         | Ignore the incremental base; run every step                                                                                  |
+| `--dry-run`         |                          | Merge and run `afterMerge`, then print the plan and stop without running steps; add `--no-merge` for a side-effect-free look |
+| `--no-merge`        | `CHREODE_NO_MERGE=1`     | Do not merge `origin/<baseBranch>` first                                                                                     |
+| `--no-push`         | `CHREODE_NO_PUSH=1`      | Do not push (the commit must already be on origin)                                                                           |
+| `--allow-stderr`    | `CHREODE_ALLOW_STDERR=1` | Downgrade policed stderr to a warning (named in the status; no note)                                                         |
+| `--base <ref>`      |                          | Diff from this ref (named in the status; no note)                                                                            |
+| `--skip <label>`    |                          | Skip a planned step (repeatable; named in the status; no note)                                                               |
+| `--config <path>`   |                          | Config file (default `<repo root>/chreode.config.ts`)                                                                        |
+| `--json`            |                          | Print the run report as JSON: the exit code and one result per step                                                          |
+| `--wait <duration>` |                          | Stop watching after this long (`30s`, `5m`, `2h`, `1d`) and exit `75`; the job carries on                                    |
+| `--no-detach`       |                          | Do the work in this process instead of submitting a job                                                                      |
 
-Exit codes: `0` signed off, already signed off, or dry run; `1` anything else.
+Exit codes: `0` signed off, already signed off, or dry run; `75` still pending when `--wait`
+ran out; `130` cancelled; `1` anything else, a lost job included.
 
-The lock lives at `$TMPDIR/chreode-signoff.lock`. A waiter logs once and polls for up to an
-hour; a lock whose holder died goes stale after 30 s and is stolen. `CHREODE_LOCK_PATH`
-overrides the path (for test isolation only).
+The scheduler holds the lock at `$TMPDIR/chreode-signoff.lock` while it lives. A run that
+cannot reach a scheduler takes the same lock and runs its steps one at a time, waiting up to
+an hour. `CHREODE_LOCK_PATH` moves the lock and, set by itself, also turns the scheduler off;
+it is for test isolation only. `CHREODE_NO_SCHEDULER=1` and a set `CI` turn the scheduler off
+as well. The rest is in [docs/scheduler.md](docs/scheduler.md).
 
 ### `chreode protect`
 
@@ -99,11 +124,19 @@ the repo to squash-only merges that delete head branches. Override either payloa
 `protection` in the config. `--repo owner/name` targets another repo; `--dry-run` prints the
 payloads.
 
+## Test queue
+
+Every chreode repo on the machine shares one scheduler. `signoff`, `check` and `run` submit
+jobs to it, and it runs their steps side by side when the machine can carry them. Setting a
+repo up, the commands, tuning, and what to do when it goes wrong are in
+[docs/scheduler.md](docs/scheduler.md).
+
 ## Flakes
 
-A test that fails and then passes on retry is a flake, and a flake is a bug. chreode records
-each one, files it as a GitHub issue, and fails signoff when the same flake keeps coming back.
-The doctrine and the fix playbook are in [docs/flakes.md](docs/flakes.md).
+A test that fails and then passes on retry is a flake, and a flake is a bug. So is a step
+that fails alongside other work and passes when rerun alone. chreode records each one, files
+it as a GitHub issue, and fails signoff when the same flake keeps coming back. The doctrine
+and the fix playbook are in [docs/flakes.md](docs/flakes.md).
 
 **1. Record.** Give your runners at least one retry locally and register the reporters. They record only
 tests that pass on a retry, so with retries off nothing is recorded. Both take
@@ -265,11 +298,16 @@ export default defineConfig({
       label: 'test:e2e',
       run: 'npm run test:e2e',
       when: ['e2e'],
+      holds: ['port:4173'],
       policeStderr: true,
       timeoutMs: 15 * 60_000
     }
   ],
   afterMerge: 'npm ci', // not `npm install`: see below
+  mediate: [
+    { match: 'tsc', use: 'npm run typecheck' },
+    { match: 'vitest', use: 'npm run test:unit -- <files>' }
+  ],
   stderrAllowlist: [{ pattern: /^\[WebServer\] /, reason: 'Playwright echoes the preview server' }]
 });
 ```
@@ -290,20 +328,27 @@ ignores the distinction.
 
 **Steps** run in config order.
 
-| Field          | Type                        | Meaning                                                                |
-| -------------- | --------------------------- | ---------------------------------------------------------------------- |
-| `label`        | string                      | Unique, no whitespace. Used by `--skip`, the note and the status.      |
-| `run`          | `string \| (ctx) => string` | Shell command. `ctx` is `{ base, head, paths, triggers, isWorktree }`. |
-| `when`         | string[]                    | Planned if any listed trigger fired.                                   |
-| `if`           | `(ctx) => boolean`          | Extra predicate, e.g. only in a worktree.                              |
-| `supersededBy` | string[]                    | Dropped when any listed step will also run.                            |
-| `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                   |
-| `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                      |
+| Field          | Type                        | Meaning                                                                                        |
+| -------------- | --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `label`        | string                      | Unique, no whitespace. Used by `--skip`, the note and the status.                              |
+| `run`          | `string \| (ctx) => string` | Shell command. `ctx` is `{ base, head, paths, triggers, isWorktree }`.                         |
+| `when`         | string[]                    | Planned if any listed trigger fired.                                                           |
+| `if`           | `(ctx) => boolean`          | Extra predicate, e.g. only in a worktree.                                                      |
+| `supersededBy` | string[]                    | Dropped when any listed step will also run.                                                    |
+| `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                                           |
+| `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                                              |
+| `holds`        | string[]                    | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together. |
 
 **`afterMerge`** runs only when merging `origin/<baseBranch>` changed the branch. It must
 leave the checkout clean (signoff refuses to run otherwise), so use `npm ci`, which installs
 exactly the lockfile, rather than `npm install`, which can rewrite it.
 **`stderrAllowlist`** entries need a `reason`: allowlisting noise is a reviewed decision.
+
+**`mediate`** lists the heavy programs an agent must not start directly. Each entry is
+`{ match, use }`: `match` is a program name or `npm run <script>`, and `use` is the command
+the refusal names. `chreode install` wraps the `package.json` scripts that run a listed
+program and installs the hook that refuses the rest; see
+[docs/scheduler.md](docs/scheduler.md). A duplicate `match` is a load error.
 
 **Pin vitest's `reporters`** in any project whose test steps police stderr. With no
 `reporters` set, vitest picks its `agent` reporter whenever it detects an AI agent (`AI_AGENT`,
