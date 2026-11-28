@@ -98,7 +98,7 @@ export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</co
   <section id="sec-detach">
     <h2>Submit and watch</h2>
     <pre><code data-lang="ts">export function runsInline(flags: JobFlags, ctx: RunContext | null, env: NodeJS.ProcessEnv): boolean;
-export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv): string[];
+export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv, cwd: string): string[];
 export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps): Promise&lt;number | 'inline'&gt;;</code></pre>
     <ul>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> first asks <code>runsInline</code>.</li>
@@ -115,6 +115,9 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
         <li>It removes <code>--wait</code> with its value, in both the <code>--wait 5m</code> and <code>--wait=5m</code> forms.</li>
         <li>It leaves everything from a <code>--</code> onward untouched.</li>
         <li>For <code>signoff</code>, it appends the flag of each environment form that is set and whose flag is absent.</li>
+        <li>For <code>signoff</code> and <code>check</code>, it makes the value of <code>--config</code> an absolute path, resolved against <code>cwd</code>, in both the <code>--config path</code> and <code>--config=path</code> forms. A value that is already absolute is kept as it is.</li>
+        <li><code>cwd</code> is the directory the command was typed in. A job runner starts in the repository root, so a relative path left as typed would name a different file there than it does when the command runs in its own process.</li>
+        <li>Two invocations that name the same config file from different directories therefore have the same <code>argv</code>, and the second joins the first's job.</li>
       </ul>
       <table id="tbl-env-forms">
         <caption>Signoff environment forms and the flag each becomes</caption>
@@ -145,7 +148,7 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
         <li>A refusal is the user's to resolve: another signoff or check is active in this worktree. Any other failure to submit is chreode's own, and it never fails a run by itself.</li>
         <li>A failure of <code>deps.watchToEnd</code> is not a failure to submit. The job exists by then, so the command never runs the work a second time.</li>
         <li>A command that runs inline after a failed submission opens its session as usual. If the scheduler directory is unusable for the session too, the session falls back to serial running by its own rules.</li>
-        <li>The spec's <code>argv</code> is <code>jobArgv</code> of <code>deps.argv</code>.</li>
+        <li>The spec's <code>argv</code> is <code>jobArgv</code> of <code>deps.argv</code>, with <code>deps.env</code> and <code>deps.cwd()</code>.</li>
         <li>For <code>signoff</code> and <code>check</code>, the spec's <code>cwd</code> is the repository root and its <code>head</code> is <code>git rev-parse HEAD</code>.</li>
         <li>For <code>run</code>, the spec's <code>cwd</code> is <code>deps.cwd()</code> and its <code>head</code> is null.</li>
         <li>The spec's <code>env</code> is <code>deps.env</code>.</li>
@@ -295,6 +298,7 @@ nothing waiting</code></pre>
       <li><code>runsInline</code> with <code>CI</code> set to <code>true</code> and no scheduler directory is true.</li>
       <li><code>run</code> with <code>CHREODE_GRANT</code> set starts its command without a new process group; without it, with one.</li>
       <li><code>runsInline</code>, including a disabled scheduler, and <code>jobArgv</code>, including both <code>--wait</code> forms, arguments after <code>--</code>, and each environment form.</li>
+      <li><code>jobArgv</code> with <code>--config</code>: a relative value in each of its two forms becomes absolute against <code>cwd</code>, for <code>signoff</code> and for <code>check</code>; an absolute value is unchanged; a <code>--config</code> after <code>--</code> is untouched.</li>
       <li><code>submitAndWatch</code> with <code>memoryJobs</code> and a fake <code>watchToEnd</code>: a new job, a join, a refusal that returns 1, a bad <code>--wait</code>, the spec built for each kind.</li>
       <li><code>submitAndWatch</code> with <code>memoryJobs({ failSubmit })</code>: it writes the "could not create a job" line and gives <code>inline</code>.</li>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> with a failing submission does its work inline and returns that work's exit code.</li>
