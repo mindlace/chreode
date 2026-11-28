@@ -381,4 +381,57 @@ describe('memoryJobs', () => {
     expect(ids({ cwd: '/repo', active: true })).toEqual(['00000003']);
     expect(ids({ cwd: '/re' })).toEqual([]);
   });
+
+  it('watchJob resolves at once with the job as it is when its signal aborts', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    let done = false;
+    const watching = jobs
+      .watchJob('00000001', { ...watch, signal: controller.signal })
+      .then((record) => {
+        done = true;
+        return record;
+      });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    controller.abort();
+    const record = await watching;
+    expect(done).toBe(true);
+    expect(record).toMatchObject({ id: '00000001', state: 'running' });
+    expect(jobs.readJob('00000001')?.state).toBe('running');
+  });
+
+  it('watchJob with a signal that has already aborted resolves at once', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    controller.abort();
+    const record = await jobs.watchJob('00000001', { ...watch, signal: controller.signal });
+    expect(record).toMatchObject({ id: '00000001', state: 'running' });
+  });
+
+  it('a watcher resolved by its signal is not resolved again and other watchers still are', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    const aborted = jobs.watchJob('00000001', { ...watch, signal: controller.signal });
+    const other = jobs.watchJob('00000001', watch);
+    controller.abort();
+    expect((await aborted).state).toBe('running');
+    jobs.finish('00000001', { state: 'passed', exitCode: 0, finishedAt: 5 });
+    expect((await other).state).toBe('passed');
+    expect((await aborted).state).toBe('running');
+    controller.abort();
+  });
+
+  it('a signal that has not aborted does not stop finish from resolving the watcher', async () => {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const controller = new AbortController();
+    const watching = jobs.watchJob('00000001', { ...watch, signal: controller.signal });
+    jobs.finish('00000001', { state: 'passed', exitCode: 0 });
+    expect((await watching).state).toBe('passed');
+    controller.abort();
+  });
 });
