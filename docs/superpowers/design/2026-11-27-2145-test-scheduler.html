@@ -183,7 +183,7 @@
 
     <section id="sec-sub-adoption">
       <h3><code>adoption</code></h3>
-      <p>chreode's own repo uses the scheduler: the gate in its vitest config, an end-to-end test against a real scheduler process, the README and a <code>docs/scheduler.md</code> guide, and the core spec's "machine-serialized" passage brought up to date.</p>
+      <p>chreode's own repo uses the scheduler: the gate in its vitest config, an end-to-end test against a real scheduler process, a <code>docs/scheduler.md</code> guide, and the README, <code>docs/flakes.md</code> and the core spec brought up to date wherever they describe the lock, signoff's exit codes or what a flake is.</p>
       <p>Needs the real implementation of every row, S1 to S15.</p>
     </section>
 
@@ -233,7 +233,7 @@
         <tr><th scope="row"><code>test/**</code></th><td>Not read by the composer. An earlier survey reports that the signoff integration test isolates itself with <code>CHREODE_LOCK_PATH</code>; S7 keeps that variable working.</td></tr>
         <tr><th scope="row"><code>chreode.config.ts</code>, <code>vitest.config.ts</code></th><td>Read by the composer; changed by <code>adoption</code>.</td></tr>
         <tr><th scope="row"><code>.github/workflows/publish.yml</code></th><td>Read by the composer; unchanged, since nothing native is built.</td></tr>
-        <tr><th scope="row"><code>docs/**</code>, <code>README.md</code></th><td>The core spec's lock passages read by grep; updated by <code>adoption</code>. Plans excluded as history.</td></tr>
+        <tr><th scope="row"><code>docs/**</code>, <code>README.md</code></th><td>The core spec's lock passages read by grep; the README and <code>docs/flakes.md</code> read in full. All three are updated by <code>adoption</code>, passage by passage. Plans excluded as history.</td></tr>
         <tr><th scope="row">Tooling config (<code>eslint</code>, <code>tsconfig*</code>, <code>.prettierrc</code>, <code>.uptodate.json</code>)</th><td>Excluded: unchanged.</td></tr>
         <tr><th scope="row">planafoot's slot semaphore and hooks</th><td>Outside this repo. Reported by a survey and used as testimony about what failed, not as code to port.</td></tr>
       </tbody>
@@ -1349,7 +1349,7 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
         <tr><th scope="row">telemetry</th><td><code>src/reporters/**</code>, <code>src/telemetry/**</code></td></tr>
         <tr><th scope="row">hook</th><td><code>src/hook/**</code></td></tr>
         <tr><th scope="row">install</th><td><code>src/install/**</code></td></tr>
-        <tr><th scope="row">adoption</th><td><code>vitest.config.ts</code>, <code>chreode.config.ts</code>, <code>test/integration/**</code>, <code>test/fixtures/scheduler/**</code>, <code>README.md</code>, <code>docs/scheduler.md</code>, <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code></td></tr>
+        <tr><th scope="row">adoption</th><td><code>vitest.config.ts</code>, <code>chreode.config.ts</code>, <code>test/integration/**</code>, <code>test/fixtures/scheduler/**</code>, <code>README.md</code>, <code>docs/scheduler.md</code>, <code>docs/flakes.md</code>, <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code></td></tr>
       </tbody>
     </table>
     <ul>

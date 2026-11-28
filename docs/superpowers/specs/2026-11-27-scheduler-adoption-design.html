@@ -17,7 +17,7 @@
   <section id="sec-charter">
     <h2>Charter</h2>
     <p>This unit runs last, when every row has a real implementation. It is the first place the parts meet.</p>
-    <p>It writes <code>test/integration/**</code>, <code>test/fixtures/scheduler/**</code>, <code>vitest.config.ts</code>, <code>chreode.config.ts</code>, <code>README.md</code>, <code>docs/scheduler.md</code> and <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code>.</p>
+    <p>It writes <code>test/integration/**</code>, <code>test/fixtures/scheduler/**</code>, <code>vitest.config.ts</code>, <code>chreode.config.ts</code>, <code>README.md</code>, <code>docs/scheduler.md</code>, <code>docs/flakes.md</code> and <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code>.</p>
     <p>A defect it finds in another unit's code is raised as a question, not patched here.</p>
   </section>
 
@@ -134,7 +134,41 @@ if (existsSync(built)) {
         <li>The new commands join its command list.</li>
         <li>A short "Test queue" section links to the guide.</li>
         <li>The new config keys, <code>holds</code> and <code>mediate</code>, join its config reference.</li>
+        <li>Each passage below is rewritten to say what is true now. The text states the present; it does not narrate the change.</li>
+        <li>After the rewrite, no sentence of the README says that steps run under one lock, or that signoff has only two exit codes.</li>
       </ul>
+      <table id="tbl-readme-passages">
+        <caption>Passages of the README to rewrite</caption>
+        <thead><tr><th scope="col">Passage</th><th scope="col">Now says</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">'No "it passed when I re-ran it"' under "Why this exists"</th><td>One exception: a step that failed alongside other work is rerun once alone, and a pass is recorded as a flake.</td></tr>
+          <tr><th scope="row">The sentence telling the reader to wire <code>signoff</code> into <code>package.json</code></th><td>Also that signoff is a job: the command submits it and watches it, and the work carries on if the command is killed.</td></tr>
+          <tr><th scope="row">Step 5, "Run", of <code>chreode signoff</code></th><td>Each step waits for a grant from the machine's scheduler, which runs work from every chreode repo side by side when the machine can carry it. A step that fails alongside other work is rerun once alone. The process group, the hard timeout, stderr policing and <code>CHREODE_SIGNOFF=1</code> stay as written.</td></tr>
+          <tr><th scope="row">The flag table of <code>chreode signoff</code></th><td>Gains <code>--json</code>, <code>--wait &lt;duration&gt;</code> and <code>--no-detach</code>.</td></tr>
+          <tr><th scope="row">"Exit codes"</th><td><code>0</code> signed off, already signed off, or dry run; <code>75</code> still pending when <code>--wait</code> ran out; <code>130</code> cancelled; <code>1</code> anything else, a lost job included.</td></tr>
+          <tr><th scope="row">The paragraph that begins "The lock lives at"</th><td>The scheduler holds the lock at <code>$TMPDIR/chreode-signoff.lock</code> while it lives. A run that cannot reach a scheduler takes the same lock and runs its steps one at a time, waiting up to an hour. <code>CHREODE_LOCK_PATH</code> moves the lock and, set by itself, also turns the scheduler off; it is for test isolation only. <code>CHREODE_NO_SCHEDULER=1</code> and a set <code>CI</code> turn the scheduler off as well. The paragraph links to the guide for the rest.</td></tr>
+          <tr><th scope="row">The opening paragraph of "Flakes"</th><td>Adds the second kind of flake: a step that fails alongside other work and passes when rerun alone. It links to <code>docs/flakes.md</code>.</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section id="sec-flakes-doc">
+      <h3><code>docs/flakes.md</code></h3>
+      <p>The flake doctrine gains the load flake, so the guide's link leads to text that describes it. The playbook, the triage steps and the table of root-cause classes are not changed.</p>
+      <ul>
+        <li>The opening paragraph names both kinds of flake: a test that passes on a retry, and a step that fails alongside other work and passes alone.</li>
+        <li>"The machinery" gains a paragraph headed "Load flakes", placed after "Telemetry". The points below are its content.</li>
+        <li>A step that fails or times out while other work was running is rerun once alone. If the rerun passes, the step passes and the failure is recorded as a flake.</li>
+        <li>When the reporters recorded which tests failed in the first attempt, each of those tests gets a flake event of its usual kind, so it joins that test's existing issue.</li>
+        <li>When they recorded none, one event is written for the step. Its issue has the title below.</li>
+        <li>These events go to the same <code>.chreode/flakes.jsonl</code>, and the ledger and escalation treat them like any other flake.</li>
+        <li>A load flake needs no retry setting in the runner. It is recorded only when the repo has a <code>flakes</code> block.</li>
+        <li><code>chreode check</code> records these events too. It files nothing; the next signoff or <code>chreode flake-report</code> does.</li>
+        <li>A step that fails when it ran alone is never rerun.</li>
+        <li>The paragraph links to <code>docs/scheduler.md</code> for the scheduler itself.</li>
+        <li>The "Telemetry" paragraph's sentences about retries are scoped to retry flakes, so they do not deny the load flake.</li>
+        <li>The playbook's paragraph on scattered timeouts gains one sentence: a load flake is the same machine pressure, seen by chreode, and its issue is triaged the same way.</li>
+      </ul>
+      <pre><code data-lang="text">flake(load): &lt;step label&gt; › failed under load, passed alone</code></pre>
     </section>
     <section id="sec-core-spec">
       <h3>The core spec</h3>
@@ -154,9 +188,6 @@ if (existsSync(built)) {
         </tbody>
       </table>
     </section>
-    <ul>
-      <li><code>docs/flakes.md</code> is not in this unit's write set.</li>
-    </ul>
   </section>
 
   <section id="sec-tests">
