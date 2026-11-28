@@ -72,12 +72,12 @@ describe('defaultJobsDeps', () => {
     expect(pidAlive(2 ** 30)).toBe(false);
   });
 
-  it('startOf gives a time not later than now for this process, and null for no process', () => {
+  it('startOf reads this process start as UTC, and gives null for no process', () => {
     const { startOf } = defaultJobsDeps();
+    const expected = Date.now() - process.uptime() * 1000;
     const mine = startOf(process.pid);
     expect(typeof mine).toBe('number');
-    expect(Number.isFinite(mine)).toBe(true);
-    expect(mine!).toBeLessThanOrEqual(Date.now());
+    expect(Math.abs(mine! - expected)).toBeLessThanOrEqual(mod.START_SLACK_MS);
     expect(startOf(2 ** 30)).toBeNull();
   });
 
@@ -114,6 +114,15 @@ describe('defaultJobsDeps', () => {
     const path = join(dir, 'submit');
     const lock = defaultJobsDeps().lock;
     const releaseFirst = await lock(path).acquire();
+    const realSetTimeout = globalThis.setTimeout;
+    let sawWait!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      sawWait = resolve;
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) => {
+      if (ms === mod.SUBMIT_LOCK_POLL_MS) sawWait();
+      return realSetTimeout(handler, ms);
+    }) as unknown as typeof setTimeout);
     const spies = [
       vi.spyOn(process.stdout, 'write'),
       vi.spyOn(process.stderr, 'write'),
@@ -121,6 +130,7 @@ describe('defaultJobsDeps', () => {
       vi.spyOn(console, 'error')
     ];
     const second = lock(path).acquire();
+    await waiting;
     await releaseFirst();
     const releaseSecond = await second;
     await releaseSecond();
