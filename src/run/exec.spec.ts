@@ -54,4 +54,37 @@ describe('runShell', () => {
     await runShell('exit 0', process.env, () => {}, signals);
     expect(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM')).toBe(0);
   });
+
+  describe('with ownGroup false', () => {
+    it("keeps the command in the caller's process group", async () => {
+      const out = scratch();
+      const pids: number[] = [];
+      await runShell(
+        `echo $$ $(ps -o pgid= -p $$) $(ps -o pgid= -p ${process.pid}) > ${out}`,
+        process.env,
+        (pid) => void pids.push(pid),
+        undefined,
+        false
+      );
+      const [pid, pgid, callerPgid] = readFileSync(out, 'utf8').trim().split(/\s+/).map(Number);
+      expect(pids).toEqual([pid]);
+      expect(pgid).toBe(callerPgid);
+      expect(pgid).not.toBe(pid);
+    });
+
+    it('forwards a signal from the injected source to the command, and leaves no listener on it', async () => {
+      const signals = new EventEmitter();
+      // exec: the shell becomes sleep, so the one process signalled is the whole command.
+      const pending = runShell(
+        'exec sleep 30',
+        process.env,
+        () => void setImmediate(() => signals.emit('SIGINT')),
+        signals,
+        false
+      );
+      await expect(pending).rejects.toThrow(/killed by SIGTERM/);
+      expect(signals.listenerCount('SIGINT')).toBe(0);
+      expect(signals.listenerCount('SIGTERM')).toBe(0);
+    });
+  });
 });

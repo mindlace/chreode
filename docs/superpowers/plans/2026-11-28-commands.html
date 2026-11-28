@@ -197,8 +197,11 @@ settling   waiting for the machine to settle</code></pre>
         <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
         <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
         <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
       </ul>
     </section>
@@ -517,6 +520,7 @@ export interface JobSpec {
 export interface WatchOptions {
   waitMs: number | null;
   out: NodeJS.WritableStream;
+  signal?: AbortSignal;
 }
 
 export interface RunContext {
@@ -566,7 +570,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
         <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
         <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
-        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
         <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
         <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
         <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
@@ -575,10 +579,11 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
       </dl>
       <ul>
-        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code>, <code>runner.pid</code> and <code>runner.start</code> (S11).</li>
         <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
         <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
         <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>The job runner writes the time its own process started to <code>runner.start</code>, once, before it first writes <code>job.json</code>. It is the only writer of that file, and writes none where that time cannot be read.</li>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
@@ -595,12 +600,20 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
         <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
         <li>A signoff cancelled before its tail begins never pushes or posts.</li>
         <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
-        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A reader that finds an active job whose runner is gone reports it as <code>lost</code>. The runner is gone in three cases.
+          <ul>
+            <li>No process has its <code>runnerPid</code>.</li>
+            <li>The process that has its <code>runnerPid</code> did not start at the time in <code>runner.start</code>: the number now belongs to another process.</li>
+            <li>The record still reads <code>queued</code> five minutes after the job was created.</li>
+          </ul>
+        </li>
         <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
@@ -714,7 +727,7 @@ git commit -m "feat(commands): decide inline runs and build job arguments"</code
           <li><strong>builds the run spec from the typed directory</strong>: kind <code>run</code>, <code>argv ['--', 'npm', 'test']</code> gives <code>cwd '/repo/pkg'</code>, <code>head null</code>, that <code>argv</code>, and makes no <code>exec</code> call.</li>
           <li><strong>passes the environment to the job</strong>: spy on <code>jobs.submitJob</code>; the spec's <code>env</code> is <code>deps.env</code>.</li>
           <li><strong>says so when it joins</strong>: submit the same signoff twice; the second writes <code>"[chreode] joined job &lt;id&gt;, already running\n"</code> and watches the same id.</li>
-          <li><strong>returns 1 on a refusal</strong>: submit a signoff, then a check from the same <code>cwd</code>; the second resolves 1, <code>err</code> ends with <code>"[chreode] "</code> + the <code>JobRefused</code> message + a newline (the prefix is not doubled when the message already has it), and <code>watched</code> has one entry.</li>
+          <li><strong>returns 1 on a refusal</strong>: submit a signoff, then a check from the same <code>cwd</code>; the second resolves 1, <code>err</code> ends with <code>"[chreode] "</code> + the <code>JobRefused</code> message + a newline (the message itself comes without the prefix), and <code>watched</code> has one entry.</li>
           <li><strong>reads --wait</strong>: flags <code>{ wait: '5m' }</code> gives <code>waitMs 300000</code> and <code>json null</code>.</li>
           <li><strong>rejects a bad --wait before submitting</strong>: flags <code>{ wait: 'soon' }</code> resolves 1, <code>err</code> starts with <code>[chreode] </code> and contains <code>soon</code>, and <code>jobs.listJobs()</code> is empty.</li>
           <li><strong>gives inline when no job can be created</strong>: <code>jobs: memoryJobs({ failSubmit: new Error('disk full') })</code> resolves <code>'inline'</code>; <code>err</code> equals <code>"[chreode] could not create a job (disk full); running in this process instead\n"</code>; <code>watched</code> is empty.</li>
@@ -999,6 +1012,46 @@ export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;</code></pre>
       <li id="t7-s6"><input type="checkbox"> Commit.
         <pre><code data-lang="sh">git add src/run-command/index.ts src/run-command/index.spec.ts
 git commit -m "feat(run): run one command under the scheduler"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-8">
+    <h2>Task 8: bring <code>jobArgv</code> and <code>run</code> into line with the spec</h2>
+    <p>The spec's <code>sec-detach</code>, <code>sec-job-argv</code>, <code>sec-submit-watch</code>, <code>sec-run</code> and <code>sec-tests</code> are the authority for this task; where an earlier task's text differs from them, they govern. Read them from the package worktree.</p>
+    <ul>
+      <li>Modify: <code>src/signoff/command.ts</code>, <code>src/signoff/command.spec.ts</code>, <code>src/run-command/index.ts</code>, <code>src/run-command/index.spec.ts</code></li>
+    </ul>
+    <ul>
+      <li>Produces: <code>export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv, cwd: string): string[];</code> Every other exported signature is unchanged.</li>
+    </ul>
+    <ol>
+      <li id="t8-s1"><input type="checkbox"> Write the failing tests.
+        <ul>
+          <li><strong><code>jobArgv</code> with <code>--config</code></strong>, in <code>src/signoff/command.spec.ts</code>, with <code>cwd</code> <code>'/repo/pkg'</code>: for <code>signoff</code> and for <code>check</code>, <code>['--config', '../alt.config.ts']</code> becomes <code>['--config', '/repo/alt.config.ts']</code> and <code>['--config=../alt.config.ts']</code> becomes <code>['--config=/repo/alt.config.ts']</code>; <code>['--config', '/abs/c.ts']</code> and <code>['--config=/abs/c.ts']</code> are unchanged; for <code>run</code>, <code>['--label', 'x', '--', 'tool', '--config', 'rel.ts']</code> is unchanged; for <code>signoff</code>, a <code>--config</code> after <code>--</code> is untouched. Give every existing <code>jobArgv</code> call in the spec file its fourth argument.</li>
+          <li><strong><code>submitAndWatch</code> passes the typed directory</strong>: kind <code>signoff</code>, <code>argv: ['--config', 'c.ts']</code>, <code>cwd: () =&gt; '/repo/pkg'</code>: the job's <code>argv</code> is <code>['--config', '/repo/pkg/c.ts']</code>.</li>
+          <li><strong><code>run</code>'s session</strong>, in <code>src/run-command/index.spec.ts</code>: <code>openSession</code>'s second argument has <code>env</code> identical to <code>deps.env</code>, with and without a context; calling the <code>log</code> it was given with <code>'[chreode] waiting'</code> appends exactly <code>'[chreode] waiting\n'</code> to <code>err</code> and nothing to <code>out</code>. The existing context test still holds for <code>onWait</code> and <code>signal</code>.</li>
+          <li><strong>a forwarded signal and exit 0</strong>: <code>signalHandler('SIGTERM')</code>, then <code>exit</code> with <code>(0, null)</code>: resolves 0, released <code>{ state: 'interrupted', exitCode: 0, durationMs: 250 }</code>.</li>
+          <li><strong><code>--json</code> inline</strong>: flags <code>{ detach: false, json: true, command }</code>, context null. After <code>exit</code> with <code>(3, null)</code>, <code>out</code> is <code>'{"exitCode":3,"steps":[]}\n'</code>. A command that cannot start (the <code>error</code> event, and a <code>spawn</code> that throws) and a rejected <code>acquire</code> each give <code>'{"exitCode":1,"steps":[]}\n'</code>. With a context <code>out</code> is empty. With <code>command: []</code> <code>out</code> is empty. Without <code>json</code> <code>out</code> is empty.</li>
+        </ul>
+      </li>
+      <li id="t8-s2"><input type="checkbox"> Run them and see them fail.
+        <pre><code data-lang="sh">npx vitest run src/signoff/command.spec.ts src/run-command/index.spec.ts</code></pre>
+      </li>
+      <li id="t8-s3"><input type="checkbox"> Implement.
+        <ul>
+          <li><code>jobArgv</code> takes <code>cwd</code> and, for <code>signoff</code> and <code>check</code> only, rewrites the value of <code>--config</code> in the part before any <code>--</code> with <code>path.resolve(cwd, value)</code>, in both forms. <code>submitAndWatch</code> calls <code>jobArgv(kind, deps.argv, deps.env, deps.cwd())</code>.</li>
+          <li><code>run</code> opens its session with <code>{ env: d.env, log: (m) =&gt; d.io.stderr.write(m + '\n') }</code>, plus <code>onWait</code> and <code>signal</code> when there is a context.</li>
+          <li>The released state is <code>interrupted</code> when a signal was forwarded, whatever the exit; otherwise <code>passed</code> for 0 and <code>failed</code> for anything else. The exit code <code>run</code> returns does not change.</li>
+          <li>With <code>flags.json</code> and a null context, <code>run</code> writes <code>JSON.stringify({ exitCode, steps: [] }) + '\n'</code> to <code>d.io.stdout</code> once, as the last thing it does before returning, on every inline path that opened a session. One place writes it, not one per path.</li>
+        </ul>
+      </li>
+      <li id="t8-s4"><input type="checkbox"> Run the whole suite, the type check, the linter and the build, and see them pass.
+        <pre><code data-lang="sh">npm test &amp;&amp; npm run typecheck &amp;&amp; npm run lint &amp;&amp; npm run build</code></pre>
+      </li>
+      <li id="t8-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/signoff/command.ts src/signoff/command.spec.ts src/run-command/index.ts src/run-command/index.spec.ts
+git commit -m "feat(commands): resolve --config for jobs and report run's session and result as the spec says"</code></pre>
       </li>
     </ol>
   </section>

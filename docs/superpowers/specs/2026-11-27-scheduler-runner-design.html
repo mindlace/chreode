@@ -59,7 +59,8 @@ export function runShell(
   command: string,
   env: NodeJS.ProcessEnv,
   onSpawn: (pid: number) => void,
-  signals?: SignalSource
+  signals?: SignalSource,
+  ownGroup?: boolean
 ): Promise&lt;void&gt;;</code></pre>
     <ul>
       <li><code>runWithTimeout</code> calls <code>onSpawn</code> with the child's pid right after spawning, when it has one.</li>
@@ -73,11 +74,15 @@ export function runShell(
       <li>With <code>allowStderr</code>, unexpected stderr gives <code>allowed-stderr</code>; without it, <code>failed-stderr</code>.</li>
       <li><code>stepRunner(opts)</code> returns a function that calls <code>runStepAttempt</code> with those options.</li>
       <li><code>runStep</code>, <code>runSteps</code> and <code>StepFailure</code> are removed, with their tests rewritten against the new functions.</li>
-      <li><code>runShell</code> starts a shell command in its own process group with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
-      <li><code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does, and rejects on a non-zero exit or a signal.</li>
+      <li><code>runShell</code> starts a shell command with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
+      <li><code>ownGroup</code> defaults to true. With it, the command runs in its own process group, and <code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does.</li>
+      <li>With <code>ownGroup</code> false, the command stays in the caller's process group, so whatever kills that group kills the command too. <code>runShell</code> then forwards <code>SIGINT</code> and <code>SIGTERM</code> to the command's process alone, with the same grace period and the same <code>SIGKILL</code> after it.</li>
+      <li>A caller passes <code>ownGroup</code> false when its session's mode is <code>inherited</code>. The process is then inside a grant, which means inside the process group of the step that holds it, and a step that times out kills that group with <code>SIGKILL</code>, which no process can forward.</li>
+      <li>This is the rule <code>chreode run</code> follows for its own command.</li>
+      <li><code>runShell</code> rejects on a non-zero exit or a signal.</li>
       <li><code>signals</code> is where <code>runShell</code> listens for <code>SIGINT</code> and <code>SIGTERM</code>. It is the <code>SignalSource</code> type of <code>src/run/step.ts</code>, imported as a type, and defaults to the process.</li>
       <li><code>runShell</code> registers its listeners after the spawn and removes them when the command ends.</li>
-      <li>Signoff and burn-in call <code>runShell</code> with three arguments. Only tests pass <code>signals</code>.</li>
+      <li>Only tests pass <code>signals</code>. Signoff and burn-in leave it undefined, and pass <code>ownGroup</code> as false in an inherited session and true in any other.</li>
       <li><code>defaultRun</code> stays as it is. <code>src/signoff/tail.ts</code> still uses it.</li>
     </ul>
   </section>
@@ -201,19 +206,22 @@ export function runShell(
       <li>Signoff keeps each result as <code>onStep</code> reports it. If <code>runScheduledSteps</code> rejects, signoff logs the error as a <code>[chreode]</code> line through <code>error</code>, the steps count as failed, and the report holds the results kept so far.</li>
       <li>The labels whose outcome is <code>allowed-stderr</code> go to the tail as today.</li>
       <li>The flake phase, the checkout check and the tail are unchanged and run after the session is closed.</li>
-      <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff returns exit code 1 and runs no tail.</li>
+      <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff writes the line below through <code>error</code>, returns exit code 1 and runs no tail.</li>
+      <li>The line is written because the steps may all have passed by then: without it, the output of a cancelled run would end on a passing step and an exit code of 1.</li>
       <li>Once the tail has begun, it runs to its end whatever the signal does.</li>
       <li><code>runSignoffReport</code> returns the exit code today's <code>runSignoff</code> returns, with the step results.</li>
       <li>When it stops before the steps, its step list is empty.</li>
       <li><code>runSignoff</code> calls <code>runSignoffReport</code> and returns its exit code.</li>
     </ul>
+    <pre><code data-lang="text">[chreode] signoff was cancelled before the push; nothing was pushed or posted</code></pre>
 
     <section id="sec-after-merge">
       <h3><code>afterMerge</code></h3>
       <ul>
         <li>When <code>afterMerge</code> runs, it runs inside a session of its own, of origin <code>signoff</code>, with one unit labelled <code>afterMerge</code>.</li>
         <li>The unit's variant is empty, its <code>command</code> is the configured <code>afterMerge</code> command, and its <code>holds</code> is empty.</li>
-        <li>The command runs through <code>runShell</code>, with the grant's environment added and <code>grant.started(pid, pid)</code> called from <code>onSpawn</code>.</li>
+        <li>The command runs through <code>runShell</code>, with the grant's environment added.</li>
+        <li>In an inherited session the command stays in signoff's process group and <code>onSpawn</code> calls <code>grant.started(pid, null)</code>. In any other session it has its own group and <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>.</li>
         <li>The grant is released as <code>passed</code> when <code>runShell</code> resolves and <code>failed</code> when it rejects.</li>
         <li>The released outcome's <code>exitCode</code> is 0 for <code>passed</code> and null for <code>failed</code>. <code>runShell</code> does not report the code it rejected on.</li>
         <li>The released outcome's <code>durationMs</code> is <code>now()</code> when <code>runShell</code> settles minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
@@ -234,7 +242,9 @@ export function runShell(
       <li>The unit's <code>command</code> is the runner commands joined by <code> &amp;&amp; </code>.</li>
       <li>It holds one grant across all the commands.</li>
       <li>Each command runs through <code>runShell</code> with the grant's environment added.</li>
-      <li>Each command's <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
+      <li>Run by itself, burn-in has a session of its own. Each command then runs in its own process group, and its <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
+      <li>Run as a signoff step, burn-in's session is inherited. Each command then stays in burn-in's process group, which is the step's, and its <code>onSpawn</code> calls <code>grant.started(pid, null)</code>, which does nothing in an inherited session.</li>
+      <li>A burn-in step that times out, or is killed after an interrupt's grace period, therefore takes its test runner with it: the step's group is killed, and the runner is in it.</li>
       <li>The grant is released as <code>passed</code> or <code>failed</code>, and the session closed, in a <code>finally</code>.</li>
       <li>It is released as <code>passed</code>, with <code>exitCode</code> 0, when every command resolved, and as <code>failed</code>, with a null <code>exitCode</code>, when one rejected.</li>
       <li>The released outcome's <code>durationMs</code> is <code>now()</code> at the release minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
@@ -268,6 +278,9 @@ export function runShell(
       <li>Signoff: the existing <code>run.spec.ts</code> cases, rewritten onto <code>openSession</code>; an empty plan; the session closed when a step throws; an aborted context.</li>
       <li><code>afterMerge</code>: its own session, the unit it builds, <code>started</code>, both release outcomes with their <code>exitCode</code>, and a <code>durationMs</code> taken from the injected clock.</li>
       <li>Burn-in: one session around all commands; the unit it builds; both release outcomes with their <code>exitCode</code> and a <code>durationMs</code> from the injected clock; none when there is nothing to run.</li>
+      <li><code>runShell</code> with <code>ownGroup</code> false: the command's process group is the caller's, and a signal emitted on the injected <code>signals</code> reaches the command.</li>
+      <li>Burn-in and <code>afterMerge</code>, each with a <code>fakeSession</code> of mode <code>inherited</code> and one of mode <code>scheduled</code>: <code>runShell</code> is given <code>ownGroup</code> false and <code>started</code> a null group in the first, <code>ownGroup</code> true and the pid as the group in the second.</li>
+      <li>Signoff with a context aborted before the tail: the cancelled line is written, the exit code is 1 and the tail does not run.</li>
     </ul>
   </section>
 
@@ -752,7 +765,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
