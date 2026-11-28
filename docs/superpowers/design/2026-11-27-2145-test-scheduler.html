@@ -768,11 +768,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -1154,6 +1158,8 @@ export interface InstallFlags {
       </dl>
       <ul>
         <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
         <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
         <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
         <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
@@ -1319,7 +1325,8 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
       <li>The config types, validator and tests gain S10. <code>PlannedStep</code> gains <code>holds</code>.</li>
       <li><code>FlakeEvent.runner</code> widens as in S8.</li>
       <li><code>src/jobs/runner.ts</code> exists as the job runner's entry point, calling <code>runJob</code> with the CLI's <code>main</code>.</li>
-      <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions.</li>
+      <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions, with the environment it was called with.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> live in <code>src/signoff/flags.ts</code>, so the command modules and <code>src/cli.ts</code> do not import each other.</li>
       <li>The plain <code>npm run signoff</code>, which submits a job, is expected to work only once every unit has landed.</li>
       <li>The stand-ins do not support cancelling. Cancellation is complete once <code>client</code> and <code>runner</code> have landed.</li>
       <li>Three stubs are working stand-ins, so <code>chreode signoff --no-detach</code> works on the branch after every merge, whatever order the units land in.
@@ -1345,7 +1352,7 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
         <tr><th scope="col">Subsystem</th><th scope="col">Writes</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">contracts</th><td><code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, one stub export in <code>src/signoff/run.ts</code>, and the stub files of every directory below.</td></tr>
+        <tr><th scope="row">contracts</th><td><code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/signoff/flags.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, one stub export in <code>src/signoff/run.ts</code>, and the stub files of every directory below.</td></tr>
         <tr><th scope="row">probe</th><td><code>src/scheduler/probe/**</code></td></tr>
         <tr><th scope="row">log</th><td><code>src/scheduler/log/**</code></td></tr>
         <tr><th scope="row">policy</th><td><code>src/scheduler/policy/**</code></td></tr>
@@ -1372,7 +1379,7 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>

@@ -1,0 +1,2538 @@
+<article>
+  <header>
+    <h1>Scheduler contracts Implementation Plan</h1>
+    <p>Lands rows S1 to S15 as TypeScript, the owner stubs, the fakes, the shared-file edits and the CLI command table, so every other scheduler unit can compile and test.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Build unit <code>contracts</code> of the machine-wide test scheduler: every type, constant, stub, fake and shared-file edit the other twelve units build against, with the repo green after every task.</p>
+    <p><strong>Architecture:</strong> <code>src/scheduler/contract/</code> holds the interface rows as declarations plus the five pure helpers. Each owner unit's module is created with its row functions as throwing stubs, except five stand-ins that work so <code>chreode signoff</code> keeps running on the branch. <code>src/cli.ts</code> gains the whole command table, each command calling its owner's function.</p>
+    <p><strong>Tech Stack:</strong> TypeScript ~6.0 (strict, NodeNext, ESM), Node 22.12 or later, commander 15, vitest 5, proper-lockfile through the existing <code>src/lock/machine-lock.ts</code>, and one new runtime dependency, <code>unbash</code>.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-contracts-design.html</code> (binding; read it with this plan). Design: <code>docs/superpowers/design/2026-11-27-2145-test-scheduler.html</code>. Build graph: <code>docs/superpowers/design/2026-11-27-2145-test-scheduler-build-graph.md</code>.</p>
+
+    <section id="sec-file-structure">
+      <h3>File structure</h3>
+      <table id="tbl-plan-files">
+        <caption>Files by task</caption>
+        <thead><tr><th scope="col">Task</th><th scope="col">Creates</th><th scope="col">Modifies</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">1</th><td>none</td><td><code>src/config/types.ts</code>, <code>src/config/validate.ts</code>, <code>src/config/validate.spec.ts</code>, <code>src/signoff/plan.ts</code>, <code>src/signoff/plan.spec.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, and one new field each in <code>src/github/protect.spec.ts</code>, <code>src/signoff/run.spec.ts</code>, <code>src/run/step.spec.ts</code></td></tr>
+          <tr><th scope="row">2</th><td><code>src/scheduler/contract/</code>: <code>units.ts</code>, <code>protocol.ts</code>, <code>policy.ts</code>, <code>probe.ts</code>, <code>log.ts</code>, <code>session.ts</code>, <code>env.ts</code>, <code>telemetry.ts</code>, <code>steps.ts</code>, <code>paths.ts</code>, <code>hook.ts</code>, <code>install.ts</code>, <code>history.ts</code>, <code>jobs.ts</code>, <code>commands.ts</code>, <code>index.ts</code>, <code>units.spec.ts</code>, <code>index.spec.ts</code></td><td><code>src/index.ts</code></td></tr>
+          <tr><th scope="row">3</th><td><code>src/scheduler/contract/</code>: <code>wait.ts</code>, <code>duration.ts</code>, <code>paths.spec.ts</code>, <code>wait.spec.ts</code>, <code>duration.spec.ts</code></td><td><code>src/scheduler/contract/paths.ts</code>, <code>src/scheduler/contract/index.ts</code></td></tr>
+          <tr><th scope="row">4</th><td><code>src/scheduler/probe/index.ts</code>, <code>src/scheduler/log/index.ts</code>, <code>src/scheduler/log/commands.ts</code>, <code>src/scheduler/policy/index.ts</code>, <code>src/scheduler/daemon/index.ts</code>, <code>src/scheduler/main.ts</code>, <code>src/scheduler/contract/fakes.ts</code>, <code>src/scheduler/contract/fakes.spec.ts</code></td><td>none</td></tr>
+          <tr><th scope="row">5</th><td><code>src/scheduler/client/index.ts</code>, <code>src/scheduler/client/index.spec.ts</code>, <code>src/gate/index.ts</code>, <code>src/telemetry/index.ts</code>, <code>src/run/scheduled.ts</code></td><td><code>src/signoff/run.ts</code>, <code>package.json</code>, <code>src/scheduler/contract/fakes.ts</code>, <code>src/scheduler/contract/fakes.spec.ts</code></td></tr>
+          <tr><th scope="row">6</th><td><code>src/jobs/index.ts</code>, <code>src/jobs/commands.ts</code>, <code>src/jobs/runner.ts</code>, <code>src/hook/index.ts</code>, <code>src/install/index.ts</code></td><td><code>package.json</code>, <code>package-lock.json</code>, <code>src/scheduler/contract/fakes.ts</code>, <code>src/scheduler/contract/fakes.spec.ts</code></td></tr>
+          <tr><th scope="row">7</th><td><code>src/signoff/flags.ts</code>, <code>src/config/repo.ts</code>, <code>src/signoff/command.ts</code>, <code>src/check/index.ts</code>, <code>src/run-command/index.ts</code>, <code>src/status/index.ts</code></td><td><code>src/cli.ts</code>, <code>src/cli.spec.ts</code>, <code>package.json</code></td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>Tasks run in number order, one at a time. Every task shares a file with, or imports from, an earlier one; no group of tasks stands apart.</li>
+        <li>A contract file holds declarations only. Row functions live in the owner module the spec's stub table names, never in <code>src/scheduler/contract/</code>, except the five helpers the spec says contracts implements.</li>
+        <li><code>fakes.ts</code> is not re-exported from <code>index.ts</code>: the spec's file table lists it after the line "Re-exports all of the above". Tests import it as <code>./fakes.js</code>.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>Three parts, in this order: the design's global constraints, copied; this unit's own limits, from the build graph and the spec's Files section; then the interface table and rows S1 to S15, copied from the contracts spec.</p>
+
+    <section id="sec-gc-design">
+      <h3>Design global constraints (copied from the design, <code>sec-global-constraints</code>)</h3>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+    </section>
+
+    <section id="sec-gc-unit">
+      <h3>Limits of this unit</h3>
+      <ul>
+        <li>Write only these paths: <code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/cli.spec.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/signoff/plan.spec.ts</code>, <code>src/signoff/flags.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, the <code>runSignoffReport</code> stand-in in <code>src/signoff/run.ts</code>, new fields in existing spec files that build a <code>PlannedStep</code> or a resolved config by hand, and the stub files <code>src/scheduler/probe/index.ts</code>, <code>src/scheduler/log/index.ts</code>, <code>src/scheduler/log/commands.ts</code>, <code>src/scheduler/policy/index.ts</code>, <code>src/scheduler/daemon/index.ts</code>, <code>src/scheduler/main.ts</code>, <code>src/scheduler/client/index.ts</code>, <code>src/gate/index.ts</code>, <code>src/telemetry/index.ts</code>, <code>src/run/scheduled.ts</code>, <code>src/jobs/index.ts</code>, <code>src/jobs/runner.ts</code>, <code>src/jobs/commands.ts</code>, <code>src/signoff/command.ts</code>, <code>src/check/index.ts</code>, <code>src/run-command/index.ts</code>, <code>src/status/index.ts</code>, <code>src/hook/index.ts</code>, <code>src/install/index.ts</code>, plus the test files this plan names beside them.</li>
+        <li>A change needed anywhere else is raised as a question, not made (spec <code>sec-not-here</code>).</li>
+        <li>Commands a step may run: <code>npm test</code>, <code>npm run &lt;script&gt;</code>, <code>npm install</code>, <code>npm ci</code>, <code>npx vitest</code>, <code>npx tsc</code>, <code>npx prettier</code>, <code>npx eslint</code>, and <code>git add</code>, <code>git commit</code>, <code>git rm</code>, <code>git status</code>, <code>git diff</code>. Nothing else.</li>
+        <li>Every task ends with the whole repo green: <code>npm run typecheck</code>, <code>npm run lint</code> and <code>npm test</code> all exit 0.</li>
+        <li>Code style is the repo's prettier config (2 spaces, single quotes, no trailing commas, width 100). Run <code>npx prettier --write</code> on the files a task touched before its lint. Prettier may re-wrap a row's long lines; the tokens stay exactly as the row gives them.</li>
+        <li>The interface rows are written as TypeScript exactly as given: same names, same member order, same optionality.</li>
+        <li>A stub's body is one statement that throws <code>new Error('not implemented: &lt;name&gt;')</code>, where the name is the exported name.</li>
+        <li>Every stub has the full signature its row or the spec's code gives it, including the optional dependencies parameter. Unused parameters are named with a leading underscore, which the repo's ESLint config allows.</li>
+        <li>A command stub is typed <code>CommandFn&lt;Flags&gt;</code> with the flags type of the spec's CLI table and the default dependencies type. The three job commands, <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>, are typed with <code>CommandDeps</code> from <code>src/signoff/command.ts</code> instead. An owner names the rest of its dependencies when it fills its stub.</li>
+        <li>No test added by this unit may pin what a stub or stand-in does, unless the test file belongs to the owner that will replace it. Later units cannot edit <code>src/cli.spec.ts</code> or <code>src/scheduler/contract/**</code>.</li>
+        <li>vitest runs with <code>expect.requireAssertions</code>: every test asserts. Tests import the scripted exec from <code>test/support/fake-exec.ts</code>.</li>
+        <li>Commits use Conventional Commits, one line, and carry no attribution of any tool or assistant: no trailer, no footer.</li>
+      </ul>
+    </section>
+
+    <p>The interface table and rows below are copied from the contracts spec, which carries them word for word from the design.</p>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+        <tr><th scope="row">S2</th><td>daemon</td><td>decomposition choice</td><td>Messages between a client and the scheduler over a socket.</td><td><a href="#sec-if-s2">S2</a></td></tr>
+        <tr><th scope="row">S3</th><td>policy</td><td>model commitment</td><td>The pure function that chooses the next unit to admit.</td><td><a href="#sec-if-s3">S3</a></td></tr>
+        <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+        <tr><th scope="row">S5</th><td>log</td><td>model commitment</td><td>The append-only record of decisions, samples and outcomes.</td><td><a href="#sec-if-s5">S5</a></td></tr>
+        <tr><th scope="row">S6</th><td>client</td><td>decomposition choice</td><td>Open a session, acquire a grant, release it.</td><td><a href="#sec-if-s6">S6</a></td></tr>
+        <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
+        <tr><th scope="row">S8</th><td>telemetry</td><td>model commitment</td><td>Per-file and per-failure records written by the reporters.</td><td><a href="#sec-if-s8">S8</a></td></tr>
+        <tr><th scope="row">S9</th><td>runner</td><td>model commitment</td><td>Run planned steps through a session, with the rerun rule.</td><td><a href="#sec-if-s9">S9</a></td></tr>
+        <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
+        <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
+        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's answers: a decision per command, and session context.</td><td><a href="#sec-if-s12">S12</a></td></tr>
+        <tr><th scope="row">S13</th><td>log</td><td>decomposition choice</td><td>Estimates of a unit's size and duration from history.</td><td><a href="#sec-if-s13">S13</a></td></tr>
+        <tr><th scope="row">S14</th><td>jobs</td><td>model commitment</td><td>Submit a job, watch it, wait for it, cancel it.</td><td><a href="#sec-if-s14">S14</a></td></tr>
+        <tr><th scope="row">S15</th><td>install</td><td>decomposition choice</td><td>Wrap package scripts, install the hooks, set a repo up.</td><td><a href="#sec-if-s15">S15</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s1">
+      <h3>S1 Units and requests</h3>
+      <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+
+export interface UnitKey {
+  repo: string;
+  label: string;
+  variant: string;
+}
+
+export interface UnitSpec {
+  key: UnitKey;
+  cwd: string;
+  command: string;
+  holds: string[];
+}
+
+export interface RequestSpec {
+  requestId: string;
+  origin: Origin;
+  jobId: string | null;
+  units: UnitSpec[];
+}
+
+export function repoId(exec: Exec): string;
+export function variantOf(argv: readonly string[]): string;</code></pre>
+      <dl>
+        <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+        <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+        <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+        <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+        <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+        <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+      </dl>
+      <ul>
+        <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+        <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+        <li>A request has at least one unit.</li>
+        <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s2">
+      <h3>S2 Wire protocol</h3>
+      <pre><code data-lang="ts">export const PROTOCOL = 1;
+
+export type ClientMessage =
+  | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+  | { type: 'enqueue'; request: RequestSpec }
+  | { type: 'want'; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; holderPid: number | null }
+  | { type: 'started'; grantId: string; rootPid: number; pgid: number | null }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'status' };
+
+export type SchedulerMessage =
+  | { type: 'welcome'; protocol: number; chreodeVersion: string; schedulerPid: number }
+  | { type: 'retiring' }
+  | { type: 'queued'; requestId: string; ahead: number; reason: WaitReason }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; telemetryPath: string }
+  | { type: 'released'; grantId: string; coRan: boolean }
+  | { type: 'status'; status: SchedulerStatus }
+  | { type: 'error'; code: 'bad-message' | 'unknown-request' | 'unknown-grant' | 'protocol'; message: string };
+
+export interface UnitOutcome {
+  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export type WaitReason =
+  | { kind: 'ahead'; units: number }
+  | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'ceiling'; running: number; max: number }
+  | { kind: 'holds'; resource: string; heldBy: UnitKey }
+  | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
+  | { kind: 'brake'; signals: string[] }
+  | { kind: 'settling'; ms: number };
+
+export interface SchedulerStatus {
+  schedulerPid: number;
+  chreodeVersion: string;
+  policy: string;
+  braked: string[];
+  sample: MachineSample | null;
+  running: { grantId: string; unit: UnitSpec; origin: Origin; jobId: string | null; grantedAt: number; footprintBytes: number | null }[];
+  waiting: { requestId: string; unit: UnitSpec; origin: Origin; jobId: string | null; enqueuedAt: number; reason: WaitReason }[];
+}</code></pre>
+      <dl>
+        <dt><code>want</code></dt><dd>The client is ready to run unit <code>unitIndex</code> of its request.</dd>
+        <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
+        <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
+        <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
+        <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
+        <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
+        <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
+      </dl>
+      <ul>
+        <li>The transport is a Unix domain socket carrying one JSON object per line.</li>
+        <li>The first message on a connection is <code>hello</code>, answered by <code>welcome</code> or <code>retiring</code>.</li>
+        <li>A scheduler whose <code>PROTOCOL</code> is lower than the client's answers <code>retiring</code> and follows the retirement rules in S11.</li>
+        <li>A scheduler accepts every client protocol from 1 up to its own.</li>
+        <li>A request's place in arrival order is fixed when <code>enqueue</code> arrives.</li>
+        <li>A client sends <code>want</code> for one unit of a request at a time, in ascending order of index, and only after the previous unit's <code>released</code>.</li>
+        <li>The first <code>want</code> of a request may name any index. A client that enqueues its request again after losing its connection carries on where it was.</li>
+        <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
+        <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
+        <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
+        <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
+        <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
+        <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
+        <li>A malformed message is answered with <code>error</code> and the connection stays open.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s3">
+      <h3>S3 Policy</h3>
+      <pre><code data-lang="ts">export interface MachineInfo {
+  platform: NodeJS.Platform;
+  cores: number;
+  totalMemBytes: number;
+}
+
+export interface RunningUnit {
+  grantId: string;
+  unit: UnitSpec;
+  origin: Origin;
+  grantedAt: number;
+  exclusive: boolean;
+  estimate: UnitEstimate | null;
+  tree: TreeSample | null;
+}
+
+export interface WaitingUnit {
+  id: string;
+  unit: UnitSpec;
+  origin: Origin;
+  enqueuedAt: number;
+  wantedAt: number;
+  estimate: UnitEstimate | null;
+}
+
+export interface PolicyInput {
+  now: number;
+  machine: MachineInfo;
+  sample: MachineSample | null;
+  previousSample: MachineSample | null;
+  running: RunningUnit[];
+  waiting: WaitingUnit[];
+  lastAdmissionAt: number | null;
+  params: Record&lt;string, number&gt;;
+}
+
+export interface PolicyDecision {
+  admit: string | null;
+  braked: string[];
+  reasons: Record&lt;string, WaitReason&gt;;
+  recheckInMs: number;
+}
+
+export interface Policy {
+  name: string;
+  version: number;
+  defaults: Record&lt;string, number&gt;;
+  decide(input: PolicyInput): PolicyDecision;
+}
+
+export function getPolicy(name: string): Policy;</code></pre>
+      <dl>
+        <dt><code>waiting</code></dt><dd>Units whose client has sent <code>want</code>, in arrival order of their requests. Units the scheduler's own invariants forbid right now are left out.</dd>
+        <dt><code>admit</code></dt><dd>The <code>id</code> of one waiting unit, or null.</dd>
+        <dt><code>braked</code></dt><dd>The names of the signals that stopped admission, empty when none did.</dd>
+        <dt><code>reasons</code></dt><dd>Why each waiting unit that was not admitted is waiting, keyed by its <code>id</code>.</dd>
+        <dt><code>recheckInMs</code></dt><dd>How long the scheduler may wait before calling <code>decide</code> again when nothing else happens.</dd>
+        <dt><code>params</code></dt><dd>The policy's <code>defaults</code> overlaid with the machine's <code>policy.json</code> (S11).</dd>
+      </dl>
+      <ul>
+        <li><code>decide</code> is pure: the same input gives the same decision. It reads no clock, file or process.</li>
+        <li>A policy admits at most one unit per call.</li>
+        <li><code>getPolicy</code> throws for an unknown name. The built-in name is <code>fit-fifo</code>.</li>
+        <li>The scheduler, not the policy, enforces the invariants listed under <a href="#sec-global-constraints">Global constraints</a>.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s4">
+      <h3>S4 Probe</h3>
+      <pre><code data-lang="ts">export interface MachineSample {
+  at: number;
+  loadAvg1: number;
+  pressureLevel: 1 | 2 | 4;
+  swapUsedBytes: number | null;
+  swapOutPages: number | null;
+  compressorBytes: number | null;
+  freeBytes: number;
+  kernelCpuMs: number | null;
+  kernelCores: number | null;
+}
+
+export interface TreeRoot {
+  grantId: string;
+  rootPid: number;
+  pgid: number | null;
+}
+
+export interface TreeSample {
+  grantId: string;
+  at: number;
+  processes: number;
+  rssBytes: number;
+  footprintBytes: number | null;
+  cpuMs: number | null;
+}
+
+export interface Probe {
+  machine(): Promise&lt;MachineSample&gt;;
+  trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+}
+
+export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+      <dl>
+        <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+        <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+        <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+        <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+        <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+        <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+      </dl>
+      <ul>
+        <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+        <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+        <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+        <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s5">
+      <h3>S5 Decision log</h3>
+      <pre><code data-lang="ts">export type LogRecord = { v: 1; at: number } &amp; (
+  | { type: 'scheduler-start'; schedulerPid: number; chreodeVersion: string; policy: string; policyVersion: number; params: Record&lt;string, number&gt;; machine: MachineInfo }
+  | { type: 'scheduler-stop'; reason: 'idle' | 'retired' | 'signal' }
+  | { type: 'enqueue'; request: RequestSpec; clientPid: number }
+  | { type: 'decision'; input: PolicyInput; decision: PolicyDecision }
+  | { type: 'forced'; unitId: string; rule: 'empty-machine' }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; unit: UnitSpec; origin: Origin; waitMs: number; alongside: string[] }
+  | { type: 'sample'; sample: MachineSample; trees: TreeSample[] }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome; coRan: boolean; coRanWith: UnitKey[]; peakFootprintBytes: number | null; peakRssBytes: number | null; cpuMs: number | null }
+  | { type: 'telemetry'; grantId: string; records: TelemetryRecord[] }
+  | { type: 'cancel'; requestId: string; cause: 'client' | 'disconnect' }
+);
+
+export interface LogWriter {
+  append(record: LogRecord): void;
+  close(): Promise&lt;void&gt;;
+}
+
+export function openLog(dir: string): LogWriter;
+export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;LogRecord&gt;;</code></pre>
+      <dl>
+        <dt><code>decision</code></dt><dd>Written only when the decision differs from the previous one or admits a unit, so an idle wait does not fill the log.</dd>
+        <dt><code>forced</code></dt><dd>The scheduler admitted the head of the queue itself, under the empty-machine invariant.</dd>
+        <dt><code>alongside</code></dt><dd>The grant ids already running when this grant was made.</dd>
+        <dt><code>coRanWith</code></dt><dd>The keys of every unit whose grant overlapped this one.</dd>
+        <dt><code>sample</code></dt><dd>Written on every probe tick while anything is running or waiting.</dd>
+      </dl>
+      <ul>
+        <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
+        <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
+        <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
+        <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
+        <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
+        <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
+        <li>Files are never rewritten or deleted by chreode.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s6">
+      <h3>S6 Client session</h3>
+      <pre><code data-lang="ts">export type SessionMode = 'scheduled' | 'inherited' | 'serial-fallback';
+
+export interface Grant {
+  id: string;
+  env: Record&lt;string, string&gt;;
+  started(rootPid: number, pgid: number | null): void;
+  release(outcome: UnitOutcome): Promise&lt;{ coRan: boolean }&gt;;
+}
+
+export interface Session {
+  mode: SessionMode;
+  acquire(unitIndex: number, opts?: { attempt?: 1 | 2; exclusive?: boolean; maxWaitMs?: number }): Promise&lt;Grant&gt;;
+  close(): Promise&lt;void&gt;;
+}
+
+export interface SessionDeps {
+  env: NodeJS.ProcessEnv;
+  log: (m: string) => void;
+  onWait: (text: string | null) => void;
+  maxWaitMs: number;
+  signal: AbortSignal | null;
+}
+
+export function describeWait(reason: WaitReason): string;
+
+export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;SessionDeps&gt;): Promise&lt;Session&gt;;
+export function queryStatus(deps?: Partial&lt;SessionDeps&gt;): Promise&lt;SchedulerStatus | null&gt;;
+
+export class SchedulerWaitTimeout extends Error {}
+export class SchedulerCancelled extends Error {}</code></pre>
+      <dl>
+        <dt><code>Grant.env</code></dt><dd>The variables the unit's process must be started with: <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> (S7).</dd>
+        <dt><code>inherited</code></dt><dd><code>CHREODE_GRANT</code> was already set, so this process is inside a grant. Every <code>acquire</code> resolves at once and nothing is sent to the scheduler.</dd>
+        <dt><code>serial-fallback</code></dt><dd>The scheduler could not be reached or started. The session holds the machine lock from its first <code>acquire</code> until <code>close</code>.</dd>
+        <dt><code>queryStatus</code></dt><dd>Null when no scheduler is running. It never starts one.</dd>
+        <dt><code>onWait</code></dt><dd>Called with the wait reason in words each time it changes, and with null when the unit is granted.</dd>
+        <dt><code>describeWait</code></dt><dd>The one place a wait reason becomes a sentence. It is implemented by <code>contracts</code>, with the wording below.</dd>
+        <dt><code>signal</code></dt><dd>When it aborts, a pending <code>acquire</code> rejects with <code>SchedulerCancelled</code> and the session closes.</dd>
+        <dt><code>maxWaitMs</code> on <code>acquire</code></dt><dd>A limit for this one wait, in place of the session's.</dd>
+      </dl>
+      <pre><code data-lang="text">ahead      waiting behind N other unit(s)
+no-room    waiting for memory: needs X GB, Y GB free
+ceiling    waiting: N units already running (limit M)
+holds      waiting for RESOURCE, held by LABEL in REPO
+exclusive  self:  waiting for N running unit(s) to finish, to run alone
+exclusive  other: waiting while another unit runs alone
+brake      waiting for the machine to recover (SIGNALS)
+settling   waiting for the machine to settle</code></pre>
+      <ul>
+        <li><code>openSession</code> never rejects because the scheduler is unavailable; it returns a <code>serial-fallback</code> session and logs one line saying so.</li>
+        <li>When <code>schedulerPaths(env).schedulerEnabled</code> is false, <code>openSession</code> returns a <code>serial-fallback</code> session without trying the scheduler and without logging.</li>
+        <li><code>openSession</code> sets the request's <code>jobId</code> from <code>CHREODE_JOB</code> in its environment, or null. No caller sets it.</li>
+        <li>Gigabytes in a wait sentence have one decimal place and are powers of 1000.</li>
+        <li>The default <code>log</code> writes to stdout.</li>
+        <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
+        <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
+        <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
+        <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s7">
+      <h3>S7 Gate and environment</h3>
+      <pre><code data-lang="ts">// exported from '@mindlace/chreode/gate'
+export interface GateOptions {
+  label: string;
+  holds?: string[];
+}
+
+export function gate(options: GateOptions): void;
+
+export const ENV = {
+  grant: 'CHREODE_GRANT',
+  telemetry: 'CHREODE_TELEMETRY',
+  schedulerDir: 'CHREODE_SCHEDULER_DIR',
+  lockPath: 'CHREODE_LOCK_PATH',
+  noScheduler: 'CHREODE_NO_SCHEDULER',
+  job: 'CHREODE_JOB'
+} as const;</code></pre>
+      <pre><code data-lang="ts">// vitest.config.ts or playwright.config.ts in a consumer repo
+import { gate } from '@mindlace/chreode/gate';
+
+gate({ label: 'unit' });
+
+export default defineConfig({ /* ... */ });</code></pre>
+      <dl>
+        <dt><code>gate</code></dt><dd>Blocks the calling process until the scheduler grants it a unit, then returns.</dd>
+        <dt><code>CHREODE_GRANT</code></dt><dd>The id of the grant this process runs inside. Its presence means "do not ask again".</dd>
+        <dt><code>CHREODE_TELEMETRY</code></dt><dd>The file the reporters append telemetry records to.</dd>
+        <dt><code>CHREODE_LOCK_PATH</code></dt><dd>The machine lock's path. Set without <code>CHREODE_SCHEDULER_DIR</code>, it also means "no scheduler", so a test that isolates itself with this one variable stays isolated.</dd>
+        <dt><code>CHREODE_SCHEDULER_DIR</code></dt><dd>Moves the socket, the log and the leadership lock under one directory. It exists for test isolation.</dd>
+        <dt><code>CHREODE_JOB</code></dt><dd>The id of the job this process works for. A job runner sets it; a session copies it into its request.</dd>
+        <dt><code>CHREODE_NO_SCHEDULER</code></dt><dd>When <code>1</code>, sessions go straight to serial fallback and the gate returns at once.</dd>
+      </dl>
+      <ul>
+        <li><code>gate</code> is synchronous. It runs a helper process that enqueues one <code>direct</code> unit with <code>holderPid</code> set to the caller's pid, waits for the grant, prints it and exits.</li>
+        <li>When <code>CHREODE_GRANT</code> is already set, <code>gate</code> returns at once. This covers runner worker processes, configs evaluated twice, and runs started by a granted step.</li>
+        <li>After a grant, <code>gate</code> sets <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> in <code>process.env</code>, so child processes inherit them.</li>
+        <li>The grant ends when the calling process exits. Nothing has to release it.</li>
+        <li>The unit's <code>variant</code> comes from <code>process.argv</code> after the runner's own path.</li>
+        <li>While waiting, the helper writes the wait reason to stderr.</li>
+        <li>If the scheduler cannot be reached or started, <code>gate</code> writes one warning to stderr and returns. A direct run is never blocked by a broken scheduler.</li>
+        <li>The gate does not inspect arguments to decide whether to gate. Every invocation that loads the config is gated.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s8">
+      <h3>S8 Telemetry records</h3>
+      <pre><code data-lang="ts">export type TelemetryRecord =
+  | {
+      type: 'file';
+      runner: 'vitest' | 'playwright';
+      project: string;
+      file: string;
+      durationMs: number;
+      tests: number;
+      failed: number;
+      retried: number;
+    }
+  | { type: 'failure'; event: FlakeEvent };
+
+export function appendTelemetry(record: TelemetryRecord, env?: NodeJS.ProcessEnv): void;
+export function readTelemetry(path: string): TelemetryRecord[];
+
+// src/flakes/log.ts
+export interface FlakeEvent {
+  kind: string;
+  runner: 'playwright' | 'vitest' | 'step';
+  project: string;
+  file: string;
+  title: string;
+  firstAttemptError: string;
+  tracePath?: string;
+  sha?: string;
+  at: string;
+}</code></pre>
+      <dl>
+        <dt><code>file</code> record</dt><dd>One per test file per runner project, written when the run ends.</dd>
+        <dt><code>failure</code> record</dt><dd>One per test that failed its final attempt, shaped as the flake event it would become if a rerun passed.</dd>
+        <dt><code>runner: 'step'</code></dt><dd>A flake event for a whole step, used when a rerun passed and no failed test was recorded.</dd>
+      </dl>
+      <ul>
+        <li><code>appendTelemetry</code> does nothing when <code>CHREODE_TELEMETRY</code> is unset.</li>
+        <li>The file is JSON lines. Each attempt of a unit gets its own path, under the telemetry directory in S11.</li>
+        <li>The scheduler reads the file when the grant ends, writes one <code>telemetry</code> log record, and deletes the file.</li>
+        <li>The reporters keep writing retried-then-passed tests to the flake log exactly as they do today.</li>
+        <li><code>file</code> is repo-relative with <code>/</code> separators, computed as the flake reporters do.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s9">
+      <h3>S9 Scheduled step runner</h3>
+      <pre><code data-lang="ts">export interface StepResult {
+  label: string;
+  outcome: 'passed' | 'allowed-stderr' | 'passed-on-rerun' | 'failed' | 'timed-out' | 'interrupted';
+  exitCode: number | null;
+  durationMs: number;
+  waitMs: number;
+  rerun: { passed: boolean; exitCode: number | null; durationMs: number } | null;
+}
+
+export interface StepAttempt {
+  outcome: 'passed' | 'allowed-stderr' | 'failed' | 'failed-stderr' | 'timed-out' | 'interrupted';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export interface ScheduledRunDeps {
+  session: Session;
+  runStep: (step: PlannedStep, env: Record&lt;string, string&gt;, onSpawn: (pid: number) => void) => Promise&lt;StepAttempt&gt;;
+  readTelemetry: (path: string) => TelemetryRecord[];
+  appendFlake: ((event: FlakeEvent) => void) | null;
+  sha: string | null;
+  now: () => number;
+  log: (m: string) => void;
+  onStep: (result: StepResult) => void;
+}
+
+export interface StepRunnerOptions {
+  allowStderr: boolean;
+  allowlist: readonly AllowlistEntry[];
+  env: NodeJS.ProcessEnv;
+}
+
+export const RERUN_DRAIN_MS = 10 * 60_000;
+
+export interface RunReport {
+  exitCode: number;
+  steps: StepResult[];
+}
+
+export function unitsFor(steps: readonly PlannedStep[], repo: string, cwd: string): UnitSpec[];
+export function runScheduledSteps(steps: readonly PlannedStep[], deps: ScheduledRunDeps): Promise&lt;StepResult[]&gt;;
+export function stepRunner(opts: StepRunnerOptions): ScheduledRunDeps['runStep'];
+
+// src/signoff/run.ts
+export function runSignoffReport(
+  loadConfig: () => Promise&lt;ResolvedConfig&gt;,
+  opts: SignoffOptions,
+  overrides?: Partial&lt;SignoffDeps&gt;,
+  ctx?: RunContext
+): Promise&lt;RunReport&gt;;</code></pre>
+      <dl>
+        <dt><code>appendFlake</code></dt><dd>Records a flake event for a pass on rerun. Null when the repo has no <code>flakes</code> config.</dd>
+        <dt><code>stepRunner</code></dt><dd>The real <code>runStep</code>: it starts the step's command with chreode's timeout, stderr policing and messages.</dd>
+        <dt><code>failed-stderr</code></dt><dd>The step exited 0 and wrote unexpected stderr.</dd>
+        <dt><code>onSpawn</code></dt><dd>Called once with the step's process id as soon as it starts. The step runs in its own process group, so the group id is the same number.</dd>
+        <dt><code>onStep</code></dt><dd>Called with each step's result as soon as it is final.</dd>
+        <dt><code>runSignoffReport</code></dt><dd>Signoff as today, returning the step results with the exit code. <code>runSignoff</code> stays and returns only the exit code.</dd>
+      </dl>
+      <ul>
+        <li>Steps run in order, one grant each. The run stops at the first step whose final outcome is not a pass, and returns the results so far.</li>
+        <li>An empty step list returns an empty array and opens nothing.</li>
+        <li>A step is rerun when all three hold: its outcome is <code>failed</code> or <code>timed-out</code>, the scheduler reported <code>coRan</code> true, and it is the first attempt.</li>
+        <li>The rerun acquires the same unit with <code>attempt</code> 2 and <code>exclusive</code> true.</li>
+        <li>The runner reads the first attempt's telemetry file before it releases that attempt's grant, because the scheduler deletes the file on release.</li>
+        <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
+        <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
+        <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
+        <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
+        <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
+        <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
+        <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
+        <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
+        <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s10">
+      <h3>S10 Config additions</h3>
+      <pre><code data-lang="ts">export interface StepConfig {
+  // existing keys unchanged
+  holds?: string[];
+}
+
+export interface MediatedCommand {
+  /** A program name, or `npm run &lt;script&gt;`. */
+  match: string;
+  /** The command the denial tells the agent to use. */
+  use: string;
+}
+
+export interface ChreodeConfig {
+  // existing keys unchanged
+  mediate?: MediatedCommand[];
+}
+
+export interface ResolvedStep extends StepConfig {
+  holds: string[];
+}
+
+export interface ResolvedConfig {
+  mediate: MediatedCommand[];
+}</code></pre>
+      <pre><code data-lang="ts">// a consumer's chreode.config.ts
+steps: [
+  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], holds: ['port:4173'] }
+],
+mediate: [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' }
+]</code></pre>
+      <ul>
+        <li><code>holds</code> defaults to an empty array. Each entry is a non-empty string with no whitespace.</li>
+        <li><code>mediate</code> defaults to an empty array. <code>match</code> and <code>use</code> are non-empty strings.</li>
+        <li>The validator rejects a duplicate <code>match</code>.</li>
+        <li>Scheduler tuning is not in this file. It belongs to the machine, not the repo (S11).</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s11">
+      <h3>S11 Paths, leadership and lifecycle</h3>
+      <pre><code data-lang="ts">export interface SchedulerPaths {
+  dir: string;
+  socket: string;
+  logDir: string;
+  telemetryDir: string;
+  jobsDir: string;
+  policyFile: string;
+  daemonLog: string;
+  leaderLock: string;
+  schedulerEnabled: boolean;
+}
+
+export function schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths;
+
+export const IDLE_EXIT_MS = 60_000;
+export const HOLDER_CHECK_MS = 2_000;
+export const STALL_MS = 30_000;
+
+export interface PolicyFile {
+  policy?: string;
+  params?: Record&lt;string, number&gt;;
+}</code></pre>
+      <table id="tbl-paths">
+        <caption>Default paths</caption>
+        <thead>
+          <tr><th scope="col">Field</th><th scope="col">Default</th><th scope="col">With <code>CHREODE_SCHEDULER_DIR</code></th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>dir</code></th><td><code>~/.chreode/scheduler</code></td><td>the directory given</td></tr>
+          <tr><th scope="row"><code>socket</code></th><td><code>&lt;dir&gt;/sock</code></td><td><code>&lt;dir&gt;/sock</code></td></tr>
+          <tr><th scope="row"><code>logDir</code></th><td><code>&lt;dir&gt;/log</code></td><td><code>&lt;dir&gt;/log</code></td></tr>
+          <tr><th scope="row"><code>telemetryDir</code></th><td><code>&lt;dir&gt;/telemetry</code></td><td><code>&lt;dir&gt;/telemetry</code></td></tr>
+          <tr><th scope="row"><code>jobsDir</code></th><td><code>&lt;dir&gt;/jobs</code></td><td><code>&lt;dir&gt;/jobs</code></td></tr>
+          <tr><th scope="row"><code>policyFile</code></th><td><code>&lt;dir&gt;/policy.json</code></td><td><code>&lt;dir&gt;/policy.json</code></td></tr>
+          <tr><th scope="row"><code>daemonLog</code></th><td><code>&lt;dir&gt;/daemon.log</code></td><td><code>&lt;dir&gt;/daemon.log</code></td></tr>
+          <tr><th scope="row"><code>leaderLock</code></th><td><code>$TMPDIR/chreode-signoff.lock</code></td><td><code>&lt;dir&gt;/leader.lock</code></td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
+        <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
+        <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
+        <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+          <ul>
+            <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+            <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+            <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+            <li>The socket path is longer than 100 bytes.</li>
+          </ul>
+        </li>
+        <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
+        <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
+        <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
+        <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
+        <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
+        <li>The scheduler exits when it has had no connection, no request and no grant for <code>IDLE_EXIT_MS</code>.</li>
+        <li>A retiring scheduler refuses every new <code>hello</code> with <code>retiring</code>, serves the requests and grants it has, and exits when they are gone. A client answered <code>retiring</code> retries every two seconds and starts its own scheduler when the socket is gone.</li>
+        <li>On <code>SIGTERM</code> or <code>SIGINT</code> the scheduler stops admitting, closes its connections and exits. Running units are not touched; their sessions carry on without it.</li>
+        <li>The scheduler reads <code>policyFile</code> once at start. A missing file means policy <code>fit-fifo</code> with its defaults. A file that does not parse is reported in <code>daemonLog</code> and ignored.</li>
+        <li>When nothing has been running and something has been waiting for <code>STALL_MS</code> without an admission, the scheduler admits the first waiting unit itself and logs <code>forced</code>.</li>
+        <li>The scheduler listens on its socket before it loads history, and makes no admission until history is loaded.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s12">
+      <h3>S12 Hook decision</h3>
+      <pre><code data-lang="ts">export type HookDecision =
+  | { allow: true }
+  | { allow: false; reason: string };
+
+export type ScriptAnalysis =
+  | { kind: 'clear' }
+  | { kind: 'mediated'; match: string; simple: boolean }
+  | { kind: 'unanalysable' };
+
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;
+export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;</code></pre>
+      <pre><code data-lang="sh"># the command of every chreode hook in a consumer repo's .claude/settings.json
+npx --no-install chreode hook</code></pre>
+      <ul>
+        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints its answer as JSON on stdout. It always exits 0.</li>
+        <li>It answers three hook events, told apart by the input's <code>hook_event_name</code>: <code>PreToolUse</code>, <code>SessionStart</code> and <code>SubagentStart</code>. For any other event it prints nothing.</li>
+        <li>For <code>PreToolUse</code> it prints a permission decision, by the rules below.</li>
+        <li>For <code>SessionStart</code> and <code>SubagentStart</code> it prints the text of <code>sessionContext(mediate)</code> as the event's <code>additionalContext</code>, so an agent knows the commands to use before it runs anything. It prints nothing when that text is null.</li>
+        <li><code>sessionContext</code> returns null for an empty <code>mediate</code> list. Otherwise it names each entry's <code>match</code> and <code>use</code>, then <code>chreode run</code>, <code>chreode check</code> and <code>chreode wait</code>. The hook spec gives the text.</li>
+        <li>A subagent gets the text through <code>SubagentStart</code>, because <code>SessionStart</code> is not documented to fire for subagents.</li>
+        <li><code>analyseScript</code> classifies the body of a package script for <code>wrap-scripts</code> (S15). It uses the same parser and the same program-finding rules as <code>decideCommand</code>.</li>
+        <li>It returns <code>mediated</code>, with the entry's <code>match</code>, when <code>decideCommand</code> would deny the body for matching an entry.</li>
+        <li>It returns <code>unanalysable</code> when <code>decideCommand</code> would deny the body for any other reason, and <code>clear</code> when it would allow it.</li>
+        <li>When any simple command in the body matches an entry, the answer is <code>mediated</code>, whatever else the body holds.</li>
+        <li><code>simple</code> is true when the whole body is one simple command with no leading variable assignment and no redirection.</li>
+        <li><code>simple</code> is false when the program follows <code>command</code>, <code>exec</code> or <code>time</code>. Those are shell words, and a wrapped script starts its command without a shell.</li>
+        <li>A command is denied when any simple command in it invokes a <code>match</code>: directly, through a package runner such as <code>npx</code>, or behind a wrapper such as <code>timeout</code>. The hook spec lists both sets in full.</li>
+        <li>When <code>chreode.config.ts</code> cannot be loaded, the hook allows, so an agent can repair the config.</li>
+        <li>The denial reason names the matched command and its <code>use</code> text.</li>
+        <li>A command chreode itself would mediate is allowed: anything whose program is <code>chreode</code>, and any <code>npm run</code> script not listed in <code>mediate</code>.</li>
+        <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
+        <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
+        <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
+        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s13">
+      <h3>S13 History estimates</h3>
+      <pre><code data-lang="ts">export interface UnitEstimate {
+  samples: number;
+  peakBytes: number;
+  durationMs: number;
+  soloDurationMs: number | null;
+  cpuCores: number | null;
+}
+
+export interface History {
+  estimate(key: UnitKey): UnitEstimate | null;
+  observe(record: LogRecord): void;
+}
+
+export function loadHistory(logDir: string, opts?: { days?: number }): History;</code></pre>
+      <dl>
+        <dt><code>peakBytes</code></dt><dd>The highest peak seen for this key in its last ten releases. Footprint when it was measured, otherwise resident size.</dd>
+        <dt><code>durationMs</code></dt><dd>The median duration over the last ten releases, counting those that passed or exited. When none of the ten did, all ten count.</dd>
+        <dt><code>soloDurationMs</code></dt><dd>The same median over releases that did not co-run. Null when there are none.</dd>
+        <dt><code>cpuCores</code></dt><dd>CPU time divided by duration, as a median. Null when CPU time was never measured.</dd>
+      </dl>
+      <ul>
+        <li>An exact key is tried first. For a key with a non-empty <code>variant</code> and no history, the estimate is the largest <code>peakBytes</code> and the median duration over every variant of the same <code>repo</code> and <code>label</code>.</li>
+        <li>A key with no history at either level has a null estimate.</li>
+        <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
+        <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
+        <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+        <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s14">
+      <h3>S14 Jobs</h3>
+      <pre><code data-lang="ts">export type JobKind = 'signoff' | 'check' | 'run';
+export type JobState = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'lost';
+
+export interface JobRecord {
+  id: string;
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  state: JobState;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  runnerPid: number | null;
+  waitingFor: string | null;
+  steps: StepResult[];
+}
+
+export interface JobSpec {
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  env: NodeJS.ProcessEnv;
+}
+
+export interface WatchOptions {
+  waitMs: number | null;
+  out: NodeJS.WritableStream;
+}
+
+export interface RunContext {
+  signal: AbortSignal;
+  onWait(text: string | null): void;
+  onStep(result: StepResult): void;
+}
+
+export interface WatchIo {
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  stdinIsTerminal: boolean;
+  onSigint(fn: () => void): () => void;
+}
+
+export type InlineMain = (argv: string[], env: NodeJS.ProcessEnv, ctx: RunContext) => Promise&lt;number&gt;;
+
+export interface JobsApi {
+  submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+  watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+  cancelJob(id: string): Promise&lt;JobRecord&gt;;
+  readJob(id: string): JobRecord | null;
+  listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+}
+
+export function submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+export function watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+export function cancelJob(id: string): Promise&lt;JobRecord&gt;;
+export function readJob(id: string): JobRecord | null;
+export function listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+export function runJob(id: string, main: InlineMain): Promise&lt;number&gt;;
+export function watchToEnd(
+  id: string,
+  opts: { waitMs: number | null; json: 'record' | 'report' | null },
+  io: WatchIo,
+  api?: JobsApi
+): Promise&lt;number&gt;;
+export const jobs: JobsApi;
+
+export class JobRefused extends Error {}
+
+export const EXIT_PENDING = 75;
+export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
+      <dl>
+        <dt><code>id</code></dt><dd>Eight random hex characters.</dd>
+        <dt><code>head</code></dt><dd>The commit checked out when the job was submitted. Null for <code>run</code>.</dd>
+        <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
+        <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
+        <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
+        <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
+        <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
+        <dt><code>jobs</code></dt><dd>The five functions as one object, so a command can be tested with a fake.</dd>
+        <dt><code>watchToEnd</code></dt><dd>Everything a command does after it has a job id: copy the output, print the result or the pending notice, cancel on Ctrl-C at a terminal, and return the exit code. Every command that watches a job calls it.</dd>
+        <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
+      </dl>
+      <ul>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
+        <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
+        <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
+        <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
+        <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
+        <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
+        <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
+        <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>
+        <li>A job is <code>queued</code> until its job runner starts and <code>running</code> from then until it finishes. While it waits for the scheduler, it is <code>running</code> with <code>waitingFor</code> set.</li>
+        <li>The job runner is the scheduler's client. It opens the session, so the job keeps its place in the queue whatever happens to its watchers.</li>
+        <li>The exit code of a command that watched a job to its end is the job's <code>exitCode</code>.</li>
+        <li>When <code>waitMs</code> passes first, the command prints the job id, its state, what it is waiting for and the <code>chreode wait</code> command to continue, and exits with <code>EXIT_PENDING</code>.</li>
+        <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
+        <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
+        <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
+        <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
+        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
+        <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
+        <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s15">
+      <h3>S15 Repo setup</h3>
+      <pre><code data-lang="ts">export const HOOK_COMMAND = 'npx --no-install chreode hook';
+export const HOOK_EVENTS = ['PreToolUse', 'SessionStart', 'SubagentStart'] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+export const LIFECYCLE_SCRIPTS = [
+  'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
+  'prepack', 'postpack', 'prepublishOnly', 'publish', 'postpublish', 'dependencies'
+] as const;
+
+export interface ScriptChange {
+  name: string;
+  from: string;
+  to: string;
+}
+
+export interface ScriptSkip {
+  name: string;
+  match: string | null;
+  reason: 'compound' | 'lifecycle' | 'unanalysable';
+}
+
+export interface WrapPlan {
+  scripts: Record&lt;string, unknown&gt;;
+  changes: ScriptChange[];
+  skipped: ScriptSkip[];
+}
+
+export function planWrap(
+  scripts: Readonly&lt;Record&lt;string, unknown&gt;&gt;,
+  mediate: readonly MediatedCommand[],
+  analyse: typeof analyseScript
+): WrapPlan;
+
+export interface HookPlan {
+  settings: Record&lt;string, unknown&gt;;
+  added: HookEvent[];
+}
+
+export function planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan;
+
+export interface WrapScriptsFlags {
+  dryRun?: boolean;
+  check?: boolean;
+  config?: string;
+}
+
+export interface HookInstallFlags {
+  dryRun?: boolean;
+}
+
+export interface InstallFlags {
+  dryRun?: boolean;
+  protect?: boolean;
+  repo?: string;
+  config?: string;
+}</code></pre>
+      <pre><code data-lang="json">{
+  "scripts": {
+    "typecheck": "chreode run --label typecheck -- tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "prettier --check . &amp;&amp; eslint ."
+  }
+}</code></pre>
+      <dl>
+        <dt><code>wrap-scripts</code></dt><dd>Rewrites the scripts of the repo's <code>package.json</code> so that a script running a mediated program goes through the queue.</dd>
+        <dt><code>hook install</code></dt><dd>Adds the chreode hooks to the repo's <code>.claude/settings.json</code>.</dd>
+        <dt><code>install</code></dt><dd>Sets a repo up in one command: <code>wrap-scripts</code>, <code>hook install</code>, then <code>protect</code>.</dd>
+      </dl>
+      <ul>
+        <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
+        <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
+        <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
+        <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
+        <li>A mediated lifecycle script is skipped as <code>lifecycle</code>. npm runs those during install and publish, where chreode may not be installed.</li>
+        <li>A script the parser cannot analyse is skipped as <code>unanalysable</code>.</li>
+        <li>A script that is already wrapped is <code>clear</code>, because its program is <code>chreode</code>.</li>
+        <li>Running <code>wrap-scripts</code> twice changes nothing the second time.</li>
+        <li>A script whose value is not a string is never analysed and never changed.</li>
+        <li>A wrapped script run outside a grant is a job (S14): its command has no stdin and no terminal, and its output is copied by the watcher.</li>
+        <li>A program that is used interactively or in watch mode should therefore not be listed in <code>mediate</code>.</li>
+        <li>A wrapped script run inside a grant, such as a signoff step, runs its command in place and stays in the step's process group, so a step timeout still kills it.</li>
+        <li>A script that only calls other scripts is <code>clear</code>. The scripts it calls are wrapped on their own.</li>
+        <li>A script whose runner has a gate, such as <code>vitest</code>, is wrapped like any other when its program is listed in <code>mediate</code>. The gate inherits the grant of <code>chreode run</code>, so the run is queued once.</li>
+        <li><code>wrap-scripts</code> keeps the file's key order, indentation and final newline.</li>
+        <li>It writes the file only when a script changed.</li>
+        <li>It prints each change, and each skip with its reason.</li>
+        <li><code>--dry-run</code> prints the same and writes nothing.</li>
+        <li><code>--check</code> writes nothing and exits 1 when a script would change, so a repo can make it a signoff step.</li>
+        <li><code>wrap-scripts</code> exits 1 when <code>package.json</code> is missing or does not parse, or when the config cannot be loaded.</li>
+        <li><code>HOOK_COMMAND</code> uses <code>--no-install</code> so that npx never fetches a package of the same name from the registry.</li>
+        <li>In a checkout with no <code>node_modules</code> the hook command fails, which Claude Code treats as a non-blocking error: nothing is refused and no context is added until dependencies are installed.</li>
+        <li><code>hook install</code> adds one entry per event in <code>HOOK_EVENTS</code>, each running <code>HOOK_COMMAND</code>. The <code>PreToolUse</code> entry has the matcher <code>Bash</code>; the other two have none.</li>
+        <li>An event that already has a hook whose command contains <code>chreode hook</code> is left as it is.</li>
+        <li><code>hook install</code> creates the file when it is missing.</li>
+        <li>It keeps everything else in the file.</li>
+        <li>A file that does not parse, or whose <code>hooks</code> have the wrong shape, is left alone, and the command exits 1.</li>
+        <li><code>install</code> runs its three parts in order.</li>
+        <li>A part that fails does not stop the later ones.</li>
+        <li><code>install</code> exits 1 if any part failed.</li>
+        <li><code>--no-protect</code> skips the third part. <code>--dry-run</code> is passed to all three.</li>
+        <li><code>install</code> then reports two things without changing them: each vitest or Playwright config in the repo root that has no gate, and an empty <code>mediate</code> list.</li>
+        <li>None of the three commands commits or stages a file.</li>
+        <li>None of them contacts the scheduler.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li><code>chreode run -- &lt;command&gt;</code> where the command's own words look like chreode flags (<code>--json</code>, <code>--wait 5m</code>, <code>--no-detach</code>): every word after <code>--</code> reaches <code>command</code> and none sets a job flag. Test in Task 7.</li>
+      <li><code>holds</code> or <code>mediate</code> written with the wrong shape (a string instead of an array, a number or a string as an entry): the validator reports a named problem and never throws a <code>TypeError</code>. Test in Task 1.</li>
+      <li>A scheduler directory with characters of more than one byte: the 100-byte socket limit is counted in bytes, so a path of fewer than 100 characters can still turn the scheduler off. Test in Task 3.</li>
+      <li>The lock failing under the serial stand-in (its one-hour limit, or a filesystem error): the <code>acquire</code> rejects with the lock's own error, and a later <code>close</code> resolves and releases nothing. Test in Task 5.</li>
+      <li><code>chreode wait</code> or <code>chreode cancel</code> typed without a job id, or <code>chreode run</code> without a command: the parser reports the missing argument and no action is called. Test in Task 7.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Config keys, planned-step holds and the step flake runner</h2>
+    <p>Row S10 in full, with the two small shared-type edits that S8 and S9 need in existing files.</p>
+    <ul>
+      <li>Delivers row S10</li>
+    </ul>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>src/config/types.ts</code> (<code>StepConfig</code> at line 20, <code>ChreodeConfig</code> at 123, <code>ResolvedStep</code> at 140, <code>ResolvedConfig</code> at 146)</li>
+      <li>Modify: <code>src/config/validate.ts</code> (<code>TOP_KEYS</code> at line 33, <code>STEP_KEYS</code> at 47, <code>validateSteps</code> at 140, <code>validateConfig</code> at 350)</li>
+      <li>Modify: <code>src/signoff/plan.ts:28-33</code> and <code>:164-169</code></li>
+      <li>Modify: <code>src/flakes/log.ts:16</code></li>
+      <li>Modify: <code>src/index.ts:4-18</code></li>
+      <li>Test: <code>src/config/validate.spec.ts</code>, <code>src/signoff/plan.spec.ts</code></li>
+      <li>New fields only: <code>src/signoff/plan.spec.ts:13-37</code>, <code>src/github/protect.spec.ts:7-19</code>, <code>src/signoff/run.spec.ts:14-37</code>, <code>src/run/step.spec.ts:11-17</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: nothing from another task.</li>
+      <li>Produces, in <code>src/config/types.ts</code>: <code>StepConfig.holds?: string[]</code>; <code>interface MediatedCommand { match: string; use: string }</code> with the row's two doc comments; <code>ChreodeConfig.mediate?: MediatedCommand[]</code>; <code>ResolvedStep.holds: string[]</code>; <code>ResolvedConfig.mediate: MediatedCommand[]</code>.</li>
+      <li>Produces, in <code>src/signoff/plan.ts</code>: <code>PlannedStep.holds: string[]</code>, copied by <code>planSignoff</code> from the resolved step.</li>
+      <li>Produces, in <code>src/flakes/log.ts</code>: <code>FlakeEvent.runner: 'playwright' | 'vitest' | 'step'</code>.</li>
+      <li>Produces, in <code>src/index.ts</code>: the type export <code>MediatedCommand</code>.</li>
+    </ul>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Add the failing validator tests to <code>src/config/validate.spec.ts</code>, inside the existing <code>describe('validateConfig', …)</code>. They use the file's own <code>lint</code> and <code>problems</code> helpers.
+<pre><code data-lang="ts">describe('holds and mediate', () =&gt; {
+  const HOLDS = 'steps[0].holds: must be an array of resource names (non-empty, no whitespace)';
+  const tsc = { match: 'tsc', use: 'npm run typecheck' };
+
+  it('defaults both to empty arrays', () =&gt; {
+    const config = validateConfig({ steps: [lint] });
+    expect(config.mediate).toEqual([]);
+    expect(config.steps[0]!.holds).toEqual([]);
+  });
+
+  it('accepts holds and mediate as given', () =&gt; {
+    const mediate = [tsc, { match: 'npm run build', use: 'npx chreode run -- npm run build' }];
+    const config = validateConfig({ steps: [{ ...lint, holds: ['port:4173'] }], mediate });
+    expect(config.steps[0]!.holds).toEqual(['port:4173']);
+    expect(config.mediate).toEqual(mediate);
+  });
+
+  it('rejects whitespace, emptiness and the wrong shape in holds', () =&gt; {
+    for (const holds of [['port 4173'], [''], [4173], 'port:4173']) {
+      expect(problems({ steps: [{ ...lint, holds }] })).toEqual([HOLDS]);
+    }
+  });
+
+  it('rejects an empty use, an empty match and a duplicate match', () =&gt; {
+    expect(
+      problems({ steps: [lint], mediate: [{ match: 'vitest', use: '' }, { match: '', use: 'x' }] })
+    ).toEqual([
+      'mediate[0].use: must be a non-empty string',
+      'mediate[1].match: must be a non-empty string'
+    ]);
+    expect(problems({ steps: [lint], mediate: [tsc, { ...tsc, use: 'other' }] })).toEqual([
+      'mediate[1].match: duplicate match "tsc"'
+    ]);
+  });
+
+  it('rejects a mediate of the wrong shape, and unknown keys in an entry', () =&gt; {
+    expect(problems({ steps: [lint], mediate: tsc })).toEqual(['config.mediate: must be an array']);
+    expect(problems({ steps: [lint], mediate: ['tsc', { ...tsc, usee: 'x' }] })).toEqual([
+      'mediate[0]: must be an object',
+      'mediate[1]: unknown key "usee"'
+    ]);
+  });
+});</code></pre>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Add the failing plan test to <code>src/signoff/plan.spec.ts</code>, inside <code>describe('planSignoff', …)</code>. In the same file's <code>config()</code> helper add <code>mediate: []</code> to the returned object and <code>holds: []</code> to the step defaults (before <code>...s</code>).
+<pre><code data-lang="ts">it('copies holds from the resolved step', () =&gt; {
+  const cfg = config(
+    [{ match: 'src/**', triggers: ['e2e'] }],
+    [{ label: 'e2e', when: ['e2e'], holds: ['port:4173'] }]
+  );
+  expect(planSignoff(cfg, input({ paths: ['src/a.ts'] })).steps).toEqual([
+    { label: 'e2e', command: 'run e2e', policeStderr: false, timeoutMs: 1000, holds: ['port:4173'] }
+  ]);
+});</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Run them and see them fail: the validator tests on <code>unknown key "holds"</code> and <code>unknown key "mediate"</code>, the plan test on a missing <code>holds</code>.
+<pre><code data-lang="sh">npx vitest run src/config/validate.spec.ts src/signoff/plan.spec.ts</code></pre>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Edit <code>src/config/types.ts</code> to the types under Produces, exactly as row S10 writes them.</li>
+      <li id="t1-s5"><input type="checkbox"> Edit <code>src/config/validate.ts</code>. Add <code>'holds'</code> to <code>STEP_KEYS</code> and <code>'mediate'</code> to <code>TOP_KEYS</code>. In <code>validateSteps</code>, check <code>holds</code> and resolve it to the array or <code>[]</code>. Add <code>function validateMediate(raw: unknown, problems: string[]): MediatedCommand[]</code>, called from <code>validateConfig</code> after <code>validateTiming</code>, with its result as <code>mediate</code> in the returned config. The problem texts are the ones in the tests; entry keys are checked with the existing <code>unknownKeys</code>. An unknown key anywhere is still rejected.</li>
+      <li id="t1-s6"><input type="checkbox"> Edit <code>src/signoff/plan.ts</code>: add <code>holds: string[]</code> to <code>PlannedStep</code> and copy <code>step.holds</code> where <code>planSignoff</code> pushes a step.</li>
+      <li id="t1-s7"><input type="checkbox"> Edit <code>src/flakes/log.ts:16</code> to <code>runner: 'playwright' | 'vitest' | 'step';</code>. Nothing else in that file changes; the type-check is this edit's test.</li>
+      <li id="t1-s8"><input type="checkbox"> Add <code>MediatedCommand</code> to the type export list of <code>src/index.ts</code>.</li>
+      <li id="t1-s9"><input type="checkbox"> Add the new fields, and nothing else, to the hand-built values: <code>mediate: []</code> to <code>base</code> in <code>src/github/protect.spec.ts</code> and to <code>CONFIG</code> in <code>src/signoff/run.spec.ts</code>; <code>holds: []</code> to the one step of that <code>CONFIG</code> and to the <code>step()</code> helper in <code>src/run/step.spec.ts</code>.</li>
+      <li id="t1-s10"><input type="checkbox"> Run the two spec files again and see them pass.
+<pre><code data-lang="sh">npx vitest run src/config/validate.spec.ts src/signoff/plan.spec.ts</code></pre>
+      </li>
+      <li id="t1-s11"><input type="checkbox"> Format, then run the whole gate. All three exit 0.
+<pre><code data-lang="sh">npx prettier --write src/config src/signoff/plan.ts src/signoff/plan.spec.ts src/flakes/log.ts src/index.ts src/github/protect.spec.ts src/signoff/run.spec.ts src/run/step.spec.ts
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t1-s12"><input type="checkbox"> Commit.
+<pre><code data-lang="sh">git add src/config src/signoff/plan.ts src/signoff/plan.spec.ts src/flakes/log.ts src/index.ts src/github/protect.spec.ts src/signoff/run.spec.ts src/run/step.spec.ts
+git commit -m "feat(config): add holds and mediate, and the step flake runner"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Contract declarations, with row S1 implemented</h2>
+    <p>Every type, constant and class of rows S1 to S15 and of the CLI command table, as TypeScript under <code>src/scheduler/contract/</code>, plus the two S1 helpers.</p>
+    <ul>
+      <li>Delivers row S1</li>
+    </ul>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: the sixteen modules in the table below, under <code>src/scheduler/contract/</code></li>
+      <li>Modify: <code>src/index.ts</code></li>
+      <li>Test: <code>src/scheduler/contract/units.spec.ts</code>, <code>src/scheduler/contract/index.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes, from existing code, as type imports: <code>Exec</code> (<code>src/run/exec.ts</code>), <code>PlannedStep</code> (<code>src/signoff/plan.ts</code>), <code>AllowlistEntry</code> (<code>src/config/types.ts</code>), <code>FlakeEvent</code> (<code>src/flakes/log.ts</code>).</li>
+      <li>Produces: every declaration named in the table. The text of each is the <code>ts</code> block of its row, in this plan's file at <code>docs/superpowers/plans/2026-11-28-scheduler-contracts.html</code>, sections <code>sec-if-s1</code> to <code>sec-if-s15</code>. Read them there; they are not repeated here.</li>
+      <li>Produces: <code>repoId(exec: Exec): string</code> and <code>variantOf(argv: readonly string[]): string</code> in <code>units.ts</code>, implemented.</li>
+      <li>Produces, from <code>src/index.ts</code>: the type exports <code>GateOptions</code>, <code>StepResult</code>, <code>RunReport</code>, <code>JobRecord</code>.</li>
+    </ul>
+    <table id="tbl-contract-decls">
+      <caption>What each contract module declares. A row's <code>export function</code> lines and <code>export const jobs</code> are left out here: they belong to owner modules in Tasks 3 to 7.</caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Row</th><th scope="col">Declarations</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>units.ts</code></th><td>S1</td><td><code>Origin</code>, <code>UnitKey</code>, <code>UnitSpec</code>, <code>RequestSpec</code>, <code>repoId</code>, <code>variantOf</code></td></tr>
+        <tr><th scope="row"><code>protocol.ts</code></th><td>S2</td><td><code>PROTOCOL</code>, <code>ClientMessage</code>, <code>SchedulerMessage</code>, <code>UnitOutcome</code>, <code>WaitReason</code>, <code>SchedulerStatus</code></td></tr>
+        <tr><th scope="row"><code>policy.ts</code></th><td>S3</td><td><code>MachineInfo</code>, <code>RunningUnit</code>, <code>WaitingUnit</code>, <code>PolicyInput</code>, <code>PolicyDecision</code>, <code>Policy</code></td></tr>
+        <tr><th scope="row"><code>probe.ts</code></th><td>S4</td><td><code>MachineSample</code>, <code>TreeRoot</code>, <code>TreeSample</code>, <code>Probe</code></td></tr>
+        <tr><th scope="row"><code>log.ts</code></th><td>S5</td><td><code>LogRecord</code>, <code>LogWriter</code></td></tr>
+        <tr><th scope="row"><code>session.ts</code></th><td>S6</td><td><code>SessionMode</code>, <code>Grant</code>, <code>Session</code>, <code>SessionDeps</code>, <code>SchedulerWaitTimeout</code>, <code>SchedulerCancelled</code></td></tr>
+        <tr><th scope="row"><code>env.ts</code></th><td>S7</td><td><code>GateOptions</code>, <code>ENV</code></td></tr>
+        <tr><th scope="row"><code>telemetry.ts</code></th><td>S8</td><td><code>TelemetryRecord</code></td></tr>
+        <tr><th scope="row"><code>steps.ts</code></th><td>S9</td><td><code>StepResult</code>, <code>StepAttempt</code>, <code>ScheduledRunDeps</code>, <code>StepRunnerOptions</code>, <code>RERUN_DRAIN_MS</code>, <code>RunReport</code></td></tr>
+        <tr><th scope="row"><code>paths.ts</code></th><td>S11</td><td><code>SchedulerPaths</code>, <code>IDLE_EXIT_MS</code>, <code>HOLDER_CHECK_MS</code>, <code>STALL_MS</code>, <code>PolicyFile</code></td></tr>
+        <tr><th scope="row"><code>hook.ts</code></th><td>S12</td><td><code>HookDecision</code>, <code>ScriptAnalysis</code></td></tr>
+        <tr><th scope="row"><code>history.ts</code></th><td>S13</td><td><code>UnitEstimate</code>, <code>History</code></td></tr>
+        <tr><th scope="row"><code>jobs.ts</code></th><td>S14</td><td><code>JobKind</code>, <code>JobState</code>, <code>JobRecord</code>, <code>JobSpec</code>, <code>WatchOptions</code>, <code>RunContext</code>, <code>WatchIo</code>, <code>InlineMain</code>, <code>JobsApi</code>, <code>JobRefused</code>, <code>EXIT_PENDING</code>, <code>JOB_RETENTION_MS</code></td></tr>
+        <tr><th scope="row"><code>install.ts</code></th><td>S15</td><td><code>HOOK_COMMAND</code>, <code>HOOK_EVENTS</code>, <code>HookEvent</code>, <code>LIFECYCLE_SCRIPTS</code>, <code>ScriptChange</code>, <code>ScriptSkip</code>, <code>WrapPlan</code>, <code>HookPlan</code>, <code>WrapScriptsFlags</code>, <code>HookInstallFlags</code>, <code>InstallFlags</code></td></tr>
+        <tr><th scope="row"><code>commands.ts</code></th><td>spec <code>sec-commands-table</code></td><td><code>CommandFn</code>, <code>JobFlags</code>, <code>CheckFlags</code>, <code>RunFlags</code>, <code>WaitFlags</code>, <code>ReportFlags</code>, <code>ReplayFlags</code></td></tr>
+        <tr><th scope="row"><code>index.ts</code></th><td>all</td><td><code>export * from</code> each of the fifteen modules above</td></tr>
+      </tbody>
+    </table>
+    <p>The text of <code>commands.ts</code> is the first part of this block from the spec. Its last two signatures, for <code>src/cli.ts</code> and <code>src/config/repo.ts</code>, belong to Task 7.</p>
+    <pre><code data-lang="ts">// src/scheduler/contract/commands.ts
+export type CommandFn&lt;Flags, Deps = Record&lt;string, never&gt;&gt; = (
+  flags: Flags,
+  ctx: RunContext | null,
+  deps?: Partial&lt;Deps&gt;
+) => Promise&lt;number&gt;;
+
+export interface JobFlags {
+  wait?: string;
+  detach?: boolean;
+  json?: boolean;
+}
+
+export interface CheckFlags extends JobFlags {
+  base?: string;
+  full?: boolean;
+  skip?: string[];
+  allowStderr?: boolean;
+  config?: string;
+}
+
+export interface RunFlags extends JobFlags {
+  label?: string;
+  holds?: string[];
+  command: string[];
+}
+
+export interface WaitFlags {
+  job: string;
+  wait?: string;
+  json?: boolean;
+}
+
+export interface ReportFlags {
+  since?: string;
+  json?: boolean;
+}
+
+export interface ReplayFlags {
+  policy: string;
+  params?: string;
+  since?: string;
+}
+
+// src/cli.ts
+export function main(argv?: string[], env?: NodeJS.ProcessEnv, ctx?: RunContext): Promise&lt;number&gt;;
+
+// src/config/repo.ts
+export function repoConfigLoader(configFlag: string | undefined): () => Promise&lt;ResolvedConfig&gt;;</code></pre>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing S1 test, <code>src/scheduler/contract/units.spec.ts</code>. The two git command keys below are the ones <code>repoId</code> runs.
+<pre><code data-lang="ts">import { basename } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { fakeExec } from '../../../test/support/fake-exec.js';
+import { repoId, variantOf } from './units.js';
+
+const ORIGIN = 'git remote get-url origin';
+const COMMON = 'git rev-parse --path-format=absolute --git-common-dir';
+
+describe('repoId', () =&gt; {
+  it.each([
+    'git@github.com:mindlace/chreode.git',
+    'git@github.com:mindlace/chreode',
+    'https://github.com/mindlace/chreode.git',
+    'https://github.com/mindlace/chreode',
+    'ssh://git@github.com:2222/mindlace/chreode.git',
+    'https://github.com/mindlace/chreode/',
+    'https://gitlab.com/group/mindlace/chreode'
+  ])('reads owner/name from %s', (url) =&gt; {
+    expect(repoId(fakeExec({ [ORIGIN]: `${url}\n` }).exec)).toBe('mindlace/chreode');
+  });
+
+  it('with no origin, names the directory that holds the common git directory', () =&gt; {
+    const { exec } = fakeExec({ [ORIGIN]: new Error('no such remote'), [COMMON]: '/w/chreode/.git\n' });
+    expect(repoId(exec)).toBe('chreode');
+  });
+
+  it.each(['git@github.com:chreode.git', 'ssh://git@github.com:2222/chreode.git'])(
+    'treats %s, which has no owner part, as no origin',
+    (url) =&gt; {
+      const { exec } = fakeExec({ [ORIGIN]: `${url}\n`, [COMMON]: '/w/chreode/.git\n' });
+      expect(repoId(exec)).toBe('chreode');
+    }
+  );
+
+  it('when git fails altogether, names the current directory', () =&gt; {
+    expect(repoId(fakeExec({}).exec)).toBe(basename(process.cwd()));
+  });
+});
+
+describe('variantOf', () =&gt; {
+  it('is empty for no arguments', () =&gt; {
+    expect(variantOf([])).toBe('');
+  });
+
+  it('is the first 12 hex characters of the SHA-1 of the arguments joined by NUL', () =&gt; {
+    expect(variantOf(['a'])).toBe('86f7e437faa5');
+    expect(variantOf(['tsc', '-p', 'tsconfig.json'])).toBe('b7d5aecaa428');
+  });
+
+  it('changes with argument order', () =&gt; {
+    expect(variantOf(['a', 'b'])).toBe('4a3dec2d1f82');
+    expect(variantOf(['b', 'a'])).toBe('0668c5c2f163');
+  });
+});</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Write the failing constants test, <code>src/scheduler/contract/index.spec.ts</code>.
+<pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import * as contract from './index.js';
+
+describe('contract constants', () =&gt; {
+  it('match the interface rows', () =&gt; {
+    expect(contract.PROTOCOL).toBe(1);
+    expect(contract.ENV).toEqual({
+      grant: 'CHREODE_GRANT',
+      telemetry: 'CHREODE_TELEMETRY',
+      schedulerDir: 'CHREODE_SCHEDULER_DIR',
+      lockPath: 'CHREODE_LOCK_PATH',
+      noScheduler: 'CHREODE_NO_SCHEDULER',
+      job: 'CHREODE_JOB'
+    });
+    expect(contract.RERUN_DRAIN_MS).toBe(600_000);
+    expect(contract.IDLE_EXIT_MS).toBe(60_000);
+    expect(contract.HOLDER_CHECK_MS).toBe(2_000);
+    expect(contract.STALL_MS).toBe(30_000);
+    expect(contract.EXIT_PENDING).toBe(75);
+    expect(contract.JOB_RETENTION_MS).toBe(604_800_000);
+    expect(contract.HOOK_COMMAND).toBe('npx --no-install chreode hook');
+    expect(contract.HOOK_EVENTS).toEqual(['PreToolUse', 'SessionStart', 'SubagentStart']);
+    expect(contract.LIFECYCLE_SCRIPTS).toEqual([
+      'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
+      'prepack', 'postpack', 'prepublishOnly', 'publish', 'postpublish', 'dependencies'
+    ]);
+  });
+
+  it('has three distinct error classes that carry a message', () =&gt; {
+    const classes = [contract.SchedulerWaitTimeout, contract.SchedulerCancelled, contract.JobRefused];
+    for (const Class of classes) {
+      const err = new Class('why');
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toBe('why');
+      expect(classes.filter((Other) =&gt; err instanceof Other)).toEqual([Class]);
+    }
+  });
+});</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Run both and see them fail to import.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract</code></pre>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> Create the fifteen declaration modules and <code>index.ts</code> as the table says, each declaration copied from its row. Cross-module references are <code>import type</code> lines between the contract files; the three classes and the constants are ordinary exports.</li>
+      <li id="t2-s5"><input type="checkbox"> Implement <code>repoId(exec: Exec): string</code> in <code>units.ts</code>. It runs <code>git remote get-url origin</code> and reads the URL by its end: trailing slashes are dropped, then one <code>.git</code> suffix, and the last two parts of what remains are the owner and the name, returned as <code>owner/name</code>. Parts are separated by <code>/</code>, and by the <code>:</code> of the <code>git@host:owner/name</code> form; a scheme, a user, a host and a port are never parts. A URL with fewer than two parts is treated as no <code>origin</code>. With no <code>origin</code>, whether the command throws or the URL is too short, it returns the base name of the parent of the path <code>git rev-parse --path-format=absolute --git-common-dir</code> prints. When that throws too, it returns <code>basename(process.cwd())</code>.</li>
+      <li id="t2-s6"><input type="checkbox"> Implement <code>variantOf(argv: readonly string[]): string</code> in <code>units.ts</code> with <code>createHash('sha1')</code> from <code>node:crypto</code>.</li>
+      <li id="t2-s7"><input type="checkbox"> Add to <code>src/index.ts</code> the type exports <code>GateOptions</code> (from <code>./scheduler/contract/env.js</code>), <code>StepResult</code> and <code>RunReport</code> (<code>./scheduler/contract/steps.js</code>) and <code>JobRecord</code> (<code>./scheduler/contract/jobs.js</code>).</li>
+      <li id="t2-s8"><input type="checkbox"> Run the two spec files again and see them pass.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract</code></pre>
+      </li>
+      <li id="t2-s9"><input type="checkbox"> Format, then run the whole gate. All three exit 0.
+<pre><code data-lang="sh">npx prettier --write src/scheduler/contract src/index.ts
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t2-s10"><input type="checkbox"> Commit.
+<pre><code data-lang="sh">git add src/scheduler/contract src/index.ts
+git commit -m "feat(scheduler): add the contract declarations and unit keys"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: schedulerPaths, describeWait and parseDuration</h2>
+    <p>The three remaining helpers the spec says contracts implements (spec <code>sec-helpers</code>). No row completes here: the stubs of S6 and S11 come in Tasks 4 and 5.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/contract/wait.ts</code>, <code>src/scheduler/contract/duration.ts</code></li>
+      <li>Modify: <code>src/scheduler/contract/paths.ts</code>, <code>src/scheduler/contract/index.ts</code> (two more <code>export * from</code> lines)</li>
+      <li>Test: <code>src/scheduler/contract/paths.spec.ts</code>, <code>src/scheduler/contract/wait.spec.ts</code>, <code>src/scheduler/contract/duration.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes, from Task 2: <code>SchedulerPaths</code> (<code>./paths.js</code>), <code>WaitReason</code> (<code>./protocol.js</code>), <code>ENV</code> (<code>./env.js</code>).</li>
+      <li>Produces: <code>schedulerPaths(env: NodeJS.ProcessEnv = process.env): SchedulerPaths</code> in <code>paths.ts</code>.</li>
+      <li>Produces: <code>describeWait(reason: WaitReason): string</code> in <code>wait.ts</code>.</li>
+      <li>Produces: <code>parseDuration(text: string): number</code> in <code>duration.ts</code>, milliseconds.</li>
+      <li>All three are re-exported from <code>src/scheduler/contract/index.ts</code>.</li>
+    </ul>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing test <code>src/scheduler/contract/paths.spec.ts</code>.
+<pre><code data-lang="ts">import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { schedulerPaths } from './paths.js';
+
+const DIR = { CHREODE_SCHEDULER_DIR: '/s' };
+const enabled = (env: NodeJS.ProcessEnv) =&gt; schedulerPaths(env).schedulerEnabled;
+
+describe('schedulerPaths', () =&gt; {
+  it('gives the default paths', () =&gt; {
+    const dir = join(homedir(), '.chreode', 'scheduler');
+    expect(schedulerPaths({})).toEqual({
+      dir,
+      socket: join(dir, 'sock'),
+      logDir: join(dir, 'log'),
+      telemetryDir: join(dir, 'telemetry'),
+      jobsDir: join(dir, 'jobs'),
+      policyFile: join(dir, 'policy.json'),
+      daemonLog: join(dir, 'daemon.log'),
+      leaderLock: join(tmpdir(), 'chreode-signoff.lock'),
+      schedulerEnabled: Buffer.byteLength(join(dir, 'sock')) &lt;= 100
+    });
+  });
+
+  it('moves everything under CHREODE_SCHEDULER_DIR', () =&gt; {
+    expect(schedulerPaths(DIR)).toMatchObject({
+      dir: '/s',
+      socket: '/s/sock',
+      logDir: '/s/log',
+      telemetryDir: '/s/telemetry',
+      jobsDir: '/s/jobs',
+      policyFile: '/s/policy.json',
+      daemonLog: '/s/daemon.log',
+      leaderLock: '/s/leader.lock',
+      schedulerEnabled: true
+    });
+  });
+
+  it('CHREODE_LOCK_PATH is the leader lock, and alone it means no scheduler', () =&gt; {
+    expect(schedulerPaths({ CHREODE_LOCK_PATH: '/l' })).toMatchObject({
+      leaderLock: '/l',
+      schedulerEnabled: false
+    });
+    expect(schedulerPaths({ ...DIR, CHREODE_LOCK_PATH: '/l' })).toMatchObject({
+      leaderLock: '/l',
+      schedulerEnabled: true
+    });
+  });
+
+  it('CHREODE_NO_SCHEDULER turns the scheduler off only when it is exactly 1', () =&gt; {
+    expect(enabled({ ...DIR, CHREODE_NO_SCHEDULER: '1' })).toBe(false);
+    expect(enabled({ ...DIR, CHREODE_NO_SCHEDULER: '0' })).toBe(true);
+    expect(enabled({ ...DIR, CHREODE_NO_SCHEDULER: 'true' })).toBe(true);
+  });
+
+  it('a socket path over 100 bytes turns the scheduler off', () =&gt; {
+    expect(enabled({ CHREODE_SCHEDULER_DIR: `/${'d'.repeat(94)}` })).toBe(true);
+    expect(enabled({ CHREODE_SCHEDULER_DIR: `/${'d'.repeat(95)}` })).toBe(false);
+    expect(enabled({ CHREODE_SCHEDULER_DIR: `/${'é'.repeat(48)}` })).toBe(false);
+  });
+
+  it.each([
+    ['true', false],
+    ['1', false],
+    ['FALSE', false],
+    ['', true],
+    ['false', true],
+    ['0', true]
+  ])('CI=%j without a scheduler directory gives schedulerEnabled %s', (CI, expected) =&gt; {
+    expect(enabled({})).toBe(true);
+    expect(enabled({ CI })).toBe(expected);
+  });
+
+  it('CI beside CHREODE_SCHEDULER_DIR leaves the scheduler on', () =&gt; {
+    expect(enabled({ ...DIR, CI: 'true' })).toBe(true);
+  });
+
+  it('treats an empty CHREODE_SCHEDULER_DIR or CHREODE_LOCK_PATH as not set', () =&gt; {
+    expect(schedulerPaths({ CHREODE_SCHEDULER_DIR: '', CHREODE_LOCK_PATH: '' })).toEqual(
+      schedulerPaths({})
+    );
+    expect(schedulerPaths({ CHREODE_SCHEDULER_DIR: '' })).toEqual(schedulerPaths({}));
+    expect(schedulerPaths({ CHREODE_LOCK_PATH: '' })).toEqual(schedulerPaths({}));
+    expect(enabled({ CHREODE_SCHEDULER_DIR: '', CHREODE_LOCK_PATH: '/l' })).toBe(false);
+    expect(enabled({ CHREODE_SCHEDULER_DIR: '/s', CHREODE_LOCK_PATH: '', CI: 'true' })).toBe(true);
+  });
+
+  it('uses a CHREODE_SCHEDULER_DIR or CHREODE_LOCK_PATH as given, with no ~ expansion', () =&gt; {
+    expect(schedulerPaths({ CHREODE_SCHEDULER_DIR: '~/sched', CHREODE_LOCK_PATH: '~/l' })).toMatchObject({
+      dir: '~/sched',
+      socket: '~/sched/sock',
+      leaderLock: '~/l'
+    });
+  });
+});</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Write the failing test <code>src/scheduler/contract/duration.spec.ts</code>.
+<pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { parseDuration } from './duration.js';
+
+describe('parseDuration', () =&gt; {
+  it.each([
+    ['45s', 45_000],
+    ['5m', 300_000],
+    ['2h', 7_200_000],
+    ['1d', 86_400_000],
+    ['0s', 0]
+  ])('%s is %d ms', (text, ms) =&gt; {
+    expect(parseDuration(text)).toBe(ms);
+  });
+
+  it.each(['', '5', 'm', '1.5h', '-5m', '5 m', ' 5m', '5M', '5ms', 'soon'])(
+    'rejects %j, quoting it',
+    (text) =&gt; {
+      expect(() =&gt; parseDuration(text)).toThrow(`invalid duration "${text}"`);
+    }
+  );
+});</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Write the failing test <code>src/scheduler/contract/wait.spec.ts</code>. The sentences are the wording table of row S6.
+<pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { describeWait } from './wait.js';
+
+describe('describeWait', () =&gt; {
+  it('ahead', () =&gt; {
+    expect(describeWait({ kind: 'ahead', units: 3 })).toBe('waiting behind 3 other unit(s)');
+  });
+
+  it('no-room, in gigabytes of 1000 with one decimal place', () =&gt; {
+    expect(
+      describeWait({ kind: 'no-room', neededBytes: 6_000_000_000, freeBytes: 2_340_000_000 })
+    ).toBe('waiting for memory: needs 6.0 GB, 2.3 GB free');
+  });
+
+  it('ceiling', () =&gt; {
+    expect(describeWait({ kind: 'ceiling', running: 5, max: 5 })).toBe(
+      'waiting: 5 units already running (limit 5)'
+    );
+  });
+
+  it('holds', () =&gt; {
+    const heldBy = { repo: 'mindlace/chreode', label: 'test:e2e', variant: '' };
+    expect(describeWait({ kind: 'holds', resource: 'port:4173', heldBy })).toBe(
+      'waiting for port:4173, held by test:e2e in mindlace/chreode'
+    );
+  });
+
+  it('exclusive, both roles', () =&gt; {
+    expect(describeWait({ kind: 'exclusive', role: 'self', running: 2 })).toBe(
+      'waiting for 2 running unit(s) to finish, to run alone'
+    );
+    expect(describeWait({ kind: 'exclusive', role: 'other', running: 1 })).toBe(
+      'waiting while another unit runs alone'
+    );
+  });
+
+  it('brake', () =&gt; {
+    expect(describeWait({ kind: 'brake', signals: ['pressure', 'swap'] })).toBe(
+      'waiting for the machine to recover (pressure, swap)'
+    );
+  });
+
+  it('settling', () =&gt; {
+    expect(describeWait({ kind: 'settling', ms: 8000 })).toBe(
+      'waiting for the machine to settle'
+    );
+  });
+});</code></pre>
+      </li>
+      <li id="t3-s4"><input type="checkbox"> Run the three and see them fail.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract/paths.spec.ts src/scheduler/contract/duration.spec.ts src/scheduler/contract/wait.spec.ts</code></pre>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> The home directory is what <code>os.homedir()</code> gives, not a <code>HOME</code> read from the <code>env</code> argument; when <code>os.homedir()</code> throws or gives an empty string, the default <code>dir</code> is <code>chreode-scheduler</code> under <code>os.tmpdir()</code>, every other field follows from that <code>dir</code>, and <code>schedulerEnabled</code> follows its usual four cases. <code>paths.spec.ts</code> covers both failing lookups (no throw, that <code>dir</code>, <code>schedulerEnabled</code> true) and that with <code>CHREODE_SCHEDULER_DIR</code> set the failing lookup changes nothing. Implement <code>schedulerPaths</code> in <code>paths.ts</code> from the path table and the four <code>schedulerEnabled</code> cases of row S11. The default <code>dir</code> is <code>join(os.homedir(), '.chreode', 'scheduler')</code>; the default <code>leaderLock</code> is <code>join(os.tmpdir(), 'chreode-signoff.lock')</code>, the same expression as <code>defaultLockPath</code> in <code>src/lock/machine-lock.ts:103-105</code>, not a <code>TMPDIR</code> read from the <code>env</code> argument. Only the default <code>dir</code> has a <code>~</code> to expand: a <code>CHREODE_SCHEDULER_DIR</code> or <code>CHREODE_LOCK_PATH</code> value is used as it is given, and one that is an empty string counts as not set, in the path table and in the <code>schedulerEnabled</code> rule alike. Read the variable names from <code>ENV</code>. It never throws.</li>
+      <li id="t3-s6"><input type="checkbox"> Implement <code>parseDuration</code> in <code>duration.ts</code>. It accepts exactly <code>/^(\d+)([smhd])$/</code>; anything else throws <code>new Error(`invalid duration "${text}": expected a whole number followed by s, m, h or d`)</code>.</li>
+      <li id="t3-s7"><input type="checkbox"> Implement <code>describeWait</code> in <code>wait.ts</code> as a <code>switch</code> on <code>reason.kind</code>. The text <code>unit(s)</code> is printed as it stands, whatever the number; the signals of a <code>brake</code> reason are joined by a comma and a space.</li>
+      <li id="t3-s8"><input type="checkbox"> Add <code>export * from './wait.js';</code> and <code>export * from './duration.js';</code> to <code>index.ts</code>, then run the three spec files and see them pass.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract</code></pre>
+      </li>
+      <li id="t3-s9"><input type="checkbox"> Format, then run the whole gate. All three exit 0.
+<pre><code data-lang="sh">npx prettier --write src/scheduler/contract
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t3-s10"><input type="checkbox"> Commit.
+<pre><code data-lang="sh">git add src/scheduler/contract
+git commit -m "feat(scheduler): implement schedulerPaths, describeWait and parseDuration"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Scheduler-side stubs and their fakes</h2>
+    <p>The owner modules of <code>probe</code>, <code>log</code>, <code>policy</code> and <code>daemon</code>, and the four fakes the daemon tests against.</p>
+    <ul>
+      <li>Delivers row S2</li>
+      <li>Delivers row S3</li>
+      <li>Delivers row S4</li>
+      <li>Delivers row S5</li>
+      <li>Delivers row S11</li>
+      <li>Delivers row S13</li>
+    </ul>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/index.ts</code>, <code>src/scheduler/log/index.ts</code>, <code>src/scheduler/log/commands.ts</code>, <code>src/scheduler/policy/index.ts</code>, <code>src/scheduler/daemon/index.ts</code>, <code>src/scheduler/main.ts</code>, <code>src/scheduler/contract/fakes.ts</code></li>
+      <li>Test: <code>src/scheduler/contract/fakes.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes, from <code>src/scheduler/contract/index.js</code> (Task 2): <code>Probe</code>, <code>MachineSample</code>, <code>TreeSample</code>, <code>LogWriter</code>, <code>LogRecord</code>, <code>History</code>, <code>UnitEstimate</code>, <code>UnitKey</code>, <code>Policy</code>, <code>PolicyInput</code>, <code>PolicyDecision</code>, <code>SchedulerPaths</code>, <code>CommandFn</code>, <code>ReportFlags</code>, <code>ReplayFlags</code>.</li>
+      <li>Produces, stubs that throw:
+        <ul>
+          <li><code>src/scheduler/probe/index.ts</code>: <code>createProbe(platform?: NodeJS.Platform): Probe</code></li>
+          <li><code>src/scheduler/log/index.ts</code>: <code>openLog(dir: string): LogWriter</code>, <code>readLog(dir: string, opts?: { since?: number }): Iterable&lt;LogRecord&gt;</code>, <code>loadHistory(logDir: string, opts?: { days?: number }): History</code></li>
+          <li><code>src/scheduler/log/commands.ts</code>: <code>reportCommand: CommandFn&lt;ReportFlags&gt;</code>, <code>replayCommand: CommandFn&lt;ReplayFlags&gt;</code></li>
+          <li><code>src/scheduler/policy/index.ts</code>: <code>getPolicy(name: string): Policy</code></li>
+          <li><code>src/scheduler/daemon/index.ts</code>: <code>startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;DaemonDeps&gt;): Promise&lt;number&gt;</code></li>
+        </ul>
+      </li>
+      <li>Produces, in <code>src/scheduler/daemon/index.ts</code>: <code>interface DaemonDeps { paths: SchedulerPaths }</code>. It has that one field because the repo's lint refuses an empty interface; no lint rule is switched off for it. The daemon unit adds the rest.</li>
+      <li>Produces: <code>src/scheduler/main.ts</code>, the scheduler process entry point. It calls <code>startDaemon(process.env)</code> and sets <code>process.exitCode</code> from its result. It exports nothing.</li>
+      <li>Produces, in <code>src/scheduler/contract/fakes.ts</code>:
+        <ul>
+          <li><code>fakeProbe(script: { machine?: MachineSample[]; trees?: TreeSample[][] }): Probe</code></li>
+          <li><code>fakePolicy(decide: (input: PolicyInput) => Partial&lt;PolicyDecision&gt;): Policy</code>, with <code>name</code> <code>fake</code>, <code>version</code> 1 and <code>defaults</code> <code>{}</code></li>
+          <li><code>memoryLog(): LogWriter &amp; { records: LogRecord[] }</code></li>
+          <li><code>fakeHistory(estimates: Record&lt;string, UnitEstimate&gt;): History &amp; { observed: LogRecord[] }</code></li>
+          <li><code>keyOf(key: UnitKey): string</code></li>
+        </ul>
+      </li>
+    </ul>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing test <code>src/scheduler/contract/fakes.spec.ts</code>.
+<pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { fakeHistory, fakePolicy, fakeProbe, keyOf, memoryLog } from './fakes.js';
+import type { LogRecord, MachineSample, PolicyInput, TreeSample, UnitEstimate } from './index.js';
+
+const sample = (at: number): MachineSample =&gt; ({
+  at,
+  loadAvg1: 0,
+  pressureLevel: 1,
+  swapUsedBytes: null,
+  swapOutPages: null,
+  compressorBytes: null,
+  freeBytes: 0,
+  kernelCpuMs: null,
+  kernelCores: null
+});
+const tree = (grantId: string): TreeSample =&gt; ({
+  grantId,
+  at: 0,
+  processes: 1,
+  rssBytes: 1,
+  footprintBytes: null,
+  cpuMs: null
+});
+const INPUT: PolicyInput = {
+  now: 0,
+  machine: { platform: 'darwin', cores: 1, totalMemBytes: 1 },
+  sample: null,
+  previousSample: null,
+  running: [],
+  waiting: [],
+  lastAdmissionAt: null,
+  params: {}
+};
+const STOP: LogRecord = { v: 1, at: 1, type: 'scheduler-stop', reason: 'idle' };
+const NO_FOOTPRINT = { footprint: false };
+
+describe('keyOf', () =&gt; {
+  it('joins repo, label and variant with a space', () =&gt; {
+    expect(keyOf({ repo: 'o/n', label: 'unit', variant: 'abc' })).toBe('o/n unit abc');
+    expect(keyOf({ repo: 'o/n', label: 'unit', variant: '' })).toBe('o/n unit ');
+  });
+});
+
+describe('fakeProbe', () =&gt; {
+  it('returns its samples in order and repeats the last one', async () =&gt; {
+    const probe = fakeProbe({ machine: [sample(1), sample(2)], trees: [[tree('g1')], [tree('g2')]] });
+    expect([await probe.machine(), await probe.machine(), await probe.machine()]).toEqual([
+      sample(1),
+      sample(2),
+      sample(2)
+    ]);
+    expect([
+      await probe.trees([], NO_FOOTPRINT),
+      await probe.trees([], NO_FOOTPRINT),
+      await probe.trees([], NO_FOOTPRINT)
+    ]).toEqual([[tree('g1')], [tree('g2')], [tree('g2')]]);
+  });
+
+  it.each([{}, { machine: [], trees: [] }])(
+    'with nothing scripted (%j), gives the idle sample and no trees',
+    async (script) =&gt; {
+      const probe = fakeProbe(script);
+      expect(await probe.machine()).toEqual(sample(0));
+      expect(await probe.trees([], NO_FOOTPRINT)).toEqual([]);
+    }
+  );
+});
+
+describe('fakePolicy', () =&gt; {
+  it('is named fake, version 1, with no defaults', () =&gt; {
+    expect(fakePolicy(() =&gt; ({}))).toMatchObject({ name: 'fake', version: 1, defaults: {} });
+  });
+
+  it('fills what its function leaves out', () =&gt; {
+    expect(fakePolicy(() =&gt; ({})).decide(INPUT)).toEqual({
+      admit: null,
+      braked: [],
+      reasons: {},
+      recheckInMs: 5000
+    });
+  });
+
+  it('keeps what its function returns, and hands it the input', () =&gt; {
+    const seen: PolicyInput[] = [];
+    const policy = fakePolicy((input) =&gt; {
+      seen.push(input);
+      return { admit: 'u1', braked: ['load'] };
+    });
+    expect(policy.decide(INPUT)).toEqual({ admit: 'u1', braked: ['load'], reasons: {}, recheckInMs: 5000 });
+    expect(seen).toEqual([INPUT]);
+  });
+});
+
+describe('memoryLog', () =&gt; {
+  it('keeps what is appended, in order', async () =&gt; {
+    const log = memoryLog();
+    log.append(STOP);
+    log.append({ ...STOP, at: 2 });
+    expect(log.records).toEqual([STOP, { ...STOP, at: 2 }]);
+    await expect(log.close()).resolves.toBeUndefined();
+  });
+});
+
+describe('fakeHistory', () =&gt; {
+  it('looks estimates up by keyOf and records what it observes', () =&gt; {
+    const estimate: UnitEstimate = {
+      samples: 1,
+      peakBytes: 1,
+      durationMs: 1,
+      soloDurationMs: null,
+      cpuCores: null
+    };
+    const key = { repo: 'o/n', label: 'unit', variant: '' };
+    const history = fakeHistory({ [keyOf(key)]: estimate });
+    expect(history.estimate(key)).toBe(estimate);
+    expect(history.estimate({ ...key, label: 'other' })).toBeNull();
+    history.observe(STOP);
+    expect(history.observed).toEqual([STOP]);
+  });
+});</code></pre>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run it and see it fail to import.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract/fakes.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Create <code>src/scheduler/contract/fakes.ts</code> with the five functions under Produces. The idle sample of <code>fakeProbe</code> is the constant below, from the spec.
+<pre><code data-lang="ts">// fakeProbe's idle sample
+const idle: MachineSample = {
+  at: 0,
+  loadAvg1: 0,
+  pressureLevel: 1,
+  swapUsedBytes: null,
+  swapOutPages: null,
+  compressorBytes: null,
+  freeBytes: 0,
+  kernelCpuMs: null,
+  kernelCores: null
+};</code></pre>
+      </li>
+      <li id="t4-s4"><input type="checkbox"> Run the test again and see it pass.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract/fakes.spec.ts</code></pre>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> Create the five stub modules under Produces, with <code>DaemonDeps</code> in the daemon module. Each function body is the one throwing statement.</li>
+      <li id="t4-s6"><input type="checkbox"> Create <code>src/scheduler/main.ts</code>: one statement, <code>process.exitCode = await startDaemon(process.env);</code>, after its import. No test imports this file.</li>
+      <li id="t4-s7"><input type="checkbox"> Format, then run the whole gate. All three exit 0.
+<pre><code data-lang="sh">npx prettier --write src/scheduler
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t4-s8"><input type="checkbox"> Commit.
+<pre><code data-lang="sh">git add src/scheduler
+git commit -m "feat(scheduler): add probe, log, policy and daemon stubs with their fakes"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Client-side stubs, the serial session stand-in and fakeSession</h2>
+    <p>The owner modules of <code>client</code>, <code>telemetry</code> and <code>runner</code>, the two stand-ins of rows S6 and S9, the <code>./gate</code> package export, and the session fake.</p>
+    <ul>
+      <li>Delivers row S6</li>
+      <li>Delivers row S7</li>
+      <li>Delivers row S8</li>
+      <li>Delivers row S9</li>
+    </ul>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/scheduler/client/index.ts</code>, <code>src/gate/index.ts</code>, <code>src/telemetry/index.ts</code>, <code>src/run/scheduled.ts</code></li>
+      <li>Modify: <code>src/signoff/run.ts</code> (one new export after <code>runSignoff</code>, which starts at line 112, and its type imports; nothing else)</li>
+      <li>Modify: <code>package.json</code> (<code>exports</code>), <code>src/scheduler/contract/fakes.ts</code></li>
+      <li>Test: <code>src/scheduler/client/index.spec.ts</code>, <code>src/scheduler/contract/fakes.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes, from <code>src/scheduler/contract/index.js</code>: <code>Session</code>, <code>SessionMode</code>, <code>Grant</code>, <code>SessionDeps</code>, <code>RequestSpec</code>, <code>SchedulerStatus</code>, <code>UnitOutcome</code>, <code>UnitSpec</code>, <code>GateOptions</code>, <code>ENV</code>, <code>TelemetryRecord</code>, <code>StepResult</code>, <code>ScheduledRunDeps</code>, <code>StepRunnerOptions</code>, <code>RunReport</code>, <code>RunContext</code>, <code>CommandFn</code>, and <code>schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths</code> (Task 3).</li>
+      <li>Consumes, from existing code: <code>fileLock</code> and <code>MachineLock</code> (<code>src/lock/machine-lock.ts:69</code> and <code>:18</code>), <code>runSignoff</code>, <code>SignoffOptions</code>, <code>SignoffDeps</code> (<code>src/signoff/run.ts</code>), <code>PlannedStep</code>, <code>ResolvedConfig</code>.</li>
+      <li>Produces, in <code>src/scheduler/client/index.ts</code>:
+        <ul>
+          <li><code>interface StandInDeps extends SessionDeps { lock: (path: string) => MachineLock }</code></li>
+          <li><code>openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;StandInDeps&gt;): Promise&lt;Session&gt;</code>, a stand-in that works</li>
+          <li><code>queryStatus(deps?: Partial&lt;SessionDeps&gt;): Promise&lt;SchedulerStatus | null&gt;</code>, a stub</li>
+          <li><code>stopCommand: CommandFn&lt;Record&lt;string, never&gt;&gt;</code>, a stub</li>
+        </ul>
+      </li>
+      <li>Produces, in <code>src/gate/index.ts</code>: <code>gate(options: GateOptions): void</code>, a stub, and the type re-export <code>GateOptions</code>. The module imports nothing but that type.</li>
+      <li>Produces, in <code>src/telemetry/index.ts</code>, stubs: <code>appendTelemetry(record: TelemetryRecord, env?: NodeJS.ProcessEnv): void</code>, <code>readTelemetry(path: string): TelemetryRecord[]</code>.</li>
+      <li>Produces, in <code>src/run/scheduled.ts</code>, stubs: <code>unitsFor(steps: readonly PlannedStep[], repo: string, cwd: string): UnitSpec[]</code>, <code>runScheduledSteps(steps: readonly PlannedStep[], deps: ScheduledRunDeps): Promise&lt;StepResult[]&gt;</code>, <code>stepRunner(opts: StepRunnerOptions): ScheduledRunDeps['runStep']</code>.</li>
+      <li>Produces, in <code>src/signoff/run.ts</code>: <code>runSignoffReport(loadConfig: () => Promise&lt;ResolvedConfig&gt;, opts: SignoffOptions, overrides?: Partial&lt;SignoffDeps&gt;, ctx?: RunContext): Promise&lt;RunReport&gt;</code>, a stand-in that works.</li>
+      <li>Produces, in <code>package.json</code>: the export <code>"./gate": { "types": "./dist/gate/index.d.ts", "default": "./dist/gate/index.js" }</code>.</li>
+      <li>Produces, in <code>src/scheduler/contract/fakes.ts</code>: <code>FakeSession</code>, <code>FakeSessionOptions</code> and <code>fakeSession(opts?: FakeSessionOptions): FakeSession</code>, as below.</li>
+    </ul>
+<pre><code data-lang="ts">export interface FakeSession extends Session {
+  acquired: { unitIndex: number; attempt: 1 | 2; exclusive: boolean; maxWaitMs: number | null }[];
+  started: { grantId: string; rootPid: number; pgid: number | null }[];
+  released: { grantId: string; outcome: UnitOutcome }[];
+  closed: boolean;
+}
+
+export interface FakeSessionOptions {
+  mode?: SessionMode;
+  coRan?: boolean[];
+  env?: Record&lt;string, string&gt;;
+  rejectAcquire?: { at: number; error: Error };
+  onWait?: (text: string | null) =&gt; void;
+  waits?: string[];
+}</code></pre>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing test <code>src/scheduler/client/index.spec.ts</code>.
+<pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import type { MachineLock } from '../../lock/machine-lock.js';
+import type { UnitOutcome } from '../contract/index.js';
+import { openSession } from './index.js';
+
+const REQUEST = { origin: 'check' as const, units: [] };
+const PASSED: UnitOutcome = { state: 'passed', exitCode: 0, durationMs: 1 };
+
+function harness(env: NodeJS.ProcessEnv, failWith?: Error) {
+  const events: string[] = [];
+  const paths: string[] = [];
+  const logs: string[] = [];
+  const waits: (string | null)[] = [];
+  const lock = (path: string): MachineLock =&gt; {
+    paths.push(path);
+    return {
+      acquire: async () =&gt; {
+        if (failWith) throw failWith;
+        events.push('acquire');
+        return async () =&gt; void events.push('release');
+      }
+    };
+  };
+  const deps = {
+    env,
+    lock,
+    log: (m: string) =&gt; void logs.push(m),
+    onWait: (text: string | null) =&gt; void waits.push(text),
+    maxWaitMs: 1
+  };
+  return { events, paths, logs, waits, deps };
+}
+
+describe('openSession (serial stand-in)', () =&gt; {
+  it('asks for the lock at leaderLock, takes it once, and releases it on close', async () =&gt; {
+    const h = harness({ CHREODE_SCHEDULER_DIR: '/s' });
+    const session = await openSession(REQUEST, h.deps);
+    expect(session.mode).toBe('serial-fallback');
+    expect(h.events).toEqual([]);
+
+    const first = await session.acquire(0);
+    const second = await session.acquire(1, { attempt: 2, exclusive: true, maxWaitMs: 1 });
+    expect(h.paths).toEqual(['/s/leader.lock']);
+    expect(h.events).toEqual(['acquire']);
+
+    first.started(123, 123);
+    expect(await first.release(PASSED)).toEqual({ coRan: false });
+    expect(await second.release(PASSED)).toEqual({ coRan: false });
+    expect(h.events).toEqual(['acquire']);
+
+    await session.close();
+    expect(h.events).toEqual(['acquire', 'release']);
+    await session.close();
+    expect(h.events).toEqual(['acquire', 'release']);
+  });
+
+  it('gives serial grants the id serial and CHREODE_GRANT=serial', async () =&gt; {
+    const session = await openSession(REQUEST, harness({}).deps);
+    const grants = [await session.acquire(0), await session.acquire(1)];
+    expect(grants.map((g) =&gt; [g.id, g.env])).toEqual([
+      ['serial', { CHREODE_GRANT: 'serial' }],
+      ['serial', { CHREODE_GRANT: 'serial' }]
+    ]);
+  });
+
+  it('releases nothing when closed before any acquire', async () =&gt; {
+    const h = harness({});
+    await (await openSession(REQUEST, h.deps)).close();
+    expect(h.events).toEqual([]);
+  });
+
+  it('is serial whatever schedulerEnabled says, and logs and reports nothing of its own', async () =&gt; {
+    for (const env of [{ CHREODE_SCHEDULER_DIR: '/s' }, { CHREODE_NO_SCHEDULER: '1' }, { CHREODE_GRANT: '' }]) {
+      const h = harness(env);
+      const session = await openSession(REQUEST, h.deps);
+      await session.acquire(0);
+      await session.close();
+      expect([session.mode, h.logs, h.waits]).toEqual(['serial-fallback', [], []]);
+    }
+  });
+
+  it('is inherited when CHREODE_GRANT is set: no lock, the grant id from it, an empty environment', async () =&gt; {
+    const h = harness({ CHREODE_GRANT: 'g7' });
+    const session = await openSession(REQUEST, h.deps);
+    expect(session.mode).toBe('inherited');
+    const grant = await session.acquire(0);
+    expect([grant.id, grant.env]).toEqual(['g7', {}]);
+    grant.started(123, null);
+    expect(await grant.release(PASSED)).toEqual({ coRan: false });
+    await session.close();
+    expect([h.paths, h.events]).toEqual([[], []]);
+  });
+
+  it('rejects an acquire with the lock\'s own error, and close then releases nothing', async () =&gt; {
+    const error = new Error('timed out waiting for the signoff lock');
+    const h = harness({}, error);
+    const session = await openSession(REQUEST, h.deps);
+    await expect(session.acquire(0)).rejects.toBe(error);
+    await session.close();
+    expect(h.events).toEqual([]);
+  });
+});</code></pre>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Add the failing <code>fakeSession</code> tests to <code>src/scheduler/contract/fakes.spec.ts</code> (import <code>fakeSession</code> and the type <code>UnitOutcome</code>).
+<pre><code data-lang="ts">describe('fakeSession', () =&gt; {
+  const PASSED: UnitOutcome = { state: 'passed', exitCode: 0, durationMs: 1 };
+
+  it('defaults to mode scheduled and an empty grant environment', async () =&gt; {
+    const session = fakeSession();
+    expect(session.mode).toBe('scheduled');
+    expect((await session.acquire(0)).env).toEqual({});
+    expect(fakeSession({ mode: 'inherited' }).mode).toBe('inherited');
+  });
+
+  it('grants every acquire at once and records it', async () =&gt; {
+    const session = fakeSession({ env: { CHREODE_GRANT: 'x' } });
+    const g1 = await session.acquire(0);
+    const g2 = await session.acquire(0, { attempt: 2, exclusive: true, maxWaitMs: 600_000 });
+    expect([g1.id, g2.id]).toEqual(['g1', 'g2']);
+    expect(g1.env).toEqual({ CHREODE_GRANT: 'x' });
+    expect(session.acquired).toEqual([
+      { unitIndex: 0, attempt: 1, exclusive: false, maxWaitMs: null },
+      { unitIndex: 0, attempt: 2, exclusive: true, maxWaitMs: 600_000 }
+    ]);
+  });
+
+  it('records started and released, and answers the n-th release from coRan', async () =&gt; {
+    const session = fakeSession({ coRan: [true] });
+    const g1 = await session.acquire(0);
+    g1.started(11, null);
+    expect(await g1.release(PASSED)).toEqual({ coRan: true });
+    const g2 = await session.acquire(1);
+    expect(await g2.release(PASSED)).toEqual({ coRan: false });
+    expect(session.started).toEqual([{ grantId: 'g1', rootPid: 11, pgid: null }]);
+    expect(session.released).toEqual([
+      { grantId: 'g1', outcome: PASSED },
+      { grantId: 'g2', outcome: PASSED }
+    ]);
+  });
+
+  it('rejects the acquire numbered rejectAcquire.at: recorded, no onWait, no grant id used', async () =&gt; {
+    const error = new Error('cancelled');
+    const texts: (string | null)[] = [];
+    const session = fakeSession({
+      rejectAcquire: { at: 1, error },
+      waits: ['a'],
+      onWait: (text) =&gt; texts.push(text)
+    });
+    expect((await session.acquire(0)).id).toBe('g1');
+    await expect(session.acquire(1)).rejects.toBe(error);
+    expect((await session.acquire(2)).id).toBe('g2');
+    expect(session.acquired.map((a) =&gt; a.unitIndex)).toEqual([0, 1, 2]);
+    expect(texts).toEqual(['a', null, 'a', null]);
+  });
+
+  it('with waits, calls onWait with each text and then null, on every acquire', async () =&gt; {
+    const texts: (string | null)[] = [];
+    const session = fakeSession({ waits: ['a', 'b'], onWait: (text) =&gt; texts.push(text) });
+    await session.acquire(0);
+    await session.acquire(1);
+    expect(texts).toEqual(['a', 'b', null, 'a', 'b', null]);
+  });
+
+  it('records close', async () =&gt; {
+    const session = fakeSession();
+    expect(session.closed).toBe(false);
+    await session.close();
+    expect(session.closed).toBe(true);
+  });
+});</code></pre>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Run both and see them fail.
+<pre><code data-lang="sh">npx vitest run src/scheduler/client/index.spec.ts src/scheduler/contract/fakes.spec.ts</code></pre>
+      </li>
+      <li id="t5-s4"><input type="checkbox"> Create <code>src/scheduler/client/index.ts</code> with <code>StandInDeps</code> and <code>openSession</code>. The session reads <code>deps.env</code>, defaulting to <code>process.env</code>.
+        <ul>
+          <li>With <code>CHREODE_GRANT</code> set and not empty the mode is <code>inherited</code>: no lock is taken, and every grant has the value of <code>CHREODE_GRANT</code> as its id and an empty <code>env</code>.</li>
+          <li>Otherwise the mode is <code>serial-fallback</code>, whatever <code>schedulerEnabled</code> says; the stand-in never tries the scheduler. The first <code>acquire</code> calls <code>deps.lock(schedulerPaths(env).leaderLock)</code> and acquires it; later ones resolve at once. <code>close</code> releases the lock, is safe to call twice, and releases nothing when no <code>acquire</code> was made.</li>
+          <li>A serial grant has id <code>serial</code> and <code>env</code> <code>{ CHREODE_GRANT: 'serial' }</code>, with no <code>CHREODE_TELEMETRY</code>.</li>
+          <li>In both modes <code>started</code> does nothing and <code>release</code> resolves with <code>{ coRan: false }</code>.</li>
+          <li>The default <code>lock</code> is <code>fileLock</code> with the label <code>signoff</code>, the hint text of <code>signoffLock</code> (<code>src/lock/machine-lock.ts:111</code>, copied; that module is not edited), and the session's <code>log</code> as its log. The default <code>log</code> writes to stdout.</li>
+          <li>The stand-in logs nothing of its own and ignores <code>signal</code>, <code>onWait</code> and <code>maxWaitMs</code>, on the session and on <code>acquire</code>. A wait for the lock ends by the lock's own one-hour limit, with the lock's own error.</li>
+          <li><code>queryStatus</code> and <code>stopCommand</code> are throwing stubs.</li>
+        </ul>
+      </li>
+      <li id="t5-s5"><input type="checkbox"> Add <code>FakeSession</code>, <code>FakeSessionOptions</code> and <code>fakeSession</code> to <code>fakes.ts</code>. Every <code>acquire</code> is recorded, a rejected one included; a rejected one calls no <code>onWait</code> and uses no grant number.</li>
+      <li id="t5-s6"><input type="checkbox"> Run both spec files again and see them pass.
+<pre><code data-lang="sh">npx vitest run src/scheduler/client/index.spec.ts src/scheduler/contract/fakes.spec.ts</code></pre>
+      </li>
+      <li id="t5-s7"><input type="checkbox"> Create the three stub modules <code>src/gate/index.ts</code>, <code>src/telemetry/index.ts</code> and <code>src/run/scheduled.ts</code> as under Produces.</li>
+      <li id="t5-s8"><input type="checkbox"> Add <code>runSignoffReport</code> to <code>src/signoff/run.ts</code>, after <code>runSignoff</code>. It awaits <code>runSignoff(loadConfig, opts, overrides)</code> and resolves with that exit code and <code>steps: []</code>. Its <code>ctx</code> parameter is unused. Change nothing else in the file. It has no unit test here: <code>src/signoff/run.spec.ts</code> belongs to the <code>runner</code> unit, and the signoff integration test keeps covering <code>runSignoff</code>.</li>
+      <li id="t5-s9"><input type="checkbox"> Add the <code>./gate</code> entry to <code>exports</code> in <code>package.json</code>, after <code>./reporters/vitest</code>.</li>
+      <li id="t5-s10"><input type="checkbox"> Format, then run the whole gate. All three exit 0.
+<pre><code data-lang="sh">npx prettier --write src/scheduler src/gate src/telemetry src/run/scheduled.ts src/signoff/run.ts package.json
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t5-s11"><input type="checkbox"> Commit.
+<pre><code data-lang="sh">git add src/scheduler src/gate src/telemetry src/run/scheduled.ts src/signoff/run.ts package.json
+git commit -m "feat(scheduler): add client, gate, telemetry and runner stubs with the serial session"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: Jobs, hook and install stubs, and memoryJobs</h2>
+    <p>The owner modules of <code>jobs</code>, <code>hook</code> and <code>install</code>, the job runner entry point, the hook's parser dependency, and the job store fake.</p>
+    <ul>
+      <li>Delivers row S12</li>
+      <li>Delivers row S14</li>
+      <li>Delivers row S15</li>
+    </ul>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/jobs/index.ts</code>, <code>src/jobs/commands.ts</code>, <code>src/jobs/runner.ts</code>, <code>src/hook/index.ts</code>, <code>src/install/index.ts</code></li>
+      <li>Modify: <code>package.json</code> and <code>package-lock.json</code> (through <code>npm install</code>), <code>src/scheduler/contract/fakes.ts</code></li>
+      <li>Test: <code>src/scheduler/contract/fakes.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes, from <code>src/scheduler/contract/index.js</code>: <code>JobRecord</code>, <code>JobSpec</code>, <code>WatchOptions</code>, <code>WatchIo</code>, <code>InlineMain</code>, <code>JobsApi</code>, <code>JobRefused</code>, <code>CommandFn</code>, <code>WaitFlags</code>, <code>HookDecision</code>, <code>ScriptAnalysis</code>, <code>WrapPlan</code>, <code>HookPlan</code>, <code>WrapScriptsFlags</code>, <code>HookInstallFlags</code>, <code>InstallFlags</code>.</li>
+      <li>Consumes: <code>MediatedCommand</code> from <code>src/config/types.ts</code> (Task 1); <code>main</code> from <code>src/cli.ts</code>, which is assignable to <code>InlineMain</code> as it stands today and after Task 7.</li>
+      <li>Produces, in <code>src/jobs/index.ts</code>, stubs:
+        <ul>
+          <li><code>submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;</code></li>
+          <li><code>watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;</code></li>
+          <li><code>cancelJob(id: string): Promise&lt;JobRecord&gt;</code></li>
+          <li><code>readJob(id: string): JobRecord | null</code></li>
+          <li><code>listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[]</code></li>
+          <li><code>runJob(id: string, main: InlineMain): Promise&lt;number&gt;</code></li>
+          <li><code>jobs: JobsApi</code>, an object of the first five</li>
+        </ul>
+      </li>
+      <li>Produces, in <code>src/jobs/commands.ts</code>, stubs: <code>watchToEnd(id: string, opts: { waitMs: number | null; json: 'record' | 'report' | null }, io: WatchIo, api?: JobsApi): Promise&lt;number&gt;</code>, <code>waitCommand: CommandFn&lt;WaitFlags&gt;</code>, <code>cancelCommand: CommandFn&lt;{ job: string }&gt;</code>, <code>jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }&gt;</code>.</li>
+      <li>Produces: <code>src/jobs/runner.ts</code>, the job runner entry point. It calls <code>runJob(process.argv[2], main)</code> and sets <code>process.exitCode</code> from its result. It exports nothing.</li>
+      <li>Produces, in <code>src/hook/index.ts</code>, stubs: <code>decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision</code>, <code>analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis</code>, <code>sessionContext(mediate: readonly MediatedCommand[]): string | null</code>, <code>hookCommand: CommandFn&lt;Record&lt;string, never&gt;&gt;</code>.</li>
+      <li>Produces, in <code>src/install/index.ts</code>, stubs: <code>planWrap(scripts: Readonly&lt;Record&lt;string, unknown&gt;&gt;, mediate: readonly MediatedCommand[], analyse: typeof analyseScript): WrapPlan</code>, <code>planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan</code>, <code>wrapScriptsCommand: CommandFn&lt;WrapScriptsFlags&gt;</code>, <code>hookInstallCommand: CommandFn&lt;HookInstallFlags&gt;</code>, <code>installCommand: CommandFn&lt;InstallFlags&gt;</code>.</li>
+      <li>Produces, in <code>fakes.ts</code>: <code>memoryJobs(opts?: { failSubmit?: Error }): JobsApi &amp; { finish(id: string, patch: Partial&lt;JobRecord&gt;): void }</code>.</li>
+      <li>Produces, in <code>package.json</code>: the runtime dependency <code>unbash</code>.</li>
+    </ul>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t6-s1"><input type="checkbox"> Add the failing <code>memoryJobs</code> tests to <code>src/scheduler/contract/fakes.spec.ts</code> (import <code>memoryJobs</code>, <code>PassThrough</code> from <code>node:stream</code>, and <code>JobRefused</code> and the type <code>JobSpec</code> from <code>./index.js</code>).
+<pre><code data-lang="ts">describe('memoryJobs', () =&gt; {
+  const spec = (over: Partial&lt;JobSpec&gt; = {}): JobSpec =&gt; ({
+    kind: 'signoff',
+    cwd: '/repo',
+    argv: [],
+    head: 'h1',
+    env: {},
+    ...over
+  });
+  const RUN = spec({ kind: 'run', head: null, argv: ['tsc'] });
+  const watch = { waitMs: null, out: new PassThrough() };
+
+  it('creates a running job with the id 00000001 and the initial fields', async () =&gt; {
+    const jobs = memoryJobs();
+    const { job, joined } = await jobs.submitJob(spec({ argv: ['--full'] }));
+    expect(joined).toBe(false);
+    expect(job).toEqual({
+      id: '00000001',
+      kind: 'signoff',
+      cwd: '/repo',
+      argv: ['--full'],
+      head: 'h1',
+      state: 'running',
+      createdAt: 0,
+      startedAt: 0,
+      finishedAt: null,
+      exitCode: null,
+      runnerPid: null,
+      waitingFor: null,
+      steps: []
+    });
+    expect(jobs.readJob('00000001')).toEqual(job);
+    expect((await jobs.submitJob(RUN)).job.id).toBe('00000002');
+  });
+
+  it('joins an active job with the same kind, cwd, argv and head', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const again = await jobs.submitJob(spec());
+    expect([again.joined, again.job.id]).toEqual([true, '00000001']);
+    expect(jobs.listJobs()).toHaveLength(1);
+  });
+
+  it('refuses a different signoff or check in the same cwd, naming the active job', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    for (const other of [spec({ head: 'h2' }), spec({ argv: ['--full'] }), spec({ kind: 'check' })]) {
+      const refusal = await jobs.submitJob(other).catch((err: unknown) =&gt; err);
+      expect(refusal).toBeInstanceOf(JobRefused);
+      expect((refusal as Error).message).toBe('job 00000001 (signoff) is already active in /repo');
+    }
+    expect((await jobs.submitJob(spec({ cwd: '/other', head: 'h2' }))).joined).toBe(false);
+  });
+
+  it('never joins or refuses a run job, and a run job blocks nothing', async () =&gt; {
+    const jobs = memoryJobs();
+    const a = await jobs.submitJob(RUN);
+    const b = await jobs.submitJob(RUN);
+    expect([a.joined, b.joined, a.job.id, b.job.id]).toEqual([false, false, '00000001', '00000002']);
+    expect((await jobs.submitJob(spec())).job.id).toBe('00000003');
+    expect((await jobs.submitJob(RUN)).job.id).toBe('00000004');
+  });
+
+  it('with failSubmit, rejects every submit with that error and creates nothing', async () =&gt; {
+    const error = new Error('EACCES');
+    const jobs = memoryJobs({ failSubmit: error });
+    await expect(jobs.submitJob(spec())).rejects.toBe(error);
+    await expect(jobs.submitJob(RUN)).rejects.toBe(error);
+    expect(jobs.listJobs()).toEqual([]);
+  });
+
+  it('finish lays its patch over the record and resolves every watcher', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    let done = 0;
+    const watchers = [1, 2].map(() =&gt;
+      jobs.watchJob('00000001', watch).then((record) =&gt; {
+        done += 1;
+        return record;
+      })
+    );
+    await Promise.resolve();
+    expect(done).toBe(0);
+    jobs.finish('00000001', { state: 'passed', exitCode: 0, finishedAt: 5 });
+    const records = await Promise.all(watchers);
+    expect(records.map((r) =&gt; [r.id, r.state, r.exitCode, r.finishedAt, r.cwd])).toEqual([
+      ['00000001', 'passed', 0, 5, '/repo'],
+      ['00000001', 'passed', 0, 5, '/repo']
+    ]);
+    expect(jobs.readJob('00000001')).toEqual(records[0]);
+  });
+
+  it('watchJob with a waitMs resolves at once with the job as it is', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    expect((await jobs.watchJob('00000001', { ...watch, waitMs: 5000 })).state).toBe('running');
+  });
+
+  it('watchJob on a job already final resolves at once and writes nothing to out', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    jobs.finish('00000001', { state: 'failed', exitCode: 1 });
+    const out = new PassThrough();
+    expect(await jobs.watchJob('00000001', { waitMs: null, out })).toMatchObject({
+      state: 'failed',
+      exitCode: 1
+    });
+    expect(out.read()).toBeNull();
+  });
+
+  it('cancelJob cancels an active job, resolves its watchers, and leaves a final job alone', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    const watching = jobs.watchJob('00000001', watch);
+    const cancelled = await jobs.cancelJob('00000001');
+    expect(cancelled).toMatchObject({ state: 'cancelled', exitCode: 130, finishedAt: 0 });
+    expect(await watching).toEqual(cancelled);
+
+    await jobs.submitJob(spec());
+    jobs.finish('00000002', { state: 'passed', exitCode: 0, finishedAt: 9 });
+    expect(await jobs.cancelJob('00000002')).toMatchObject({
+      state: 'passed',
+      exitCode: 0,
+      finishedAt: 9
+    });
+  });
+
+  it('a finished or cancelled job no longer blocks or joins a new one', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    jobs.finish('00000001', { state: 'passed', exitCode: 0 });
+    expect(await jobs.submitJob(spec())).toMatchObject({ joined: false, job: { id: '00000002' } });
+    await jobs.cancelJob('00000002');
+    expect(await jobs.submitJob(spec({ head: 'h2' }))).toMatchObject({
+      joined: false,
+      job: { id: '00000003' }
+    });
+  });
+
+  it('for an unknown id: watchJob and cancelJob reject, finish throws, readJob is null', async () =&gt; {
+    const jobs = memoryJobs();
+    await expect(jobs.watchJob('nope', watch)).rejects.toThrow();
+    await expect(jobs.cancelJob('nope')).rejects.toThrow();
+    expect(() =&gt; jobs.finish('nope', { state: 'passed' })).toThrow();
+    expect(jobs.readJob('nope')).toBeNull();
+  });
+
+  it('listJobs filters by an equal cwd and by active state, in creation order', async () =&gt; {
+    const jobs = memoryJobs();
+    await jobs.submitJob(spec());
+    await jobs.submitJob(spec({ cwd: '/other' }));
+    await jobs.submitJob(RUN);
+    jobs.finish('00000001', { state: 'passed', exitCode: 0 });
+    const ids = (opts?: { cwd?: string; active?: boolean }) =&gt; jobs.listJobs(opts).map((j) =&gt; j.id);
+    expect(ids()).toEqual(['00000001', '00000002', '00000003']);
+    expect(ids({ cwd: '/repo' })).toEqual(['00000001', '00000003']);
+    expect(ids({ active: true })).toEqual(['00000002', '00000003']);
+    expect(ids({ cwd: '/repo', active: true })).toEqual(['00000003']);
+    expect(ids({ cwd: '/re' })).toEqual([]);
+  });
+});</code></pre>
+      </li>
+      <li id="t6-s2"><input type="checkbox"> Run it and see the new tests fail.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract/fakes.spec.ts</code></pre>
+      </li>
+      <li id="t6-s3"><input type="checkbox"> Add <code>memoryJobs</code> to <code>fakes.ts</code>.
+        <ul>
+          <li>An id is eight digits counting from <code>00000001</code>. A new job takes <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code> from the spec and is otherwise as the first test shows.</li>
+          <li>A job is active while its state is <code>queued</code> or <code>running</code>; every other state is final.</li>
+          <li><code>submitJob</code> follows the join and refusal rules of row S14. The refusal is a <code>JobRefused</code> whose message is <code>job &lt;id&gt; (&lt;kind&gt;) is already active in &lt;cwd&gt;</code>, naming the active job. With <code>failSubmit</code>, every call rejects with that error and creates nothing.</li>
+          <li><code>finish</code> lays its patch over the record and resolves every watcher of that job.</li>
+          <li><code>watchJob</code> resolves at once when <code>waitMs</code> is not null or the job is already final, and otherwise when the job is finished or cancelled. It never writes to <code>out</code>.</li>
+          <li><code>cancelJob</code> on an active job sets <code>state</code> <code>cancelled</code>, <code>exitCode</code> 130 and <code>finishedAt</code> 0, resolves the watchers and returns the record; on a final job it returns the record unchanged.</li>
+          <li>For an unknown id, <code>watchJob</code> and <code>cancelJob</code> reject, <code>finish</code> throws and <code>readJob</code> returns null.</li>
+          <li><code>listJobs</code> keeps creation order and filters by an equal <code>cwd</code> and, with <code>active</code>, by active state.</li>
+        </ul>
+      </li>
+      <li id="t6-s4"><input type="checkbox"> Run it again and see it pass.
+<pre><code data-lang="sh">npx vitest run src/scheduler/contract/fakes.spec.ts</code></pre>
+      </li>
+      <li id="t6-s5"><input type="checkbox"> Create the four stub modules <code>src/jobs/index.ts</code>, <code>src/jobs/commands.ts</code>, <code>src/hook/index.ts</code> and <code>src/install/index.ts</code> as under Produces. <code>src/install/index.ts</code> imports <code>analyseScript</code> from <code>../hook/index.js</code> as a type.</li>
+      <li id="t6-s6"><input type="checkbox"> Create <code>src/jobs/runner.ts</code>: one statement, <code>process.exitCode = await runJob(process.argv[2], main);</code>, after its two imports. No test imports this file.</li>
+      <li id="t6-s7"><input type="checkbox"> Add the hook's shell parser as a runtime dependency. <code>package.json</code> gains it under <code>dependencies</code> and <code>package-lock.json</code> follows; no source file imports it yet.
+<pre><code data-lang="sh">npm install unbash
+git diff --stat package.json package-lock.json</code></pre>
+      </li>
+      <li id="t6-s8"><input type="checkbox"> Format, then run the whole gate. All three exit 0.
+<pre><code data-lang="sh">npx prettier --write src/jobs src/hook src/install src/scheduler/contract package.json
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t6-s9"><input type="checkbox"> Commit.
+<pre><code data-lang="sh">git add src/jobs src/hook src/install src/scheduler/contract package.json package-lock.json
+git commit -m "feat(scheduler): add jobs, hook and install stubs with the job store fake"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-7">
+    <h2>Task 7: Command stubs, the signoff stand-in and the CLI command table</h2>
+    <p>Spec <code>sec-commands-table</code>: every command reaches its owner's function through <code>src/cli.ts</code>, the signoff flags move to <code>src/signoff/flags.ts</code>, <code>repoConfigLoader</code> moves to <code>src/config/repo.ts</code>, and <code>npm test</code> builds first. No row completes here; all fifteen are delivered by now.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/signoff/flags.ts</code>, <code>src/config/repo.ts</code>, <code>src/signoff/command.ts</code>, <code>src/check/index.ts</code>, <code>src/run-command/index.ts</code>, <code>src/status/index.ts</code></li>
+      <li>Modify: <code>src/cli.ts</code> (<code>SignoffFlags</code> at lines 16-25, <code>resolveSignoffOptions</code> at 48-60, <code>buildProgram</code> at 71, <code>repoConfigLoader</code> at 139-147, <code>main</code> at 149-183)</li>
+      <li>Modify: <code>package.json</code> (<code>scripts</code>)</li>
+      <li>Test: <code>src/cli.spec.ts</code> (new tests, and one edit to the existing test at lines 172-179)</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes, from <code>src/scheduler/contract/index.js</code>: <code>CommandFn</code>, <code>JobFlags</code>, <code>CheckFlags</code>, <code>RunFlags</code>, <code>WaitFlags</code>, <code>ReportFlags</code>, <code>ReplayFlags</code>, <code>WrapScriptsFlags</code>, <code>HookInstallFlags</code>, <code>InstallFlags</code>, <code>RunContext</code>.</li>
+      <li>Consumes, command functions:
+        <ul>
+          <li><code>reportCommand</code>, <code>replayCommand</code> from <code>src/scheduler/log/commands.ts</code> (Task 4)</li>
+          <li><code>stopCommand</code> from <code>src/scheduler/client/index.ts</code> (Task 5)</li>
+          <li><code>waitCommand</code>, <code>cancelCommand</code>, <code>jobsCommand</code> from <code>src/jobs/commands.ts</code>; <code>hookCommand</code> from <code>src/hook/index.ts</code>; <code>hookInstallCommand</code>, <code>wrapScriptsCommand</code>, <code>installCommand</code> from <code>src/install/index.ts</code> (Task 6)</li>
+        </ul>
+      </li>
+      <li>Consumes, from existing code: <code>runSignoff</code> and <code>SignoffOptions</code> (<code>src/signoff/run.ts:112</code> and <code>:24</code>), <code>defaultExec</code>, <code>CONFIG_FILE</code>, <code>loadConfig</code>.</li>
+      <li>Produces, in <code>src/signoff/flags.ts</code>: <code>interface SignoffFlags extends JobFlags</code> and <code>resolveSignoffOptions(flags: SignoffFlags, env: NodeJS.ProcessEnv): SignoffOptions</code>, both moved from <code>src/cli.ts</code> with their bodies, members and comment unchanged. The <code>extends JobFlags</code> is the one addition, which the spec's CLI table asks for. The file is complete as created.</li>
+      <li>Produces, from <code>src/cli.ts</code>: the same two names, exported again, so <code>src/cli.spec.ts</code> and every other importer are unchanged.</li>
+      <li>Produces, in <code>src/config/repo.ts</code>: <code>repoConfigLoader(configFlag: string | undefined): () => Promise&lt;ResolvedConfig&gt;</code>, today's private function of <code>src/cli.ts:139-147</code> with its comment, moved unchanged and exported.</li>
+      <li>Produces, in <code>src/signoff/command.ts</code>: <code>interface CommandDeps { env: NodeJS.ProcessEnv }</code>, and <code>signoffCommand: CommandFn&lt;SignoffFlags, CommandDeps&gt;</code>, a stand-in that works. The module imports from <code>./flags.js</code>, never from <code>../cli.js</code>.</li>
+      <li>Produces, stubs: <code>checkCommand: CommandFn&lt;CheckFlags, CommandDeps&gt;</code> in <code>src/check/index.ts</code>; <code>runCommand: CommandFn&lt;RunFlags, CommandDeps&gt;</code> in <code>src/run-command/index.ts</code>; <code>statusCommand: CommandFn&lt;{ json?: boolean }&gt;</code> in <code>src/status/index.ts</code>. The first two import the type <code>CommandDeps</code> from <code>../signoff/command.js</code>.</li>
+      <li>Produces, in <code>src/cli.ts</code>: <code>main(argv?: string[], env?: NodeJS.ProcessEnv, ctx?: RunContext): Promise&lt;number&gt;</code>; and <code>buildProgram</code> with the thirteen new action members below, each <code>(flags) => Promise&lt;number&gt;</code>, beside the five it has.</li>
+      <li>Produces, in <code>package.json</code>: the script <code>"pretest": "npm run build"</code>.</li>
+    </ul>
+    <table id="tbl-plan-cli">
+      <caption>New commands: the action member, its flags type and its commander declaration</caption>
+      <thead><tr><th scope="col">Command</th><th scope="col">Action member</th><th scope="col">Flags type</th><th scope="col">Arguments and options</th><th scope="col"><code>main</code> calls</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>signoff</code> (existing)</th><td><code>signoff</code></td><td><code>SignoffFlags</code></td><td>adds <code>--json</code>, <code>--wait &lt;duration&gt;</code>, <code>--no-detach</code></td><td><code>signoffCommand(flags, ctx ?? null, { env })</code></td></tr>
+        <tr><th scope="row"><code>check</code></th><td><code>check</code></td><td><code>CheckFlags</code></td><td><code>--base &lt;ref&gt;</code>, <code>--full</code>, <code>--skip &lt;label&gt;</code> (repeats), <code>--allow-stderr</code>, <code>--json</code>, <code>--config &lt;path&gt;</code>, <code>--wait &lt;duration&gt;</code>, <code>--no-detach</code></td><td><code>checkCommand(flags, ctx ?? null, { env })</code></td></tr>
+        <tr><th scope="row"><code>run</code></th><td><code>run</code></td><td><code>RunFlags</code></td><td>argument <code>&lt;command...&gt;</code> becomes <code>command</code>; <code>--label &lt;label&gt;</code>, <code>--holds &lt;resource&gt;</code> (repeats), <code>--json</code>, <code>--wait &lt;duration&gt;</code>, <code>--no-detach</code></td><td><code>runCommand(flags, ctx ?? null, { env })</code></td></tr>
+        <tr><th scope="row"><code>wait</code></th><td><code>wait</code></td><td><code>WaitFlags</code></td><td>argument <code>&lt;job&gt;</code> becomes <code>job</code>; <code>--wait &lt;duration&gt;</code>, <code>--json</code></td><td><code>waitCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>cancel</code></th><td><code>cancel</code></td><td><code>{ job: string }</code></td><td>argument <code>&lt;job&gt;</code></td><td><code>cancelCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>jobs</code></th><td><code>jobs</code></td><td><code>{ all?: boolean; json?: boolean }</code></td><td><code>--all</code>, <code>--json</code></td><td><code>jobsCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>status</code></th><td><code>status</code></td><td><code>{ json?: boolean }</code></td><td><code>--json</code></td><td><code>statusCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>scheduler report</code></th><td><code>schedulerReport</code></td><td><code>ReportFlags</code></td><td><code>--since &lt;duration&gt;</code>, <code>--json</code></td><td><code>reportCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>scheduler replay</code></th><td><code>schedulerReplay</code></td><td><code>ReplayFlags</code></td><td><code>--policy &lt;name&gt;</code> (required), <code>--params &lt;file&gt;</code>, <code>--since &lt;duration&gt;</code></td><td><code>replayCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>scheduler stop</code></th><td><code>schedulerStop</code></td><td><code>Record&lt;string, never&gt;</code></td><td>none</td><td><code>stopCommand({}, null)</code></td></tr>
+        <tr><th scope="row"><code>hook</code></th><td><code>hook</code></td><td><code>Record&lt;string, never&gt;</code></td><td>none</td><td><code>hookCommand({}, null)</code></td></tr>
+        <tr><th scope="row"><code>hook install</code></th><td><code>hookInstall</code></td><td><code>HookInstallFlags</code></td><td><code>--dry-run</code></td><td><code>hookInstallCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>wrap-scripts</code></th><td><code>wrapScripts</code></td><td><code>WrapScriptsFlags</code></td><td><code>--dry-run</code>, <code>--check</code>, <code>--config &lt;path&gt;</code></td><td><code>wrapScriptsCommand(flags, null)</code></td></tr>
+        <tr><th scope="row"><code>install</code></th><td><code>install</code></td><td><code>InstallFlags</code></td><td><code>--dry-run</code>, <code>--no-protect</code>, <code>--repo &lt;owner/name&gt;</code>, <code>--config &lt;path&gt;</code></td><td><code>installCommand(flags, null)</code></td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><code>{ env }</code> is <code>main</code>'s own <code>env</code> argument, the same object. <code>main</code> passes no other dependency, and no third argument at all to any other command.</li>
+      <li><code>protect</code>, <code>flake-report</code>, <code>burn-in</code> and <code>timing-check</code> are unchanged, apart from importing <code>repoConfigLoader</code> from its new module.</li>
+      <li><code>scheduler</code> is a parent command with three subcommands and no action of its own. <code>hook</code> is a command with an action and one subcommand, <code>install</code>.</li>
+    </ul>
+    <h3>Steps</h3>
+    <ol>
+      <li id="t7-s1"><input type="checkbox"> In <code>src/cli.spec.ts</code>, add the helpers below and use <code>fakeActions</code> in the two existing places that build an actions object by hand (the <code>parses repeatable --skip</code> test at line 61 and <code>trapped</code> at line 89), so they keep compiling when <code>buildProgram</code> gains members. Their assertions do not change.
+<pre><code data-lang="ts">type Actions = Parameters&lt;typeof buildProgram&gt;[0];
+
+const ACTION_NAMES = [
+  'signoff', 'protect', 'flakeReport', 'burnIn', 'timingCheck', 'check', 'run', 'wait', 'cancel',
+  'jobs', 'status', 'schedulerReport', 'schedulerReplay', 'schedulerStop', 'hook', 'hookInstall',
+  'wrapScripts', 'install'
+] as const;
+
+function fakeActions(over: Partial&lt;Actions&gt; = {}): Actions {
+  const base = Object.fromEntries(ACTION_NAMES.map((name) =&gt; [name, async () =&gt; 0]));
+  return { ...(base as unknown as Actions), ...over };
+}
+
+/** Parses argv with every action recording its name and flags. */
+async function parsed(argv: string[]): Promise&lt;{ name: string; flags: Record&lt;string, unknown&gt; }[]&gt; {
+  const seen: { name: string; flags: Record&lt;string, unknown&gt; }[] = [];
+  const recording = Object.fromEntries(
+    ACTION_NAMES.map((name) =&gt; [
+      name,
+      async (flags: Record&lt;string, unknown&gt;) =&gt; {
+        seen.push({ name, flags });
+        return 0;
+      }
+    ])
+  ) as unknown as Actions;
+  const program = buildProgram(recording, () =&gt; {});
+  const quiet = (c: Command): void =&gt; {
+    c.exitOverride().configureOutput({ writeErr: () =&gt; {} });
+    c.commands.forEach(quiet);
+  };
+  quiet(program);
+  await program.parseAsync(argv, { from: 'user' });
+  return seen;
+}</code></pre>
+      </li>
+      <li id="t7-s2"><input type="checkbox"> Add the failing command-table tests to <code>src/cli.spec.ts</code> (import the type <code>Command</code> from <code>commander</code>).
+<pre><code data-lang="ts">describe('command table', () =&gt; {
+  it.each&lt;[string[], string, Record&lt;string, unknown&gt;]&gt;([
+    [['signoff'], 'signoff', { detach: true, merge: true, push: true }],
+    [
+      ['signoff', '--json', '--wait', '5m', '--no-detach', '--full'],
+      'signoff',
+      { json: true, wait: '5m', detach: false, full: true }
+    ],
+    [
+      ['check', '--base', 'abc', '--full', '--skip', 'lint', '--skip', 'test', '--allow-stderr',
+        '--json', '--config', 'c.ts', '--wait', '10m', '--no-detach'],
+      'check',
+      { base: 'abc', full: true, skip: ['lint', 'test'], allowStderr: true, json: true,
+        config: 'c.ts', wait: '10m', detach: false }
+    ],
+    [['check'], 'check', { skip: [], detach: true }],
+    [
+      ['run', '--label', 't', '--holds', 'port:1', '--holds', 'db', '--wait', '1h', '--', 'tsc', '-p', 'x'],
+      'run',
+      { label: 't', holds: ['port:1', 'db'], wait: '1h', detach: true, command: ['tsc', '-p', 'x'] }
+    ],
+    [['run', '--json', '--no-detach', '--', 'true'], 'run', { json: true, detach: false, command: ['true'] }],
+    [['wait', 'ab12cd34', '--wait', '30s', '--json'], 'wait', { job: 'ab12cd34', wait: '30s', json: true }],
+    [['cancel', 'ab12cd34'], 'cancel', { job: 'ab12cd34' }],
+    [['jobs', '--all', '--json'], 'jobs', { all: true, json: true }],
+    [['status', '--json'], 'status', { json: true }],
+    [['scheduler', 'report', '--since', '7d', '--json'], 'schedulerReport', { since: '7d', json: true }],
+    [
+      ['scheduler', 'replay', '--policy', 'fit-fifo', '--params', 'p.json', '--since', '1d'],
+      'schedulerReplay',
+      { policy: 'fit-fifo', params: 'p.json', since: '1d' }
+    ],
+    [['hook', 'install', '--dry-run'], 'hookInstall', { dryRun: true }],
+    [
+      ['wrap-scripts', '--dry-run', '--check', '--config', 'c.ts'],
+      'wrapScripts',
+      { dryRun: true, check: true, config: 'c.ts' }
+    ],
+    [
+      ['install', '--dry-run', '--no-protect', '--repo', 'o/n', '--config', 'c.ts'],
+      'install',
+      { dryRun: true, protect: false, repo: 'o/n', config: 'c.ts' }
+    ],
+    [['install'], 'install', { protect: true }]
+  ])('%j calls %s', async (argv, name, flags) =&gt; {
+    const seen = await parsed(argv);
+    expect(seen.map((s) =&gt; s.name)).toEqual([name]);
+    expect(seen[0]!.flags).toMatchObject(flags);
+  });
+
+  it('hook and scheduler stop get an empty object', async () =&gt; {
+    expect(await parsed(['hook'])).toEqual([{ name: 'hook', flags: {} }]);
+    expect(await parsed(['scheduler', 'stop'])).toEqual([{ name: 'schedulerStop', flags: {} }]);
+  });
+
+  it('run keeps every word after -- for the command', async () =&gt; {
+    const [call] = await parsed(['run', '--', 'vitest', '--json', '--wait', '5m', '--no-detach']);
+    expect(call!.flags).toMatchObject({
+      command: ['vitest', '--json', '--wait', '5m', '--no-detach'],
+      detach: true
+    });
+    expect(call!.flags.json).toBeUndefined();
+    expect(call!.flags.wait).toBeUndefined();
+  });
+
+  it('scheduler replay requires --policy', async () =&gt; {
+    await expect(parsed(['scheduler', 'replay'])).rejects.toThrow(
+      "required option '--policy &lt;name&gt;' not specified"
+    );
+  });
+
+  it('wait and cancel without a job id, and run without a command, call no action', async () =&gt; {
+    for (const argv of [['wait'], ['cancel'], ['run']]) {
+      await expect(parsed(argv)).rejects.toThrow('missing required argument');
+    }
+  });
+});</code></pre>
+      </li>
+      <li id="t7-s3"><input type="checkbox"> Add the failing <code>main</code> tests to <code>src/cli.spec.ts</code>. <code>main</code> builds its own action table, so the four command modules are replaced with <code>vi.mock</code>; the subprocess tests in the same file run in their own process and are not affected. Import <code>main</code>, <code>vi</code>, <code>beforeEach</code> and the type <code>RunContext</code>.
+<pre><code data-lang="ts">const commandCalls = vi.hoisted(() =&gt; [] as { name: string; args: unknown[] }[]);
+const recordAs = vi.hoisted(() =&gt; (name: string) =&gt; async (...args: unknown[]) =&gt; {
+  commandCalls.push({ name, args });
+  return 0;
+});
+vi.mock('./signoff/command.js', () =&gt; ({ signoffCommand: recordAs('signoff') }));
+vi.mock('./check/index.js', () =&gt; ({ checkCommand: recordAs('check') }));
+vi.mock('./run-command/index.js', () =&gt; ({ runCommand: recordAs('run') }));
+vi.mock('./status/index.js', () =&gt; ({ statusCommand: recordAs('status') }));
+
+describe('main', () =&gt; {
+  const ctx: RunContext = {
+    signal: new AbortController().signal,
+    onWait: () =&gt; {},
+    onStep: () =&gt; {}
+  };
+  const env = { CHREODE_FULL: '1' };
+  const argv = (...words: string[]) =&gt; ['node', 'chreode', ...words];
+
+  beforeEach(() =&gt; {
+    commandCalls.length = 0;
+  });
+
+  it('hands its context to signoff, check and run', async () =&gt; {
+    expect(await main(argv('signoff', '--no-detach'), env, ctx)).toBe(0);
+    expect(await main(argv('check'), env, ctx)).toBe(0);
+    expect(await main(argv('run', '--', 'true'), env, ctx)).toBe(0);
+    expect(commandCalls.map((c) =&gt; [c.name, c.args[1]])).toEqual([
+      ['signoff', ctx],
+      ['check', ctx],
+      ['run', ctx]
+    ]);
+    expect(commandCalls[2]!.args[0]).toMatchObject({ command: ['true'] });
+  });
+
+  it('hands its env, and nothing else, to those three as their dependencies', async () =&gt; {
+    await main(argv('signoff'), env, ctx);
+    await main(argv('check'), env);
+    await main(argv('run', '--', 'true'), env);
+    for (const call of commandCalls) {
+      expect(call.args).toHaveLength(3);
+      expect(call.args[2]).toEqual({ env });
+      expect((call.args[2] as { env: unknown }).env).toBe(env);
+    }
+    expect(commandCalls.map((c) =&gt; c.name)).toEqual(['signoff', 'check', 'run']);
+  });
+
+  it('gives null without a context', async () =&gt; {
+    await main(argv('check'), env);
+    expect(commandCalls.map((c) =&gt; [c.name, c.args[1]])).toEqual([['check', null]]);
+  });
+
+  it('gives every other command null and no dependencies', async () =&gt; {
+    await main(argv('status'), env, ctx);
+    expect(commandCalls).toEqual([{ name: 'status', args: [{}, null] }]);
+  });
+});</code></pre>
+      </li>
+      <li id="t7-s4"><input type="checkbox"> Edit the existing test <code>exits 1 on a config error, via the top-level catch</code> (<code>src/cli.spec.ts:172-179</code>): add <code>env: { ...process.env, CHREODE_NO_SCHEDULER: '1' }</code> to the options of its <code>spawnSync</code>. Its assertions do not change. The child then creates no job and contacts no scheduler, whichever <code>signoffCommand</code> is in place.</li>
+      <li id="t7-s5"><input type="checkbox"> Run the file and see it fail: the mocked modules do not exist yet, and the new commands are unknown to <code>buildProgram</code>.
+<pre><code data-lang="sh">npx vitest run src/cli.spec.ts</code></pre>
+      </li>
+      <li id="t7-s6"><input type="checkbox"> Create <code>src/signoff/flags.ts</code>: move <code>SignoffFlags</code> and <code>resolveSignoffOptions</code>, with its comment, out of <code>src/cli.ts</code>, and make the interface extend <code>JobFlags</code>. In <code>src/cli.ts</code>, import both for its own use and export both again.</li>
+      <li id="t7-s7"><input type="checkbox"> Create <code>src/config/repo.ts</code> with <code>repoConfigLoader</code> moved from <code>src/cli.ts</code>, body and comment unchanged, and import it back into <code>src/cli.ts</code>.</li>
+      <li id="t7-s8"><input type="checkbox"> Create <code>src/signoff/command.ts</code> with <code>CommandDeps</code> and <code>signoffCommand</code>. The stand-in ignores the job flags and its context and resolves with <code>runSignoff(repoConfigLoader(flags.config), resolveSignoffOptions(flags, env))</code>, where <code>env</code> is <code>deps.env</code>, or <code>process.env</code> when none was passed.</li>
+      <li id="t7-s9"><input type="checkbox"> Create the three stub modules <code>src/check/index.ts</code>, <code>src/run-command/index.ts</code> and <code>src/status/index.ts</code>.</li>
+      <li id="t7-s10"><input type="checkbox"> Extend <code>src/cli.ts</code> as the table says: the three new <code>signoff</code> options; the thirteen new action members and their commands in <code>buildProgram</code>; and <code>main</code> with its third parameter, calling each command function as in the last column. <code>--skip</code> and <code>--holds</code> use the file's existing <code>collect</code> with a default of <code>[]</code>. A command with an argument passes its action <code>{ ...options, job }</code> or <code>{ ...options, command }</code>. Every new command sets the exit code through <code>setExit</code>, as the existing ones do.</li>
+      <li id="t7-s11"><input type="checkbox"> Add <code>"pretest": "npm run build"</code> to <code>scripts</code> in <code>package.json</code>, before <code>test</code>.</li>
+      <li id="t7-s12"><input type="checkbox"> Run the file again and see every test pass, the existing subprocess tests included.
+<pre><code data-lang="sh">npx vitest run src/cli.spec.ts</code></pre>
+      </li>
+      <li id="t7-s13"><input type="checkbox"> Format, then run the whole gate. All three exit 0, and <code>npm test</code> now prints the build before vitest starts.
+<pre><code data-lang="sh">npx prettier --write src/cli.ts src/cli.spec.ts src/config/repo.ts src/signoff/flags.ts src/signoff/command.ts src/check src/run-command src/status package.json
+npm run typecheck
+npm run lint
+npm test</code></pre>
+      </li>
+      <li id="t7-s14"><input type="checkbox"> Check that nothing outside the unit's write set changed on the branch, then commit.
+<pre><code data-lang="sh">git status
+git add src/cli.ts src/cli.spec.ts src/config/repo.ts src/signoff/flags.ts src/signoff/command.ts src/check src/run-command src/status package.json
+git commit -m "feat(cli): add the scheduler command table and the signoff stand-in"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>

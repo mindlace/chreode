@@ -13,7 +13,7 @@ import { stripAnsi } from '../run/stderr.js';
 export interface FlakeEvent {
   /** Issue-title bucket, e.g. 'e2e', 'unit', 'client'. */
   kind: string;
-  runner: 'playwright' | 'vitest';
+  runner: 'playwright' | 'vitest' | 'step';
   /** Runner project name ('' if none). */
   project: string;
   /** Repo-relative, '/'-separated. */

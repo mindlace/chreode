@@ -86,6 +86,8 @@ export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;
 export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</code></pre>
     <ul>
       <li>Each default is the real function from its owner's module, or the process's own stream, environment and arguments.</li>
+      <li>The CLI's <code>main</code> passes its own <code>env</code> as <code>deps.env</code> to <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>, and nothing else. Every other dependency takes its default there.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> are imported from <code>src/signoff/flags.ts</code>. <code>SignoffFlags</code> extends <code>JobFlags</code>, so <code>signoffCommand</code> reads <code>wait</code>, <code>detach</code> and <code>json</code> from its flags as the other two commands do. No module of this unit imports <code>src/cli.ts</code>.</li>
       <li>The default <code>argv</code> is the process's arguments after the command name.</li>
       <li>The default <code>loadConfig</code> is <code>repoConfigLoader</code>.</li>
       <li>The default <code>kill</code> is <code>process.kill</code>, where a negative pid names a process group. The default <code>now</code> is <code>Date.now</code>.</li>
@@ -188,8 +190,8 @@ export function runCheck(
       <li>Resolve the base: <code>--base</code> if given, else <code>resolveCheckBase</code>.</li>
       <li>If the base is HEAD and <code>--full</code> is not set, print that there is nothing to check and return exit code 0 with no steps.</li>
       <li>Plan with <code>planSignoff</code>, exactly as signoff does, and print the plan with <code>printPlan</code>.</li>
-      <li>Open one session of origin <code>check</code> with the units from <code>unitsFor</code>, run <code>runScheduledSteps</code>, and close the session in a <code>finally</code>.</li>
-      <li>If the last result is not a pass, return exit code 1.</li>
+      <li>If the plan has steps, open one session of origin <code>check</code> with the units from <code>unitsFor</code>, run <code>runScheduledSteps</code>, and close the session in a <code>finally</code>.</li>
+      <li>If there are results and the last one is not a pass, return exit code 1.</li>
       <li>If the working tree is no longer clean or HEAD moved, print why and return exit code 1.</li>
       <li>If the context's signal has aborted, return exit code 1.</li>
       <li>Write the check note on HEAD, unless a rule below forbids it, and return exit code 0.</li>
@@ -200,6 +202,10 @@ export function runCheck(
       <li><code>check</code> implements these itself. It does not call signoff's <code>checkPreconditions</code>, which refuses the base branch and requires <code>gh</code>.</li>
       <li><code>check</code> implements its own clean-and-unmoved test for step 7; signoff's is private to its module.</li>
       <li>If <code>openSession</code> gives a session whose <code>acquire</code> rejects, the run stops as <code>runScheduledSteps</code> describes and step 6 returns exit code 1.</li>
+      <li>If <code>runScheduledSteps</code> rejects, <code>runCheck</code> closes the session and rejects with the same error. No note is written; the CLI prints the error and exits 1.</li>
+      <li>A plan can have no steps although the base is not HEAD: every step was not triggered, failed its <code>if</code>, was superseded or was skipped.</li>
+      <li>With a plan of no steps, <code>check</code> opens no session and does not call <code>runScheduledSteps</code>. The report's step list is empty, and that counts as a pass.</li>
+      <li>Steps 7 to 9 then run as for any passing run, so the note reads <code>no-op</code> and the next <code>check</code> starts from this commit. The rule that withholds the note after <code>--skip</code> still applies.</li>
       <li><code>check</code> may run on the base branch itself.</li>
       <li><code>resolveCheckBase</code> walks <code>git rev-list --topo-order HEAD ^origin/&lt;baseBranch&gt;</code> and returns the first commit that has a note under <code>chreode-check</code> or under <code>chreode</code>.</li>
       <li>With no such commit, it returns the merge base with <code>origin/&lt;baseBranch&gt;</code>.</li>
@@ -294,6 +300,7 @@ nothing waiting</code></pre>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> with a failing submission does its work inline and returns that work's exit code.</li>
       <li><code>signoffCommand</code> inline, with a fake <code>runSignoffReport</code>.</li>
       <li><code>check</code>, with <code>fakeSession</code> and a fake <code>runScheduledSteps</code>: each precondition, each base source, nothing to check, a passing run that writes the note, a failing run that does not, the two cases that withhold the note, a moved checkout.</li>
+      <li><code>check</code> with a plan of no steps: no session is opened, the exit code is 0 and the note is <code>no-op</code>; when <code>--skip</code> emptied the plan, no note is written.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
       <li><code>run</code>: the unit it builds, the exit code passed through, a command that cannot start, signal forwarding, a rejected <code>acquire</code>.</li>
       <li><code>run</code>, with <code>spawn</code>, <code>kill</code>, <code>onSignal</code> and <code>now</code> all faked: a forwarded signal reaches <code>kill</code> with the negative pid when the command has its own group and with the pid when it does not; a <code>kill</code> that throws is ignored; the released <code>durationMs</code> comes from the injected clock.</li>
@@ -512,11 +519,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -799,7 +810,7 @@ mediate: [
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
