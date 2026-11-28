@@ -86,6 +86,8 @@ export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;
 export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</code></pre>
     <ul>
       <li>Each default is the real function from its owner's module, or the process's own stream, environment and arguments.</li>
+      <li>The CLI's <code>main</code> passes its own <code>env</code> as <code>deps.env</code> to <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>, and nothing else. Every other dependency takes its default there.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> are imported from <code>src/signoff/flags.ts</code>. No module of this unit imports <code>src/cli.ts</code>.</li>
       <li>The default <code>argv</code> is the process's arguments after the command name.</li>
       <li>The default <code>loadConfig</code> is <code>repoConfigLoader</code>.</li>
       <li>The default <code>kill</code> is <code>process.kill</code>, where a negative pid names a process group. The default <code>now</code> is <code>Date.now</code>.</li>
