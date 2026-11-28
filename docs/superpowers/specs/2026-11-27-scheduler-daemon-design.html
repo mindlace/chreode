@@ -56,6 +56,7 @@ export interface Core {
   retire(): void;
   idleSince(): number | null;
   stop(reason: 'idle' | 'retired' | 'signal'): Promise&lt;void&gt;;
+  stopped: Promise&lt;'idle' | 'retired' | 'signal'&gt;;
 }
 
 export function createCore(deps: Omit&lt;DaemonDeps, 'loadHistory'&gt;): Core;
@@ -63,6 +64,10 @@ export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;Daemo
     <ul>
       <li><code>createCore</code> holds all scheduling state and logic and touches nothing real. Every test of behaviour runs against it.</li>
       <li><code>startDaemon</code> is the thin shell around the core: leadership, the socket, line framing and timers.</li>
+      <li><code>Core.stop</code> does the core's part of stopping: it admits nothing more, cancels the core's timers, logs <code>scheduler-stop</code> with the reason and closes every connection.</li>
+      <li><code>Core.stop</code> acts once. A later call does nothing, and the first reason stands.</li>
+      <li><code>Core.stopped</code> resolves with that reason when the core's part of stopping is done, whoever called <code>stop</code>. It never rejects.</li>
+      <li>The core calls its own <code>stop('retired')</code>. The shell calls <code>stop('idle')</code> and <code>stop('signal')</code>.</li>
       <li><code>startDaemon</code> builds each dependency for real unless <code>overrides</code> supplies it.</li>
       <li><code>startDaemon</code> resolves with 0 on a clean exit and 1 when it could not take leadership or listen.</li>
       <li>The real <code>policy</code>, <code>probe</code>, <code>log</code>, <code>loadHistory</code> and <code>readTelemetry</code> come from their owners' modules. The shell test passes fakes for all five.</li>
@@ -214,11 +219,14 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>The policy name defaults to <code>fit-fifo</code>. An unknown name is reported and <code>fit-fifo</code> is used.</li>
       <li><code>params</code> are the file's, unchanged.</li>
       <li>Connections are accepted, and requests and wants recorded, from step 4 on.</li>
-      <li>It checks every five seconds whether the core has been idle for <code>IDLE_EXIT_MS</code>.</li>
+      <li>It checks every five seconds whether the core has been idle for <code>IDLE_EXIT_MS</code>, and calls <code>stop('idle')</code> when it has.</li>
       <li>The core is idle when it has no connection, no request and no grant.</li>
-      <li>A retiring core stops when it has no request and no grant. Each client ends its request by closing its connection.</li>
-      <li>On <code>SIGTERM</code> or <code>SIGINT</code> it stops at once.</li>
-      <li>Stopping logs <code>scheduler-stop</code>, closes every connection, closes the server, removes the socket file, closes the log and releases the leadership lock, in that order.</li>
+      <li>A retiring core calls its own <code>stop('retired')</code> as soon as it has no request and no grant: when it starts to retire, if it has none then, and otherwise when the last of them goes. Each client ends its request by closing its connection.</li>
+      <li>The <code>retiring</code> answer to the <code>hello</code> that began the retirement is sent before the core stops.</li>
+      <li>A connection that holds no request and no grant does not keep a retiring core alive. The core's stop closes it.</li>
+      <li>On <code>SIGTERM</code> or <code>SIGINT</code> the shell calls <code>stop('signal')</code> at once.</li>
+      <li>Stopping logs <code>scheduler-stop</code>, closes every connection, closes the server, removes the socket file, closes the log and releases the leadership lock, in that order. The first two are the core's part; the shell does the other four.</li>
+      <li>The shell awaits <code>Core.stopped</code> from the moment it has a core. When it resolves, the shell does its four parts and <code>startDaemon</code> resolves 0. This is the one path by which a running scheduler exits, whichever reason stopped it.</li>
     </ul>
   </section>
 
@@ -240,6 +248,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A want with no reason yet: before <code>ready</code>, after a policy that throws, and after a policy that leaves it out of <code>reasons</code>. No <code>queued</code> is sent, and <code>status</code> shows <code>ahead</code> with the number of pending wants before it.</li>
       <li>A want that has a reason keeps it, with no second <code>queued</code>, when a later step gives it none.</li>
       <li>Retirement and idle detection.</li>
+      <li>A retiring core with no request and no grant stops at once; one with a request stops when that request's connection closes; a connection with no request does not hold it. In each case <code>stopped</code> resolves with <code>retired</code> and one <code>scheduler-stop</code> record is logged.</li>
+      <li><code>stop</code> called twice logs one <code>scheduler-stop</code> record, and <code>stopped</code> resolves with the first reason.</li>
       <li>Decision records are logged on change only.</li>
       <li>One test of the shell with a real socket in a temporary <code>CHREODE_SCHEDULER_DIR</code> and fakes for the five owner modules: connect, <code>hello</code>, <code>status</code>, stop.</li>
     </ul>
