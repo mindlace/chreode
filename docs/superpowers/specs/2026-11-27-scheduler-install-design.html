@@ -348,7 +348,7 @@ npx --no-install chreode hook</code></pre>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
         <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
-        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li><code>eval</code> is denied when <code>mediate</code> is not empty. So is a command whose program name is not written out, such as <code>$CMD</code>, wherever it stands, the argument of <code>bash -c</code> or <code>sh -c</code> included. A variable in a program's directory or among its arguments hides nothing.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
       </ul>
     </section>
