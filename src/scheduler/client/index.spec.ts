@@ -252,8 +252,28 @@ describe('openSession', () => {
     const session = await openSession(request, deps);
     expect(session.mode).toBe('scheduled');
     await expect(session.acquire(0)).rejects.toBeInstanceOf(SchedulerCancelled);
-    expect(sched.last().received.at(-1)).toEqual({ type: 'cancel', requestId: 'r1' });
-    expect(sched.last().closedByClient).toBe(true);
+    await session.close();
+    expect([sched.connectCalls, sched.connections, deps.spawned]).toEqual([[], [], []]);
+    expect([deps.logs, deps.locks]).toEqual([[], []]);
+  });
+
+  it('resolves at once for an already aborted signal even when the scheduler is retiring', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { sched, clock, deps } = setup({ signal: controller.signal });
+    sched.respond = (message, conn) => {
+      if (message.type === 'hello') conn.send({ type: 'retiring' });
+    };
+    let session: Session | null = null;
+    void openSession(request, deps).then((opened) => (session = opened));
+    await flush();
+    expect(session).not.toBeNull();
+    expect(clock.now()).toBe(0);
+    expect((session as unknown as Session).mode).toBe('scheduled');
+    await expect((session as unknown as Session).acquire(0)).rejects.toBeInstanceOf(
+      SchedulerCancelled
+    );
+    expect([sched.connections, deps.spawned, deps.logs, deps.locks]).toEqual([[], [], [], []]);
   });
 
   it('gives real defaults for the fields a caller leaves out', async () => {

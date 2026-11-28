@@ -14,14 +14,16 @@ export async function openSession(
   const deps = resolveDeps(over);
   if (deps.env[ENV.grant]) return inheritedSession(deps);
   if (!schedulerPaths(deps.env).schedulerEnabled) return serialSession(deps);
-  // A signal already aborted opens as usual and the first acquire cancels; an abort while
-  // opening stops it at once.
-  const signal = deps.signal?.aborted === true ? null : deps.signal;
+  // A signal already aborted skips opening; an abort while opening stops it at once. Either way
+  // the session's first acquire rejects with SchedulerCancelled.
+  const { signal } = deps;
+  const abortedNow = (): boolean => signal?.aborted === true;
+  if (abortedNow()) return cancelledSession();
   try {
     const deadline = deps.now() + deps.maxWaitMs;
     return scheduledSession(await establish(request, deps, deadline, undefined, signal), deps);
   } catch (error) {
-    if (signal?.aborted === true) return cancelledSession();
+    if (abortedNow()) return cancelledSession();
     deps.log(unavailableLine(error instanceof Error ? error.message : String(error)));
     return serialSession(deps);
   }
