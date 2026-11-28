@@ -175,7 +175,11 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>An active job can have no runner pid: between the start of its runner and the writing of <code>runner.pid</code>, or for good when <code>runner.pid</code> cannot be read.</li>
       <li>A job that has no runner pid for the whole ten seconds is sent no signal and is returned still active. <code>cancelJob</code> does not reject for it.</li>
       <li>If the signal cannot be sent because the process is gone, <code>cancelJob</code> carries on watching; the job then reads <code>lost</code>.</li>
+      <li>The process is gone when <code>deps.kill</code> throws an error whose <code>code</code> is <code>ESRCH</code>.</li>
+      <li>If <code>deps.kill</code> throws anything else, such as <code>EPERM</code>, nothing was signalled and nothing will cancel the job. <code>cancelJob</code> stops watching at once and rejects with an error that has the message below and the thrown error as its <code>cause</code>.</li>
+      <li>It does not send the signal a second time, and it leaves the job and its record as they are.</li>
     </ul>
+    <pre><code data-lang="text">could not signal the runner of job &lt;id&gt; (pid &lt;pid&gt;): &lt;thrown error's message&gt;</code></pre>
   </section>
 
   <section id="sec-watch-to-end">
@@ -209,6 +213,7 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>The first pending line ends after the state when <code>waitingFor</code> is null.</li>
       <li><code>reportOf</code> returns the job's steps with <code>exitCodeFor(job)</code> as the exit code.</li>
       <li>When <code>io.stdinIsTerminal</code> is true, a <code>SIGINT</code> during the watch cancels the job through the API and the function returns 130.</li>
+      <li>If that cancel rejects, the job was not cancelled. The function writes the error's message as a <code>[chreode]</code> line to <code>io.stderr</code> and returns 1 in place of 130. It does not reject and does not go back to watching.</li>
       <li>When it is false, <code>watchToEnd</code> registers no <code>SIGINT</code> handler.</li>
       <li>The handler is removed before the function returns.</li>
     </ul>
@@ -221,6 +226,7 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li><code>waitCommand</code> returns 1 with a message when the job does not exist.</li>
       <li>Otherwise it returns <code>watchToEnd</code> with the limit, or null, and <code>json</code> set to <code>record</code> when <code>--json</code> was given.</li>
       <li><code>cancelCommand</code> writes the job's state after cancelling and returns 0, or 1 when the job does not exist.</li>
+      <li>When <code>cancelJob</code> rejects because the runner could not be signalled, <code>cancelCommand</code> writes the error's message as a <code>[chreode]</code> line to <code>io.stderr</code> and returns 1. It writes no state line: the job was not cancelled.</li>
       <li><code>jobsCommand</code> lists the active jobs of the current worktree, or every job with <code>--all</code>.</li>
       <li>The current worktree is <code>root(cwd())</code>. A job belongs to it when <code>root</code> of the job's <code>cwd</code> is the same path.</li>
       <li>A <code>run</code> job started in a subdirectory therefore belongs to its worktree, and a job of a worktree nested inside another checkout belongs only to the nested one.</li>
@@ -242,6 +248,8 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>The runner: pass, fail, a rejecting <code>main</code>, both argument forms, progress written through the context.</li>
       <li>Cancellation: while <code>main</code> is waiting on the signal, and while it is running; the record reads <code>cancelled</code> either way.</li>
       <li><code>cancelJob</code> on an active job with no runner pid: a pid that appears during the watch is signalled once; with none in ten seconds, no signal is sent and the job is returned still active.</li>
+      <li><code>cancelJob</code> with a <code>kill</code> that throws: with code <code>ESRCH</code> the watch carries on and the job reads <code>lost</code>; with code <code>EPERM</code> it rejects at once, without sleeping, with the message that names the job and the pid and with the thrown error as its cause, and <code>kill</code> was called once.</li>
+      <li>A cancel that rejects: <code>cancelCommand</code> writes the <code>[chreode]</code> line and returns 1 with no state line; <code>watchToEnd</code> on a terminal <code>SIGINT</code> writes the line, returns 1 and removes its handler.</li>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
       <li>Record writes are atomic: a reader never sees a partial file.</li>
       <li>The submitter writes <code>job.json</code> exactly once, before <code>spawnRunner</code> is called; a runner that finishes inside <code>spawnRunner</code> keeps its final state.</li>
