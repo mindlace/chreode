@@ -26,7 +26,6 @@
       <li>The three tasks are one lane: task 2 imports task 1, task 3 imports task 2.</li>
       <li>Verification commands for every task: <code>npx vitest run src/scheduler/policy</code>, <code>npm run typecheck</code>, <code>npm run lint</code>.</li>
     </ul>
-    <aside data-kind="question"><strong>Question</strong> One assertion is held on open question <code>policy-4</code> (a file under the ledger's <code>questions/</code>). It is marked where it appears. It is drafted to the reading named in the question file and is brought into line with the spec when it is ruled on.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -353,7 +352,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
       <li>A parameter set to 0 in <code>params</code> (<code>settleMs: 0</code>, <code>brakeSwapOutPagesPerSec: 0</code>) is a value, not a missing one: it is used, never replaced by the default. Pinned in task 1.</li>
       <li>A unit larger than the whole memory budget, or arriving under a raised brake, is still admitted when nothing is running; otherwise it would wait forever. Pinned in task 2.</li>
       <li>A running unit that has outlived its estimate (its end is before <code>now</code>) does not crash the backfill and lets no unit backfill against it. Pinned in task 2.</li>
-      <li>Swap samples that give no usable rate (counter went down, or the two samples share a timestamp) raise no signal and produce no <code>NaN</code> or <code>Infinity</code> comparison. Pinned in task 1; the shared-timestamp case is held on <code>policy-4</code>.</li>
+      <li>Swap samples that give no usable rate (counter went down, or <code>sample.at</code> is not later than <code>previousSample.at</code>) raise no signal and produce no <code>NaN</code> or <code>Infinity</code> comparison. Pinned in task 1.</li>
       <li><code>getPolicy</code> with a name that is a property of every object (<code>toString</code>, <code>__proto__</code>, <code>constructor</code>) throws like any unknown name. Pinned in task 3.</li>
     </ol>
   </section>
@@ -447,7 +446,8 @@ const prev = sample({ at: 0, swapOutPages: 1000 });</code></pre>
             <tr><th scope="row">swap, null in the sample</th><td><code>swapOutPages: null</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
             <tr><th scope="row">swap, null in the previous sample</th><td><code>swapOutPages: 9_000_000</code></td><td><code>sample({ at: 0, swapOutPages: null })</code></td><td><code>[]</code></td></tr>
             <tr><th scope="row">swap, counter went down</th><td><code>swapOutPages: 10</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
-            <tr><th scope="row">swap, same timestamp (held on <code>policy-4</code>)</th><td><code>at: 0, swapOutPages: 9_000_000</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, same timestamp</th><td><code>at: 0, swapOutPages: 9_000_000</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, timestamp goes backwards</th><td><code>swapOutPages: 9_000_000</code> (at 10_000)</td><td><code>sample({ at: 20_000, swapOutPages: 1000 })</code></td><td><code>[]</code></td></tr>
             <tr><th scope="row">kernel above the limit</th><td><code>kernelCores: 1.6</code></td><td><code>prev</code></td><td><code>['kernel']</code></td></tr>
             <tr><th scope="row">kernel at the limit</th><td><code>kernelCores: 1.5</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
             <tr><th scope="row">kernel null</th><td><code>kernelCores: null</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
@@ -462,7 +462,7 @@ const prev = sample({ at: 0, swapOutPages: 1000 });</code></pre>
         <pre><code data-lang="sh">npx vitest run src/scheduler/policy</code></pre>
       </li>
       <li id="t1-s4"><input type="checkbox"> Implement <code>params.ts</code>. <code>resolveParams</code> returns a new object with exactly the eight names; a name is missing when <code>params</code> has no own property of that name (test with <code>Object.hasOwn</code>, never truthiness). <code>ceilingOf</code> returns <code>params.maxRunning</code> unless it is 0, in which case <code>Math.max(2, Math.floor(cores / 3))</code>.</li>
-      <li id="t1-s5"><input type="checkbox"> Implement <code>brakes.ts</code>. Signals are tested and pushed in the order pressure, swap, kernel, load. The swap rate is <code>(sample.swapOutPages - previousSample.swapOutPages) / ((sample.at - previousSample.at) / 1000)</code>; with a gap of zero or less the signal is not raised (held on <code>policy-4</code>).</li>
+      <li id="t1-s5"><input type="checkbox"> Implement <code>brakes.ts</code>. Signals are tested and pushed in the order pressure, swap, kernel, load. The swap rate is <code>(sample.swapOutPages - previousSample.swapOutPages) / ((sample.at - previousSample.at) / 1000)</code>; when <code>sample.at</code> is not later than <code>previousSample.at</code> the rate is unknown and the signal is not raised, so nothing is divided by zero.</li>
       <li id="t1-s6"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
         <pre><code data-lang="sh">npx vitest run src/scheduler/policy &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
       </li>
