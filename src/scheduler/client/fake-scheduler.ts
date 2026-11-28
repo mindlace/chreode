@@ -9,6 +9,8 @@ export interface FakeConnection {
   closedByClient: boolean;
   send(message: SchedulerMessage): void;
   drop(): void;
+  /** Makes the client's next send on this connection throw, recording and delivering nothing. */
+  failNextSend(error?: Error): void;
 }
 
 export interface FakeScheduler {
@@ -53,6 +55,7 @@ export function fakeScheduler(opts: { listening?: boolean } = {}): FakeScheduler
     const messageListeners: Array<(message: SchedulerMessage) => void> = [];
     const closeListeners: Array<() => void> = [];
     let closed = false;
+    let failure: Error | null = null;
     const finish = (): void => {
       if (closed) return;
       closed = true;
@@ -65,11 +68,19 @@ export function fakeScheduler(opts: { listening?: boolean } = {}): FakeScheduler
         if (closed) return;
         for (const fn of messageListeners) fn(message);
       },
-      drop: finish
+      drop: finish,
+      failNextSend(error = new Error('write EPIPE')) {
+        failure = error;
+      }
     };
     scheduler.connections.push(conn);
     return {
       send(message) {
+        if (failure !== null) {
+          const thrown = failure;
+          failure = null;
+          throw thrown;
+        }
         if (closed) return;
         conn.received.push(message);
         scheduler.respond(message, conn);

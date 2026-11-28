@@ -177,4 +177,16 @@ describe('inheritedSession', () => {
     const { deps } = setup({ env: { CHREODE_GRANT: 'g7' }, signal: controller.signal });
     await expect(inheritedSession(deps).acquire(0)).rejects.toBeInstanceOf(SchedulerCancelled);
   });
+
+  it('inherited: an acquire after close rejects with SchedulerCancelled; close twice is safe', async () => {
+    const { sched, deps } = setup({ env: { CHREODE_GRANT: 'g7' } });
+    const session = inheritedSession(deps);
+    await session.acquire(0);
+    await session.close();
+    await expect(session.close()).resolves.toBeUndefined();
+    await expect(session.acquire(1)).rejects.toBeInstanceOf(SchedulerCancelled);
+    expect(session.mode).toBe('inherited');
+    expect(sched.connectCalls).toEqual([]);
+    expect(deps.locks).toEqual([]);
+  });
 });

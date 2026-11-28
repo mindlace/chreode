@@ -297,3 +297,97 @@ describe('scheduled session', () => {
     expect(await releasing).toEqual({ coRan: false });
   });
 });
+
+describe('a release the scheduler cannot answer', () => {
+  it('an error message while a release waits resolves it with coRan false and logs the text', async () => {
+    const { grant, conn, clock, deps, session } = await granted();
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'error', code: 'unknown-grant', message: 'no such grant' });
+    expect(await releasing).toEqual({ coRan: false });
+    expect(deps.logs).toContain(
+      '[chreode] the scheduler answered the release of unit with an error: no such grant'
+    );
+    expect(clock.now()).toBe(0); // it did not wait out the five seconds
+    expect(conn.closedByClient).toBe(false);
+    const again = session.acquire(1);
+    await flush();
+    conn.send(grantFor(1, { grantId: 'g2' }));
+    expect((await again).id).toBe('g2');
+  });
+
+  it('an error message still rejects a pending acquire, not a finished release', async () => {
+    const { grant, conn, deps, session } = await granted();
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'released', grantId: 'g1', coRan: true });
+    expect(await releasing).toEqual({ coRan: true });
+    const acquiring = session.acquire(1);
+    await flush();
+    conn.send({ type: 'error', code: 'unknown-request', message: 'no such request' });
+    await expect(acquiring).rejects.toThrow('no such request');
+    expect(deps.logs).toEqual([]);
+  });
+
+  it('a release whose send throws resolves with coRan false and the next acquire reconnects', async () => {
+    const { grant, conn, clock, deps, sched, session } = await granted();
+    conn.failNextSend();
+    expect(await grant.release(outcome)).toEqual({ coRan: false });
+    expect(clock.now()).toBe(0);
+    expect(conn.closedByClient).toBe(true);
+    expect(deps.logs).toEqual([]);
+    const acquiring = session.acquire(1);
+    await flush();
+    expect(sched.connections).toHaveLength(2);
+    expect(sched.connections[1].received.slice(1).map((m) => m.type)).toEqual(['enqueue', 'want']);
+    sched.connections[1].send(grantFor(1, { requestId: 'r2', grantId: 'g2' }));
+    expect((await acquiring).id).toBe('g2');
+    expect(session.mode).toBe('scheduled');
+  });
+
+  it('a started whose send throws does not throw', async () => {
+    const { grant, conn, deps } = await granted();
+    conn.failNextSend();
+    expect(() => grant.started(500, 500)).not.toThrow();
+    expect(conn.closedByClient).toBe(true);
+    expect(deps.logs).toEqual(['[chreode] scheduler lost; unit keeps running']);
+    const sent = conn.received.length;
+    expect(await grant.release(outcome)).toEqual({ coRan: false });
+    expect(conn.received).toHaveLength(sent);
+  });
+
+  it('release never rejects: after close, after a loss, called twice', async () => {
+    const closedFirst = await granted();
+    await closedFirst.session.close();
+    await expect(closedFirst.grant.release(outcome)).resolves.toEqual({ coRan: false });
+
+    const lostFirst = await granted();
+    lostFirst.conn.drop();
+    await expect(lostFirst.grant.release(outcome)).resolves.toEqual({ coRan: false });
+
+    const { grant, conn } = await granted();
+    const first = grant.release(outcome);
+    const sent = conn.received.length;
+    await expect(grant.release(outcome)).resolves.toEqual({ coRan: false });
+    expect(conn.received).toHaveLength(sent);
+    conn.send({ type: 'released', grantId: 'g1', coRan: true });
+    expect(await first).toEqual({ coRan: true });
+  });
+
+  it('a close whose cancel send throws resolves and closes the connection', async () => {
+    const { session, conn } = await open();
+    conn.failNextSend();
+    await expect(session.close()).resolves.toBeUndefined();
+    expect(conn.closedByClient).toBe(true);
+    await expect(session.close()).resolves.toBeUndefined();
+  });
+
+  it('a wait limit whose cancel send throws still rejects with SchedulerWaitTimeout', async () => {
+    const { session, conn, clock } = await open({ maxWaitMs: 100 });
+    const acquiring = session.acquire(0);
+    const assertion = expect(acquiring).rejects.toBeInstanceOf(SchedulerWaitTimeout);
+    await flush();
+    conn.failNextSend();
+    await clock.advance(100);
+    await assertion;
+    expect(conn.closedByClient).toBe(true);
+  });
+});

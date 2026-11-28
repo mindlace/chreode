@@ -1,5 +1,5 @@
 import { ENV } from '../contract/env.js';
-import type { SchedulerMessage } from '../contract/protocol.js';
+import type { ClientMessage, SchedulerMessage } from '../contract/protocol.js';
 import {
   SchedulerCancelled,
   SchedulerWaitTimeout,
@@ -73,9 +73,12 @@ interface PendingWant {
   reject: (error: Error) => void;
 }
 
-/** A release in progress: the grant, the connection the grant came on, and how to answer it. */
+/**
+ * A release in progress: the connection the grant came on, the unit it ran, and how to answer it.
+ */
 interface PendingRelease {
   link: Link;
+  unitIndex: number;
   answer: (coRan: boolean) => void;
 }
 
@@ -88,6 +91,15 @@ const cancelled = (): SchedulerCancelled => new SchedulerCancelled('the run was 
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/** Runs a send or close on a connection that is ending anyway; a throw from it changes nothing. */
+function quietly(act: () => void): void {
+  try {
+    act();
+  } catch {
+    // the connection is ending either way
+  }
+}
 
 export function scheduledSession(first: Established, deps: ClientDeps): Session {
   let request = first.request;
@@ -103,11 +115,25 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
   function attach(channel: Channel): Link {
     const attached: Link = { channel, open: true, closedByClient: false, held: new Map() };
     channel.onMessage((message) => receive(attached, message));
-    channel.onClose(() => {
-      attached.open = false;
-      if (!attached.closedByClient && !closed) lost(attached);
-    });
+    channel.onClose(() => gone(attached));
     return attached;
+  }
+
+  /** `from` closed. Runs once per connection, however many ways its end is noticed. */
+  function gone(from: Link): void {
+    if (!from.open) return;
+    from.open = false;
+    if (!from.closedByClient && !closed) lost(from);
+  }
+
+  /** Sends on `to`; a send that throws means that connection is lost, and nothing is thrown. */
+  function transmit(to: Link, message: ClientMessage): void {
+    try {
+      to.channel.send(message);
+    } catch {
+      quietly(() => to.channel.close());
+      gone(to);
+    }
   }
 
   function say(line: string): void {
@@ -154,8 +180,9 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
     }
     if (ended()) {
       // The acquire ended just as the connection was made: withdraw the new request.
-      next.connected.channel.send({ type: 'cancel', requestId: next.request.requestId });
-      next.connected.channel.close();
+      const { channel } = next.connected;
+      quietly(() => channel.send({ type: 'cancel', requestId: next.request.requestId }));
+      quietly(() => channel.close());
       return;
     }
     request = next.request;
@@ -166,7 +193,7 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
 
   function sendWant(pending: PendingWant, to: Link): void {
     pending.link = to;
-    to.channel.send({
+    transmit(to, {
       type: 'want',
       requestId: request.requestId,
       unitIndex: pending.unitIndex,
@@ -214,6 +241,16 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
         return;
       }
       case 'error': {
+        // A client has a want or a release outstanding, not both; a waiting release takes it.
+        for (const [grantId, pending] of releases) {
+          if (pending.link !== from) continue;
+          releases.delete(grantId);
+          say(
+            `[chreode] the scheduler answered the release of ${labelOf(pending.unitIndex)} with an error: ${message.message}`
+          );
+          pending.answer(false);
+          return;
+        }
         if (want === null || want.link !== from) return;
         const failed = want;
         want = null;
@@ -227,21 +264,25 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
 
   function grantOf(message: GrantMessage, from: Link): Grant {
     const { grantId, unitIndex } = message;
+    let released = false;
     return {
       id: grantId,
       env: { [ENV.grant]: grantId, [ENV.telemetry]: message.telemetryPath },
       started(rootPid, pgid) {
         if (closed || !from.open) return;
-        from.channel.send({ type: 'started', grantId, rootPid, pgid });
+        transmit(from, { type: 'started', grantId, rootPid, pgid });
       },
       release(outcome) {
         from.held.delete(grantId);
-        if (closed || !from.open) return Promise.resolve({ coRan: false });
+        // A second release of the same grant has nothing left to answer.
+        if (released || closed || !from.open) return Promise.resolve({ coRan: false });
+        released = true;
         if (unitIndex === lastIndex) lastUnitReleased = true;
         const answered = new Promise<boolean>((answer) => {
-          releases.set(grantId, { link: from, answer });
+          releases.set(grantId, { link: from, unitIndex, answer });
         });
-        from.channel.send({ type: 'release', grantId, outcome });
+        // A send that throws loses the connection, and the loss answers this release.
+        transmit(from, { type: 'release', grantId, outcome });
         return within(answered, RELEASE_LIMIT_MS, deps).then((coRan) => {
           if (coRan !== TIMED_OUT) return { coRan };
           releases.delete(grantId);
@@ -256,9 +297,11 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
     if (closed) return;
     closed = true;
     if (link.open) {
-      if (sendCancel) link.channel.send({ type: 'cancel', requestId: request.requestId });
+      // The session's own close: a cancel that cannot be sent changes nothing, and is no loss.
+      const { channel } = link;
       link.closedByClient = true;
-      link.channel.close();
+      if (sendCancel) quietly(() => channel.send({ type: 'cancel', requestId: request.requestId }));
+      quietly(() => channel.close());
     }
     const waiting = want;
     want = null;

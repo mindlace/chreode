@@ -36,6 +36,16 @@ describe('fakeScheduler', () => {
     second.close();
     expect(sched.last().closedByClient).toBe(true);
   });
+
+  it('failNextSend makes only the next client send throw, recording nothing', async () => {
+    const sched = fakeScheduler();
+    const channel = await sched.transport.connect('/x/sock');
+    sched.last().failNextSend();
+    expect(() => channel.send({ type: 'cancel', requestId: 'r1' })).toThrow('write EPIPE');
+    expect(sched.last().received).toEqual([]);
+    channel.send({ type: 'cancel', requestId: 'r2' });
+    expect(sched.last().received).toEqual([{ type: 'cancel', requestId: 'r2' }]);
+  });
 });
 
 describe('manualClock', () => {

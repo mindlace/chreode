@@ -74,6 +74,7 @@ export function serialSession(deps: ClientDeps): Session {
 
 export function inheritedSession(deps: ClientDeps): Session {
   const grant = grantFor(deps.env[ENV.grant] ?? '', {});
+  let closed = false;
   return {
     mode: 'inherited',
     acquire() {
@@ -82,8 +83,12 @@ export function inheritedSession(deps: ClientDeps): Session {
       } catch (error) {
         return Promise.reject(error as Error);
       }
+      if (closed) return Promise.reject(new SchedulerCancelled('the run was cancelled'));
       return Promise.resolve(grant);
     },
-    close: () => Promise.resolve()
+    close() {
+      closed = true;
+      return Promise.resolve();
+    }
   };
 }

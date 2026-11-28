@@ -273,3 +273,43 @@ describe('losing the scheduler while idle', () => {
     expect(session.mode).toBe('serial-fallback');
   });
 });
+
+describe('a send that throws', () => {
+  it('a want whose send throws reconnects and wants the unit there', async () => {
+    const { session, sched, conn } = await open();
+    conn.failNextSend();
+    const acquiring = session.acquire(0);
+    await flush();
+    expect(conn.closedByClient).toBe(true);
+    expect(sched.connections).toHaveLength(2);
+    expect(sched.connections[1].received.at(-1)).toEqual({
+      type: 'want',
+      requestId: 'r2',
+      unitIndex: 0,
+      attempt: 1,
+      exclusive: false,
+      holderPid: null
+    });
+    sched.connections[1].send(grantFor(0, { requestId: 'r2', grantId: 'g2' }));
+    expect((await acquiring).id).toBe('g2');
+  });
+});
+
+describe('a session that fell back', () => {
+  it('a session that fell back rejects an acquire after close and takes no lock again', async () => {
+    const { session, sched, deps } = await open();
+    const acquiring = session.acquire(0);
+    await flush();
+    sched.connections[0].drop();
+    await flush();
+    sched.connections[1].drop();
+    await acquiring;
+    expect(session.mode).toBe('serial-fallback');
+    await session.close();
+    expect(deps.locks).toEqual([{ path: '/tmp/s/leader.lock', acquired: 1, released: 1 }]);
+    await expect(session.acquire(1)).rejects.toBeInstanceOf(SchedulerCancelled);
+    expect(deps.locks).toEqual([{ path: '/tmp/s/leader.lock', acquired: 1, released: 1 }]);
+    expect(sched.connections).toHaveLength(2);
+    expect(sched.connections[1].received.map((m) => m.type)).toEqual(['hello', 'enqueue', 'want']);
+  });
+});

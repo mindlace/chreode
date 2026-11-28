@@ -59,24 +59,6 @@ describe('openSession (serial and inherited sessions)', () => {
     expect(h.events).toEqual(['acquire', 'release']);
   });
 
-  it('takes the lock again on an acquire after close, and the next close releases it', async () => {
-    const h = harness({ CHREODE_SCHEDULER_DIR: '/s' });
-    const session = await openSession(REQUEST, h.deps);
-    await session.acquire(0);
-    await session.close();
-    expect(h.events).toEqual(['acquire', 'release']);
-
-    await session.acquire(1);
-    await session.acquire(2);
-    expect(h.events).toEqual(['acquire', 'release', 'acquire']);
-    expect(h.paths).toEqual(['/s/leader.lock', '/s/leader.lock']);
-
-    await session.close();
-    expect(h.events).toEqual(['acquire', 'release', 'acquire', 'release']);
-    await session.close();
-    expect(h.events).toEqual(['acquire', 'release', 'acquire', 'release']);
-  });
-
   it('gives serial grants the id serial and CHREODE_GRANT=serial', async () => {
     const session = await openSession(REQUEST, harness(DISABLED).deps);
     const grants = [await session.acquire(0), await session.acquire(1)];
@@ -270,4 +252,49 @@ describe('openSession', () => {
     const session = await openSession(request, { env: { CHREODE_GRANT: 'g' } });
     expect(session.mode).toBe('inherited');
   });
+});
+
+const grantForUnit0 = {
+  type: 'grant',
+  grantId: 'g1',
+  requestId: 'r1',
+  unitIndex: 0,
+  attempt: 1,
+  telemetryPath: '/tmp/s/telemetry/g1.jsonl'
+} as const;
+
+describe('a closed session', () => {
+  const ENVS = {
+    scheduled: { CHREODE_SCHEDULER_DIR: '/tmp/s' },
+    'serial-fallback': { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_NO_SCHEDULER: '1' },
+    inherited: { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_GRANT: 'g7' }
+  } as const;
+
+  it.each(['scheduled', 'serial-fallback', 'inherited'] as const)(
+    'a closed %s session is finished: acquire rejects, takes no lock and sends nothing',
+    async (mode) => {
+      const { sched, deps } = setup({ env: { ...ENVS[mode] } });
+      const session = await openSession(request, deps);
+      expect(session.mode).toBe(mode);
+      const acquiring = session.acquire(0);
+      await flush();
+      if (mode === 'scheduled') sched.last().send(grantForUnit0);
+      const grant = await acquiring;
+      if (mode === 'scheduled') {
+        const releasing = grant.release(PASSED);
+        sched.last().send({ type: 'released', grantId: 'g1', coRan: true });
+        await releasing;
+      }
+      await session.close();
+      const locks = JSON.stringify(deps.locks);
+      const connections = sched.connections.length;
+      const received = sched.connections.map((c) => c.received.length);
+      await expect(session.acquire(1)).rejects.toBeInstanceOf(SchedulerCancelled);
+      await flush();
+      expect(JSON.stringify(deps.locks)).toBe(locks);
+      expect(sched.connections).toHaveLength(connections);
+      expect(sched.connections.map((c) => c.received.length)).toEqual(received);
+      expect(deps.spawned).toEqual([]);
+    }
+  );
 });
