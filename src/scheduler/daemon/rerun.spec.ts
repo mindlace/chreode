@@ -15,10 +15,10 @@ const otherOf = (running: number) => ({ kind: 'exclusive', role: 'other', runnin
 const selfOf = (running: number) => ({ kind: 'exclusive', role: 'self', running }) as const;
 
 describe('the rerun', () => {
-  it('holds a rerun while a grant is held, without asking the policy', () => {
-    let calls = 0;
+  it('holds a rerun while a grant is held, and the policy never sees it', () => {
+    const seen: string[][] = [];
     const policy = fakePolicy((i) => {
-      calls += 1;
+      seen.push(i.waiting.map((w) => w.id));
       return { admit: i.waiting[0]?.id ?? null };
     });
     const h = harness({ policy });
@@ -29,7 +29,7 @@ describe('the rerun', () => {
     const ra = a.enqueue();
     const rb = b.enqueue();
     a.want(ra, 0);
-    const before = calls;
+    const before = seen.length;
     b.want(rb, 0, { attempt: 2, exclusive: true });
     expect(b.grants()).toEqual([]);
     expect(b.sent.at(-1)).toEqual({
@@ -38,7 +38,8 @@ describe('the rerun', () => {
       ahead: 1,
       reason: { kind: 'exclusive', role: 'self', running: 1 }
     });
-    expect(calls).toBe(before);
+    expect(seen.length).toBeGreaterThan(before);
+    expect(seen.slice(before).every((w) => w.length === 0)).toBe(true);
   });
 
   it('gives every other pending want the reason exclusive other while a rerun waits', () => {
@@ -65,10 +66,10 @@ describe('the rerun', () => {
   });
 
   it('grants a rerun at once on an empty machine and runs it alone', () => {
-    let calls = 0;
+    const seen: { waiting: number; running: number }[] = [];
     const h = harness({
-      policy: fakePolicy(() => {
-        calls += 1;
+      policy: fakePolicy((i) => {
+        seen.push({ waiting: i.waiting.length, running: i.running.length });
         return { admit: null };
       })
     });
@@ -83,7 +84,8 @@ describe('the rerun', () => {
     expect(h.records('grant')).toEqual([
       expect.objectContaining({ requestId: ra, attempt: 2, exclusive: true })
     ]);
-    expect(calls).toBe(0);
+    // The core granted before it asked the policy, which saw the grant and no waiting unit.
+    expect(seen.at(-1)).toEqual({ waiting: 0, running: 1 });
     expect(h.records('decision')).toEqual([]);
     b.want(rb, 0);
     expect(b.grants()).toEqual([]);

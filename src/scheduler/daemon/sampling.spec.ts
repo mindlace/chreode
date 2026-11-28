@@ -227,7 +227,7 @@ describe('sampling', () => {
   it('ends each tick with the admission step', async () => {
     let calls = 0;
     const policy = fakePolicy((i) => {
-      calls += 1;
+      if (i.waiting.length > 0) calls += 1;
       if (calls === 1) throw new Error('boom');
       return { admit: i.waiting[0]?.id ?? null };
     });

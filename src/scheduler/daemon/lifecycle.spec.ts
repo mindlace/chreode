@@ -52,7 +52,7 @@ describe('retire', () => {
     let calls = 0;
     const h = harness({
       policy: fakePolicy((i) => {
-        calls += 1;
+        if (i.waiting.length > 0) calls += 1;
         return { admit: calls >= 2 ? (i.waiting[0]?.id ?? null) : null };
       })
     });
