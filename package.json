@@ -45,6 +45,10 @@
     "./reporters/vitest": {
       "types": "./dist/reporters/vitest.d.ts",
       "default": "./dist/reporters/vitest.js"
+    },
+    "./gate": {
+      "types": "./dist/gate/index.d.ts",
+      "default": "./dist/gate/index.js"
     }
   },
   "scripts": {
