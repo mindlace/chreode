@@ -22,12 +22,12 @@
       <ul>
         <li>Work only in <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler-runner</code> (branch <code>test-scheduler-runner</code>). Create no other worktree.</li>
         <li>Write set. A task may create or modify only: <code>src/run/**</code>, <code>src/signoff/run.ts</code>, <code>src/signoff/run.spec.ts</code>, <code>src/burn-in/run.ts</code>, <code>src/burn-in/run.spec.ts</code>. If a task seems to need a change anywhere else, stop and report it as a question; do not make it.</li>
-        <li>Line numbers in this plan were read at commit <code>9bf5f7d</code>. Part of the <code>contracts</code> unit is in the branch at that commit; the rest lands before any task runs. A task that finds one of the files below missing stops and reports it; it never writes a stand-in for it.</li>
+        <li>Line numbers in this plan were read at commit <code>61defd4</code>. Part of the <code>contracts</code> unit is in the branch at that commit; the rest lands before any task runs. A task that finds one of the files below missing stops and reports it; it never writes a stand-in for it.</li>
         <li>What <code>contracts</code> provides, and where to import it from:
           <ul>
             <li><code>src/scheduler/contract/index.ts</code> re-exports every contract type, constant and class used here: <code>UnitSpec</code>, <code>RequestSpec</code>, <code>repoId</code> (S1); <code>UnitOutcome</code> (S2); <code>Session</code>, <code>Grant</code>, <code>SchedulerWaitTimeout</code>, <code>SchedulerCancelled</code> (S6); <code>ENV</code> (S7); <code>TelemetryRecord</code> (S8); <code>StepResult</code>, <code>StepAttempt</code>, <code>ScheduledRunDeps</code>, <code>StepRunnerOptions</code>, <code>RunReport</code>, <code>RERUN_DRAIN_MS</code> (S9); <code>RunContext</code> (S14).</li>
-            <li>Those exist at <code>9bf5f7d</code>: <code>units.ts</code>, <code>protocol.ts</code>, <code>session.ts</code>, <code>env.ts</code>, <code>telemetry.ts</code>, <code>steps.ts</code>, <code>jobs.ts</code>, all under <code>src/scheduler/contract/</code>.</li>
-            <li>Still to land from <code>contracts</code>: <code>src/scheduler/contract/fakes.ts</code>, exporting <code>fakeSession</code>, <code>FakeSession</code> and <code>FakeSessionOptions</code>. It is not re-exported from <code>index.ts</code>; import it as <code>../scheduler/contract/fakes.js</code>.</li>
+            <li>Those exist at <code>61defd4</code>: <code>units.ts</code>, <code>protocol.ts</code>, <code>session.ts</code>, <code>env.ts</code>, <code>telemetry.ts</code>, <code>steps.ts</code>, <code>jobs.ts</code>, all under <code>src/scheduler/contract/</code>.</li>
+            <li><code>src/scheduler/contract/fakes.ts</code> exists at <code>61defd4</code> with <code>fakeProbe</code>, <code>fakePolicy</code>, <code>memoryLog</code>, <code>keyOf</code> and <code>fakeHistory</code>. Still to land in it: <code>fakeSession</code>, <code>FakeSession</code> and <code>FakeSessionOptions</code>. The file is not re-exported from <code>index.ts</code>; import it as <code>../scheduler/contract/fakes.js</code>.</li>
             <li>Still to land: <code>src/scheduler/client/index.ts</code>, exporting <code>openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?): Promise&lt;Session&gt;</code>, whose <code>deps</code> accepts <code>onWait</code> and <code>signal</code>; and <code>src/telemetry/index.ts</code>, exporting <code>readTelemetry(path: string): TelemetryRecord[]</code>.</li>
             <li>Still to land: <code>src/run/scheduled.ts</code> with <code>unitsFor</code>, <code>runScheduledSteps</code> and <code>stepRunner</code> as throwing stubs, and a <code>runSignoffReport</code> stand-in in <code>src/signoff/run.ts</code>, after <code>runSignoff</code>.</li>
             <li><code>PlannedStep</code> (<code>src/signoff/plan.ts</code>) has <code>holds: string[]</code>. <code>FlakeEvent.runner</code> (<code>src/flakes/log.ts</code>) includes <code>'step'</code>. <code>ResolvedConfig</code> has <code>mediate</code> and <code>ResolvedStep</code> has <code>holds</code>.</li>
@@ -626,9 +626,20 @@ export function runStepAttempt(
   onSpawn: (pid: number) => void
 ): Promise&lt;StepAttempt&gt;;</code></pre>
       </li>
-      <li><code>StepRunOptions</code> keeps its fields (<code>allowStderr</code>, <code>allowlist</code>, <code>env?</code>, <code>log?</code>, <code>error?</code>, <code>writeStderr?</code>, <code>runImpl?</code>). <code>runStep</code>, <code>runSteps</code>, <code>StepFailure</code> and <code>StepOutcome</code> stay exported in this task; <code>src/signoff/run.ts</code> still imports them. Task 4 removes them.</li>
+      <li><code>StepRunOptions</code> (<code>src/run/step.ts:145-153</code>) gains one field, <code>now</code>:
+        <pre><code data-lang="ts">export interface StepRunOptions {
+  allowStderr: boolean;
+  allowlist: readonly AllowlistEntry[];
+  env?: NodeJS.ProcessEnv;
+  log?: (m: string) => void;
+  error?: (m: string) => void;
+  writeStderr?: (s: string) => void;
+  runImpl?: (cmd: string, timeoutMs: number, opts: RunOptions) => Promise&lt;RunResult&gt;;
+  now?: () => number;
+}</code></pre>
+      </li>
+      <li><code>runStep</code>, <code>runSteps</code>, <code>StepFailure</code> and <code>StepOutcome</code> stay exported in this task; <code>src/signoff/run.ts</code> still imports them. Task 4 removes them.</li>
     </ul>
-    <p><code>StepRunOptions</code> gets no clock: the spec gives it none. The duration is tested as a lower bound through the existing <code>runImpl</code> seam.</p>
     <ol>
       <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>src/run/step.spec.ts</code>. Add <code>runStepAttempt</code>, <code>timeoutMessage</code> and <code>type StepRunOptions</code> to the import from <code>./step.js</code>. Leave the <code>runStep</code> and <code>runSteps</code> blocks alone. Add one case to <code>describe('runWithTimeout')</code> and one new block:
         <pre><code data-lang="ts">it('calls onSpawn once with the pid of the child', async () => {
@@ -717,20 +728,23 @@ describe('runStepAttempt', () => {
     expect(never).toMatchObject({ outcome: 'failed', exitCode: 1 });
   });
 
-  it('measures durationMs from the spawn to the result', async () => {
-    const DELAY_MS = 40;
-    const SLACK_MS = 5;
-    const slow = (_cmd: string, _ms: number, o: RunOptions) => {
-      o.onSpawn?.(1);
-      return new Promise&lt;RunResult&gt;((resolve) => setTimeout(() => resolve(result({})), DELAY_MS));
+  it('takes durationMs from the injected now: one reading before the run, one when it resolves', async () => {
+    const readings = [1000, 1250];
+    let reads = 0;
+    const readsAtRun: number[] = [];
+    const runImpl = async () => {
+      readsAtRun.push(reads);
+      return result({});
     };
     const a = await runStepAttempt(
       step(),
-      { allowStderr: false, allowlist: [], runImpl: slow, ...quiet },
+      { allowStderr: false, allowlist: [], runImpl, now: () => readings[reads++]!, ...quiet },
       {},
       () => {}
     );
-    expect(a.durationMs).toBeGreaterThanOrEqual(DELAY_MS - SLACK_MS);
+    expect(a.durationMs).toBe(250);
+    expect(readsAtRun).toEqual([1]);
+    expect(reads).toBe(2);
   });
 });</code></pre>
         Import <code>type RunOptions</code> too. Type the <code>it.each</code> rows as the compiler needs; the values are the contract.
@@ -739,14 +753,14 @@ describe('runStepAttempt', () => {
         <pre><code data-lang="sh">npx vitest run src/run/step.spec.ts</code></pre>
         Expected: FAIL, <code>runStepAttempt is not a function</code>; the <code>onSpawn</code> case fails with <code>pids</code> empty.
       </li>
-      <li id="t1-s3"><input type="checkbox"> Add <code>onSpawn?: (pid: number) => void</code> to <code>RunOptions</code>. In <code>runWithTimeout</code>, right after <code>spawn(...)</code> returns, call <code>opts.onSpawn</code> with <code>child.pid</code> when it is not <code>undefined</code>. Change nothing else there: the timeout timer already starts at the spawn.</li>
+      <li id="t1-s3"><input type="checkbox"> Add <code>now?: () => number</code> to <code>StepRunOptions</code> and <code>onSpawn?: (pid: number) => void</code> to <code>RunOptions</code>. In <code>runWithTimeout</code>, right after <code>spawn(...)</code> returns, call <code>opts.onSpawn</code> with <code>child.pid</code> when it is not <code>undefined</code>. Change nothing else there: the timeout timer already starts at the spawn.</li>
       <li id="t1-s4"><input type="checkbox"> Implement <code>runStepAttempt</code> in <code>src/run/step.ts</code>.
         <ul>
           <li>It does what <code>runStep</code> does (161-214): the same <code>log</code> line, the same defaults for <code>log</code>, <code>error</code>, <code>writeStderr</code>, <code>runImpl</code>, the same messages and the same writes of captured stderr, in the same order.</li>
           <li>Where <code>runStep</code> throws or returns, it returns <code>{ outcome, exitCode, durationMs }</code>: <code>exitCode</code> is the run result's <code>code</code>; <code>outcome</code> follows the table in the test.</li>
           <li>The child's environment is <code>{ ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1', ...env }</code>.</li>
           <li>It passes its <code>onSpawn</code> to <code>runImpl</code> in the run options.</li>
-          <li><code>durationMs</code> runs from the spawn to the result, in milliseconds. It never includes time before <code>runImpl</code> is called.</li>
+          <li>It reads the time through <code>opts.now</code>, which defaults to <code>Date.now</code>: once immediately before it calls <code>runImpl</code> and once when <code>runImpl</code> resolves. <code>durationMs</code> is the difference.</li>
         </ul>
       </li>
       <li id="t1-s5"><input type="checkbox"> Run the tests and see them pass
@@ -777,7 +791,7 @@ git commit -m "feat(run): runStepAttempt returns an attempt and reports the spaw
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes from Task 1: <code>runStepAttempt(step: PlannedStep, opts: StepRunOptions, env: Record&lt;string, string&gt;, onSpawn: (pid: number) => void): Promise&lt;StepAttempt&gt;</code> in <code>./step.js</code>.</li>
+      <li>Consumes from Task 1: <code>runStepAttempt(step: PlannedStep, opts: StepRunOptions, env: Record&lt;string, string&gt;, onSpawn: (pid: number) => void): Promise&lt;StepAttempt&gt;</code> in <code>./step.js</code>. <code>StepRunOptions</code> has an optional <code>now</code>; a <code>StepRunnerOptions</code> is a valid <code>StepRunOptions</code> without it.</li>
       <li>Consumes from contracts: the S9, S1 and S6 types, <code>fakeSession</code>, and <code>ENV.telemetry</code> (the string <code>CHREODE_TELEMETRY</code>).</li>
       <li>Produces, in <code>src/run/scheduled.ts</code>:
         <pre><code data-lang="ts">export function unitsFor(steps: readonly PlannedStep[], repo: string, cwd: string): UnitSpec[];
@@ -883,13 +897,14 @@ expect(out.map((s) => s.outcome)).toEqual(['failed']);
 expect(r.ran.map((x) => x.label)).toEqual(['a']);
 expect(r.results).toHaveLength(1);
 
-// it.each: attempt outcome -> [released state, result outcome]
-//   'failed-stderr' -> ['failed', 'failed']
-//   'timed-out'     -> ['timed-out', 'timed-out']
-//   'interrupted'   -> ['interrupted', 'interrupted']
-const r = rig([attempt({ outcome, exitCode: null })]);
+// it.each: attempt outcome, exitCode -> [released state, result outcome]
+//   'failed-stderr', 0    -> ['failed', 'failed']
+//   'timed-out', null     -> ['timed-out', 'timed-out']
+//   'interrupted', null   -> ['interrupted', 'interrupted']
+// each release carries the attempt's own exitCode and durationMs
+const r = rig([attempt({ outcome, exitCode, durationMs: 9 })]);
 const out = await runScheduledSteps([A, B], r.deps);
-expect(r.session.released.map((x) => x.outcome.state)).toEqual([state]);
+expect(r.session.released).toEqual([{ grantId: 'g1', outcome: { state, exitCode, durationMs: 9 } }]);
 expect(out.map((s) => s.outcome)).toEqual([shown]);
 
 // reads the telemetry of a failed or timed-out attempt before it releases the grant
@@ -950,7 +965,7 @@ expect(r.results).toEqual([]);                // no StepResult, no onStep</code>
         Expected: FAIL with <code>not implemented: unitsFor</code> and <code>not implemented: runScheduledSteps</code>.
       </li>
       <li id="t2-s3"><input type="checkbox"> Implement <code>unitsFor</code>: one <code>UnitSpec</code> per step, in order; key <code>{ repo, label: step.label, variant: '' }</code>; <code>command</code> and <code>holds</code> the step's; <code>cwd</code> the one given.</li>
-      <li id="t2-s4"><input type="checkbox"> Implement <code>stepRunner(opts)</code>: it returns <code>(step, env, onSpawn) => runStepAttempt(step, opts, env, onSpawn)</code>. It has no test of its own: its options carry no slot to inject the run, and the spec's test list names none.</li>
+      <li id="t2-s4"><input type="checkbox"> Implement <code>stepRunner(opts)</code>: it returns <code>(step, env, onSpawn) => runStepAttempt(step, opts, env, onSpawn)</code>. It passes no <code>now</code>, so a real step is timed by <code>Date.now</code>. It has no test of its own: its options carry no slot to inject the run, and the spec's test list names none.</li>
       <li id="t2-s5"><input type="checkbox"> Implement <code>runScheduledSteps</code>. For step <em>i</em>, in order:
         <ol>
           <li>Note <code>deps.now()</code> and call <code>deps.session.acquire(i)</code>. <code>waitMs</code> is the time until it resolves.</li>
@@ -958,7 +973,7 @@ expect(r.results).toEqual([]);                // no StepResult, no onStep</code>
           <li>Call <code>deps.runStep(step, grant.env, (pid) => grant.started(pid, pid))</code>.</li>
           <li>If <code>deps.runStep</code> throws: release the grant with <code>{ state: 'failed', exitCode: null, durationMs }</code>, where <code>durationMs</code> is <code>deps.now()</code> now minus <code>deps.now()</code> when that attempt began, then throw the same error. That step is not rerun, gets no <code>StepResult</code> and no <code>onStep</code> call. Write this so Task 3's second attempt goes through the same path.</li>
           <li>If the attempt is <code>failed</code> or <code>timed-out</code> and <code>grant.env</code> has <code>CHREODE_TELEMETRY</code>, call <code>deps.readTelemetry</code> with that path and keep the records whose <code>type</code> is <code>failure</code>. Task 3 uses them.</li>
-          <li>Release the grant with <code>{ state, exitCode: attempt.exitCode, durationMs: attempt.durationMs }</code>, where <code>state</code> is <code>passed</code> for <code>passed</code> and <code>allowed-stderr</code>, <code>failed</code> for <code>failed</code> and <code>failed-stderr</code>, and the attempt's own outcome for <code>timed-out</code> and <code>interrupted</code>. Carrying the attempt's exit code and duration is the builder's call: the spec maps only the state, <code>UnitOutcome</code> has the two fields, and the attempt is their only source.</li>
+          <li>Release the grant with <code>{ state, exitCode: attempt.exitCode, durationMs: attempt.durationMs }</code>. <code>state</code> is <code>passed</code> for <code>passed</code> and <code>allowed-stderr</code>, <code>failed</code> for <code>failed</code> and <code>failed-stderr</code>, and the attempt's own outcome for <code>timed-out</code> and <code>interrupted</code>. The exit code and duration are the attempt's own, for a first attempt and for a rerun alike.</li>
           <li>Build the <code>StepResult</code>: the attempt's <code>exitCode</code> and <code>durationMs</code>, <code>rerun: null</code>, and the attempt's outcome with <code>failed-stderr</code> shown as <code>failed</code>. Call <code>deps.onStep</code> with it.</li>
           <li>Stop unless the outcome is <code>passed</code> or <code>allowed-stderr</code>. Return the results so far.</li>
         </ol>
@@ -1038,7 +1053,12 @@ expect(out[0]).toEqual({
 expect(out.map((s) => s.label)).toEqual(['a', 'b']);
 expect(r.session.acquired[1]).toEqual({ unitIndex: 0, attempt: 2, exclusive: true, maxWaitMs: RERUN_DRAIN_MS });
 expect(r.session.started.map((s) => s.grantId)).toEqual(['g1', 'g2', 'g3']);
-expect(r.session.released.map((x) => x.outcome.state)).toEqual(['failed', 'passed', 'passed']);
+// each release, of the first attempt and of the rerun, carries that attempt's exitCode and durationMs
+expect(r.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: 1, durationMs: 50 } },
+  { grantId: 'g2', outcome: { state: 'passed', exitCode: 0, durationMs: 20 } },
+  { grantId: 'g3', outcome: { state: 'passed', exitCode: 0, durationMs: 5 } }
+]);
 expect(r.logs).toEqual([LINE_1, LINE_2]);
 expect(r.results).toEqual(out);          // onStep once per step, with the final result
 expect(r.read).toEqual(['/t/1']);        // only the first attempt's telemetry is read
@@ -1054,7 +1074,10 @@ const out = await runScheduledSteps([A, B], r.deps);
 expect(out).toEqual([
   { label: 'a', outcome: 'timed-out', exitCode: 1, durationMs: 50, waitMs: 60, rerun: { passed: false, exitCode: null, durationMs: 70 } }
 ]);
-expect(r.session.released.map((x) => x.outcome.state)).toEqual(['failed', 'timed-out']);
+expect(r.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: 1, durationMs: 50 } },
+  { grantId: 'g2', outcome: { state: 'timed-out', exitCode: null, durationMs: 70 } }
+]);
 expect(r.logs).toEqual([LINE_1]);
 expect(flake.events).toEqual([]);
 
@@ -1171,7 +1194,7 @@ expect((await runScheduledSteps([A], r.deps))[0].outcome).toBe('passed-on-rerun'
         <ul>
           <li>Log line 1, then <code>acquire(i, { attempt: 2, exclusive: true, maxWaitMs: RERUN_DRAIN_MS })</code>, timing the wait as for the first.</li>
           <li>If it rejects with a <code>SchedulerWaitTimeout</code>, log line 3. If it rejects with any other error, such as <code>SchedulerCancelled</code>, log <code>[chreode] </code> followed by the error's message. In both cases the result keeps the first attempt's outcome and exit code and has <code>rerun: null</code>, and the run stops.</li>
-          <li>When the acquire resolves, run the step again with the second grant's <code>env</code> and <code>started</code>, and release the second grant with the mapping of Task 2. No telemetry is read for the second attempt. A second attempt whose <code>runStep</code> throws takes Task 2's path: its grant released as <code>failed</code>, the error rethrown, no result, no <code>onStep</code>, no flake.</li>
+          <li>When the acquire resolves, run the step again with the second grant's <code>env</code> and <code>started</code>, and release the second grant with the mapping of Task 2, carrying the second attempt's own <code>exitCode</code> and <code>durationMs</code>. No telemetry is read for the second attempt. A second attempt whose <code>runStep</code> throws takes Task 2's path: its grant released as <code>failed</code>, the error rethrown, no result, no <code>onStep</code>, no flake.</li>
           <li>The result's <code>exitCode</code> and <code>durationMs</code> are the first attempt's. <code>rerun</code> is <code>{ passed, exitCode, durationMs }</code> of the second. <code>waitMs</code> is the sum of both waits, a second wait that ended in a rejection included.</li>
           <li>A second attempt that is <code>passed</code>: outcome <code>passed-on-rerun</code>.</li>
           <li>A second attempt that is <code>allowed-stderr</code>: outcome <code>allowed-stderr</code>, so the label still reaches the tail as waived.</li>
