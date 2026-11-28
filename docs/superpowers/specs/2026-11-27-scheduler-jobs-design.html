@@ -72,7 +72,7 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li>Delete every job directory whose record finished more than <code>JOB_RETENTION_MS</code> ago.</li>
       <li>List the active jobs.</li>
       <li>For a <code>signoff</code> or <code>check</code>: if an active job has the same kind, cwd, argv and head, release the lock and return it with <code>joined</code> true.</li>
-      <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with an error naming that job's id and kind.</li>
+      <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with a <code>JobRefused</code> whose message names that job's id and kind.</li>
       <li>Create the job directory, write the record with state <code>queued</code> and a null <code>runnerPid</code>, create an empty <code>output.log</code>, and start the job runner.</li>
       <li>Write the runner's pid, as decimal text, to <code>runner.pid</code> in the job directory.</li>
       <li>Release the lock and return the job with <code>joined</code> false and the runner's pid as its <code>runnerPid</code>.</li>
@@ -83,6 +83,11 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li>A job is active when its state is <code>queued</code> or <code>running</code> and it is not lost.</li>
       <li>Two <code>argv</code> arrays are the same when they have the same strings in the same order.</li>
       <li>A new id that already names a directory is drawn again.</li>
+      <li><code>JobRefused</code> is thrown by step 6 and by nothing else.</li>
+      <li>When any step throws something else, <code>submitJob</code> undoes what it did and rejects with that error.</li>
+      <li>Undoing means, in order: send <code>SIGKILL</code> to the job runner if step 7 started one, remove the job directory if step 7 created it, and release the lock if it is held.</li>
+      <li>Each part of the undoing is attempted even when an earlier part throws. The rejection carries the first error, not one from the undoing.</li>
+      <li>The default <code>spawnRunner</code> throws when the child it started has no pid.</li>
     </ul>
     <pre><code data-lang="ts">// the default spawnRunner
 const entry = fileURLToPath(new URL('./runner.js', import.meta.url));
@@ -219,6 +224,7 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
     <h2>Tests</h2>
     <ul>
       <li>Submit: a new job, a join, the per-worktree refusal, <code>run</code> jobs never joining, retention cleanup, an id collision.</li>
+      <li>Submit failing: the refusal is a <code>JobRefused</code>; a jobs directory that cannot be created, a runner that cannot be started and a <code>runner.pid</code> that cannot be written each reject with the original error, leave no job directory and no live runner, and release the lock.</li>
       <li>The runner: pass, fail, a rejecting <code>main</code>, both argument forms, progress written through the context.</li>
       <li>Cancellation: while <code>main</code> is waiting on the signal, and while it is running; the record reads <code>cancelled</code> either way.</li>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
@@ -317,6 +323,8 @@ export function watchToEnd(
 ): Promise&lt;number&gt;;
 export const jobs: JobsApi;
 
+export class JobRefused extends Error {}
+
 export const EXIT_PENDING = 75;
 export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
       <dl>
@@ -341,7 +349,9 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
-        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. Any number of <code>run</code> jobs may be active.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
         <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
         <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
         <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>

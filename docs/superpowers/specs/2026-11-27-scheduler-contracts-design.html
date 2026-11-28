@@ -45,7 +45,7 @@
         <tr><th scope="row"><code>hook.ts</code></th><td>S12 <code>HookDecision</code> and <code>ScriptAnalysis</code>.</td></tr>
         <tr><th scope="row"><code>install.ts</code></th><td>S15 types and constants.</td></tr>
         <tr><th scope="row"><code>history.ts</code></th><td>S13 types.</td></tr>
-        <tr><th scope="row"><code>jobs.ts</code></th><td>S14 types and constants.</td></tr>
+        <tr><th scope="row"><code>jobs.ts</code></th><td>S14 types and constants, and the <code>JobRefused</code> class.</td></tr>
         <tr><th scope="row"><code>commands.ts</code></th><td>The command function type and the flag types below.</td></tr>
         <tr><th scope="row"><code>duration.ts</code></th><td><code>parseDuration</code>, implemented.</td></tr>
         <tr><th scope="row"><code>index.ts</code></th><td>Re-exports all of the above.</td></tr>
@@ -242,7 +242,7 @@ export function fakeProbe(script: { machine?: MachineSample[]; trees?: TreeSampl
 export function fakePolicy(decide: (input: PolicyInput) => Partial&lt;PolicyDecision&gt;): Policy;
 export function memoryLog(): LogWriter &amp; { records: LogRecord[] };
 export function fakeHistory(estimates: Record&lt;string, UnitEstimate&gt;): History &amp; { observed: LogRecord[] };
-export function memoryJobs(): JobsApi &amp; { finish(id: string, patch: Partial&lt;JobRecord&gt;): void };
+export function memoryJobs(opts?: { failSubmit?: Error }): JobsApi &amp; { finish(id: string, patch: Partial&lt;JobRecord&gt;): void };
 export function keyOf(key: UnitKey): string;</code></pre>
     <ul>
       <li><code>fakeSession</code> grants every <code>acquire</code> at once, with grant ids <code>g1</code>, <code>g2</code> and so on, and <code>env</code> as each grant's environment.</li>
@@ -252,7 +252,8 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li><code>fakeProbe</code> returns its scripted samples in order and repeats the last one.</li>
       <li><code>fakePolicy</code> fills the fields its function leaves out: no admission, no brake, no reasons, a recheck of 5000.</li>
       <li><code>fakeHistory</code> is keyed by <code>keyOf</code>, which joins repo, label and variant with a space.</li>
-      <li><code>memoryJobs.submitJob</code> follows the join and refusal rules of S14 and creates jobs in state <code>running</code>.</li>
+      <li><code>memoryJobs.submitJob</code> follows the join and refusal rules of S14 and creates jobs in state <code>running</code>. Its refusal is a <code>JobRefused</code>.</li>
+      <li>With <code>failSubmit</code>, every <code>submitJob</code> rejects with that error and creates nothing.</li>
       <li><code>memoryJobs.watchJob</code> resolves when <code>finish</code> is called for that job. With a <code>waitMs</code>, it resolves at once with the job as it is.</li>
     </ul>
   </section>
@@ -1065,6 +1066,8 @@ export function watchToEnd(
 ): Promise&lt;number&gt;;
 export const jobs: JobsApi;
 
+export class JobRefused extends Error {}
+
 export const EXIT_PENDING = 75;
 export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
       <dl>
@@ -1089,7 +1092,9 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
-        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. Any number of <code>run</code> jobs may be active.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
         <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
         <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
         <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>

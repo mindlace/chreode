@@ -94,13 +94,14 @@ export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</co
     <h2>Submit and watch</h2>
     <pre><code data-lang="ts">export function runsInline(flags: JobFlags, ctx: RunContext | null, env: NodeJS.ProcessEnv): boolean;
 export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv): string[];
-export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps): Promise&lt;number&gt;;</code></pre>
+export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps): Promise&lt;number | 'inline'&gt;;</code></pre>
     <ul>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> first asks <code>runsInline</code>.</li>
       <li><code>runsInline</code> is true when a context was given, when <code>flags.detach</code> is false, or when <code>CHREODE_GRANT</code> is set and not empty.</li>
       <li><code>runsInline</code> is also true when <code>schedulerPaths(env).schedulerEnabled</code> is false. A test that sets only <code>CHREODE_LOCK_PATH</code> therefore runs as it always has, with no job.</li>
       <li>Inline, the command does its work in this process, reporting to the context when there is one.</li>
-      <li>Otherwise it returns <code>submitAndWatch</code>.</li>
+      <li>Otherwise it calls <code>submitAndWatch</code> and returns the number it gives.</li>
+      <li>When <code>submitAndWatch</code> gives <code>inline</code>, no job could be created, and the command does its work in this process exactly as if <code>runsInline</code> had been true.</li>
     </ul>
     <section id="sec-job-argv">
       <h3><code>jobArgv</code></h3>
@@ -126,13 +127,19 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
       <ol>
         <li>Read <code>--wait</code> with <code>parseDuration</code>. A bad value writes the error and returns 1, before anything is submitted.</li>
         <li>Build the job spec.</li>
-        <li>Submit it. A rejection is written to stderr and the function returns 1.</li>
+        <li>Submit it.</li>
+        <li>If the submission rejects with <code>JobRefused</code>, write its message to stderr and return 1.</li>
+        <li>If it rejects with anything else, write the third line below to stderr and return <code>inline</code>.</li>
         <li>Write one line to stderr saying the job was submitted or joined.</li>
         <li>Return <code>deps.watchToEnd</code> with the job id, the wait limit or null, and <code>json</code> set to <code>report</code> when <code>--json</code> was given.</li>
       </ol>
       <pre><code data-lang="text">[chreode] job &lt;id&gt; submitted; its output is kept, and `npx chreode wait &lt;id&gt;` prints it again
-[chreode] joined job &lt;id&gt;, already &lt;state&gt;</code></pre>
+[chreode] joined job &lt;id&gt;, already &lt;state&gt;
+[chreode] could not create a job (&lt;error message&gt;); running in this process instead</code></pre>
       <ul>
+        <li>A refusal is the user's to resolve: another signoff or check is active in this worktree. Any other failure to submit is chreode's own, and it never fails a run by itself.</li>
+        <li>A failure of <code>deps.watchToEnd</code> is not a failure to submit. The job exists by then, so the command never runs the work a second time.</li>
+        <li>A command that runs inline after a failed submission opens its session as usual. If the scheduler directory is unusable for the session too, the session falls back to serial running by its own rules.</li>
         <li>The spec's <code>argv</code> is <code>jobArgv</code> of <code>deps.argv</code>.</li>
         <li>For <code>signoff</code> and <code>check</code>, the spec's <code>cwd</code> is the repository root and its <code>head</code> is <code>git rev-parse HEAD</code>.</li>
         <li>For <code>run</code>, the spec's <code>cwd</code> is <code>deps.cwd()</code> and its <code>head</code> is null.</li>
@@ -248,7 +255,9 @@ export function runCheck(
       <li><code>runsInline</code> with <code>CI</code> set to <code>true</code> and no scheduler directory is true.</li>
       <li><code>run</code> with <code>CHREODE_GRANT</code> set starts its command without a new process group; without it, with one.</li>
       <li><code>runsInline</code>, including a disabled scheduler, and <code>jobArgv</code>, including both <code>--wait</code> forms, arguments after <code>--</code>, and each environment form.</li>
-      <li><code>submitAndWatch</code> with <code>memoryJobs</code> and a fake <code>watchToEnd</code>: a new job, a join, a refusal, a bad <code>--wait</code>, the spec built for each kind.</li>
+      <li><code>submitAndWatch</code> with <code>memoryJobs</code> and a fake <code>watchToEnd</code>: a new job, a join, a refusal that returns 1, a bad <code>--wait</code>, the spec built for each kind.</li>
+      <li><code>submitAndWatch</code> with <code>memoryJobs({ failSubmit })</code>: it writes the "could not create a job" line and gives <code>inline</code>.</li>
+      <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> with a failing submission does its work inline and returns that work's exit code.</li>
       <li><code>signoffCommand</code> inline, with a fake <code>runSignoffReport</code>.</li>
       <li><code>check</code>, with <code>fakeSession</code> and a fake <code>runScheduledSteps</code>: each precondition, each base source, nothing to check, a passing run that writes the note, a failing run that does not, the two cases that withhold the note, a moved checkout.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
@@ -346,6 +355,8 @@ export function watchToEnd(
 ): Promise&lt;number&gt;;
 export const jobs: JobsApi;
 
+export class JobRefused extends Error {}
+
 export const EXIT_PENDING = 75;
 export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
       <dl>
@@ -370,7 +381,9 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
-        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. Any number of <code>run</code> jobs may be active.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
         <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
         <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
         <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>
