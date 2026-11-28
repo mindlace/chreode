@@ -92,6 +92,15 @@ const hot = {
   kernelCores: 0
 } satisfies MachineSample;
 
+const calm = { ...hot, pressureLevel: 1 } satisfies MachineSample;
+// the load limit is brakeLoadPerCore (1.5) x 12 cores = 18
+const loadInput = (loadAvg1: number) =>
+  input({
+    running: [running('r1')],
+    waiting: [waiting('a')],
+    sample: { ...calm, loadAvg1 }
+  });
+
 const four = ['r1', 'r2', 'r3', 'r4'].map((id) => running(id, { estimate: est(1 * GB, 1000) }));
 const ceilingInput = input({
   running: four,
@@ -145,6 +154,8 @@ const cases: PolicyInput[] = [
   input({ running: [running('r1')], waiting: [waiting('a')], lastAdmissionAt: NOW - 8000 }),
   input({ running: [running('r1')], waiting: [waiting('a')], lastAdmissionAt: null }),
   input({ running: [running('r1')], waiting: [waiting('a'), waiting('b')], sample: hot }),
+  loadInput(18.1),
+  loadInput(18),
   ceilingInput,
   input({
     machine: { ...machine, cores: 6 },
@@ -282,8 +293,35 @@ describe('fitFifo', () => {
       });
     });
 
+    it('step 4: the load signal is judged against the machine cores', () => {
+      expect(decide(loadInput(18.1))).toEqual({
+        admit: null,
+        braked: ['load'],
+        reasons: { a: { kind: 'brake', signals: ['load'] } },
+        recheckInMs: 2000
+      });
+      const atLimit = decide(loadInput(18));
+      expect(atLimit.braked).toEqual([]);
+      expect(atLimit.admit).toBe('a');
+    });
+
     it('step 5: derived ceiling', () => {
       expect(decide(ceilingInput)).toEqual({
+        admit: null,
+        braked: [],
+        reasons: {
+          a: { kind: 'ceiling', running: 4, max: 4 },
+          b: { kind: 'ceiling', running: 4, max: 4 }
+        },
+        recheckInMs: 5000
+      });
+    });
+
+    it('step 5: a maxRunning that is not a number decides like a missing one', () => {
+      const bad = { maxRunning: null } as unknown as Record<string, number>;
+      const d = decide({ ...ceilingInput, params: bad });
+      expect(d).toEqual(decide({ ...ceilingInput, params: {} }));
+      expect(d).toEqual({
         admit: null,
         braked: [],
         reasons: {
