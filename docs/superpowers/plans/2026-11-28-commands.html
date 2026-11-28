@@ -359,11 +359,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -863,7 +867,7 @@ git commit -m "feat(check): resolve the check base and write the check note"</co
           <li><strong>a pass on rerun still writes the note</strong>: outcome <code>passed-on-rerun</code>.</li>
           <li><strong>a moved checkout</strong>: <code>'git rev-parse HEAD': ['h\n', 'h2\n']</code>: exit code 1, the table's line with <code>HEAD moved to h2</code>, no note. <strong>A dirtied checkout</strong>: <code>'git status --porcelain': ['', ' M x\n']</code>: the same with <code>the working tree is dirty</code>.</li>
           <li><strong>an aborted context</strong>: the context's signal is aborted before the call and the run passes: exit code 1, no note.</li>
-          <li><strong>closes the session when the run throws</strong>: the fake <code>runScheduledSteps</code> rejects: <code>runCheck</code> rejects and the session is closed.</li>
+          <li><strong>closes the session when the run throws</strong>: the fake <code>runScheduledSteps</code> rejects: <code>runCheck</code> rejects with the same error, the session is closed, and no note is written.</li>
           <li><strong>a plan of no steps opens no session</strong>: a changed path matching no step's trigger: <code>{ exitCode: 0, steps: [] }</code>, <code>openSession</code> and <code>runScheduledSteps</code> never called, and the note command is <code>git notes --ref=chreode-check add -f -m no-op h</code>.</li>
           <li><strong>a plan emptied by --skip writes no note</strong>: <code>skip: ['lint', 'unit']</code>: exit code 0, no session, no <code>notes ... add</code> command.</li>
         </ul>
