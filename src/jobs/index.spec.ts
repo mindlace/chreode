@@ -1,0 +1,74 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as mod from './index.js';
+import { createJobs, defaultJobsDeps, type JobsDeps } from './index.js';
+import { harness, sink } from './testing.js';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('createJobs', () => {
+  it('binds all six functions to the injected dependencies', async () => {
+    const h = harness();
+    h.ids.push('aaaaaaaa');
+    const api = createJobs(h.deps);
+    const { job } = await api.submitJob({
+      kind: 'run',
+      cwd: '/w',
+      argv: ['--', 'true'],
+      head: null,
+      env: {}
+    });
+    expect(api.readJob(job.id)?.runnerPid).toBe(4001);
+    expect(api.listJobs({ active: true }).map((j) => j.id)).toEqual(['aaaaaaaa']);
+    expect(await api.runJob('aaaaaaaa', async () => 0)).toBe(0);
+    expect((await api.watchJob('aaaaaaaa', { waitMs: null, out: sink() })).state).toBe('passed');
+    expect((await api.cancelJob('aaaaaaaa')).state).toBe('passed');
+  });
+
+  it('reads CHREODE_SCHEDULER_DIR at each call by default', () => {
+    vi.stubEnv('CHREODE_SCHEDULER_DIR', '/nowhere/a');
+    const seen: string[] = [];
+    const fs = {
+      readdirSync: (p: string) => {
+        seen.push(p);
+        return [];
+      }
+    } as unknown as JobsDeps['fs'];
+    const api = createJobs({ fs });
+    api.listJobs();
+    vi.stubEnv('CHREODE_SCHEDULER_DIR', '/nowhere/b');
+    api.listJobs();
+    expect(seen).toEqual(['/nowhere/a/jobs', '/nowhere/b/jobs']);
+  });
+
+  it('exports jobs with the five API functions, and the same functions at module level', () => {
+    expect(Object.keys(mod.jobs).sort()).toEqual(
+      ['cancelJob', 'listJobs', 'readJob', 'submitJob', 'watchJob'].sort()
+    );
+    for (const name of ['submitJob', 'watchJob', 'cancelJob', 'readJob', 'listJobs'] as const) {
+      expect(mod[name]).toBe(mod.jobs[name]);
+    }
+    expect(typeof mod.runJob).toBe('function');
+  });
+});
+
+describe('defaultJobsDeps', () => {
+  it('pidAlive is true for this process and false for a pid that does not exist', () => {
+    const { pidAlive } = defaultJobsDeps();
+    expect(pidAlive(process.pid)).toBe(true);
+    expect(pidAlive(2 ** 30)).toBe(false);
+  });
+
+  it('newId gives eight hex characters', () => {
+    expect(defaultJobsDeps().newId()).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  it('onSigterm adds one SIGTERM listener and its return value removes it', () => {
+    const before = process.listenerCount('SIGTERM');
+    const off = defaultJobsDeps().onSigterm(() => {});
+    expect(process.listenerCount('SIGTERM')).toBe(before + 1);
+    off();
+    expect(process.listenerCount('SIGTERM')).toBe(before);
+  });
+});

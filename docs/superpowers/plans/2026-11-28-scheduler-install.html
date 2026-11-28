@@ -1,0 +1,1241 @@
+<article>
+  <header>
+    <h1>Repo setup (install unit) Implementation Plan</h1>
+    <p>Fills <code>src/install/**</code> with the real S15: <code>planWrap</code>, <code>planHookInstall</code>, <code>wrapScriptsCommand</code>, <code>hookInstallCommand</code> and <code>installCommand</code>.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Make adopting the test queue one command: wrap a repo's heavy package scripts, install the Claude Code hooks, and protect the base branch.</p>
+    <p><strong>Architecture:</strong> Two pure planners (<code>planWrap</code>, <code>planHookInstall</code>) decide what changes; three command functions read files, apply a plan, print and write. Every side effect goes through one injected <code>InstallDeps</code> object, so each command is tested with an in-memory file map. <code>installCommand</code> composes the other two commands and the injected <code>protect</code>, recording each write so it can name the files to commit.</p>
+    <p><strong>Tech Stack:</strong> TypeScript (ESM, NodeNext, Node 22.12 or later), Vitest. No new dependency.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-install-design.html</code> in the package <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>. It implements the sections <code>sec-deps</code>, <code>sec-plan-wrap</code>, <code>sec-wrap-command</code>, <code>sec-hook-install</code>, <code>sec-install-command</code> and <code>sec-tests</code>. Read the spec from the package, never from a copy on the working branch.</p>
+
+    <section id="sec-file-structure">
+      <h3>File structure</h3>
+      <table id="tbl-files">
+        <caption>Files this plan writes, all under <code>src/install/</code></caption>
+        <thead>
+          <tr><th scope="col">File</th><th scope="col">Responsibility</th><th scope="col">Task</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>plan-wrap.ts</code>, <code>plan-wrap.spec.ts</code></th><td><code>planWrap</code>: which scripts to wrap, which to skip and why.</td><td>1</td></tr>
+          <tr><th scope="row"><code>plan-hooks.ts</code>, <code>plan-hooks.spec.ts</code></th><td><code>planHookInstall</code>: the settings object with the hooks added.</td><td>2</td></tr>
+          <tr><th scope="row"><code>deps.ts</code>, <code>deps.spec.ts</code></th><td><code>InstallDeps</code> and its defaults.</td><td>3</td></tr>
+          <tr><th scope="row"><code>memory.ts</code>, <code>memory.spec.ts</code></th><td><code>memoryInstall</code>: the in-memory <code>InstallDeps</code> the command specs share.</td><td>3</td></tr>
+          <tr><th scope="row"><code>wrap-scripts.ts</code>, <code>wrap-scripts.spec.ts</code></th><td><code>wrapScriptsCommand</code>.</td><td>4</td></tr>
+          <tr><th scope="row"><code>hook-install.ts</code>, <code>hook-install.spec.ts</code></th><td><code>hookInstallCommand</code>.</td><td>5</td></tr>
+          <tr><th scope="row"><code>install.ts</code>, <code>install.spec.ts</code></th><td><code>installCommand</code>.</td><td>6</td></tr>
+          <tr><th scope="row"><code>index.ts</code>, <code>index.spec.ts</code></th><td>The module the CLI imports. Each task replaces one stub in it with a re-export; nothing else lives here.</td><td>1 to 6</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>Builder's call: one file per function, with <code>index.ts</code> re-exporting. Reason: the spec puts the public names in <code>src/install/index.ts</code>, and re-exports keep that true while each task owns one small file and its spec.</li>
+        <li>Builder's call: the shared in-memory dependencies live in <code>memory.ts</code>, a non-spec file, as <code>src/scheduler/contract/fakes.ts</code> does. Reason: three spec files need the same file map, and <code>tsconfig.build.json</code> excludes only <code>*.spec.ts</code>, so a helper named <code>*.spec.ts</code> would be collected as an empty test file.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>The interface rows and the constraints below are copied from the design, <code>docs/superpowers/design/2026-11-27-2145-test-scheduler.html</code> in the package. They bind every task.</p>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
+        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's answers: a decision per command, and session context.</td><td><a href="#sec-if-s12">S12</a></td></tr>
+        <tr><th scope="row">S15</th><td>install</td><td>decomposition choice</td><td>Wrap package scripts, install the hooks, set a repo up.</td><td><a href="#sec-if-s15">S15</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s10">
+      <h3>S10 Config additions</h3>
+      <pre><code data-lang="ts">export interface StepConfig {
+  // existing keys unchanged
+  holds?: string[];
+}
+
+export interface MediatedCommand {
+  /** A program name, or `npm run &lt;script&gt;`. */
+  match: string;
+  /** The command the denial tells the agent to use. */
+  use: string;
+}
+
+export interface ChreodeConfig {
+  // existing keys unchanged
+  mediate?: MediatedCommand[];
+}
+
+export interface ResolvedStep extends StepConfig {
+  holds: string[];
+}
+
+export interface ResolvedConfig {
+  mediate: MediatedCommand[];
+}</code></pre>
+      <pre><code data-lang="ts">// a consumer's chreode.config.ts
+steps: [
+  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], holds: ['port:4173'] }
+],
+mediate: [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' }
+]</code></pre>
+      <ul>
+        <li><code>holds</code> defaults to an empty array. Each entry is a non-empty string with no whitespace.</li>
+        <li><code>mediate</code> defaults to an empty array. <code>match</code> and <code>use</code> are non-empty strings.</li>
+        <li>The validator rejects a duplicate <code>match</code>.</li>
+        <li>Scheduler tuning is not in this file. It belongs to the machine, not the repo (S11).</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s12">
+      <h3>S12 Hook decision</h3>
+      <pre><code data-lang="ts">export type HookDecision =
+  | { allow: true }
+  | { allow: false; reason: string };
+
+export type ScriptAnalysis =
+  | { kind: 'clear' }
+  | { kind: 'mediated'; match: string; simple: boolean }
+  | { kind: 'unanalysable' };
+
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;
+export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;</code></pre>
+      <pre><code data-lang="sh"># the command of every chreode hook in a consumer repo's .claude/settings.json
+npx --no-install chreode hook</code></pre>
+      <ul>
+        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints its answer as JSON on stdout. It always exits 0.</li>
+        <li>It answers three hook events, told apart by the input's <code>hook_event_name</code>: <code>PreToolUse</code>, <code>SessionStart</code> and <code>SubagentStart</code>. For any other event it prints nothing.</li>
+        <li>For <code>PreToolUse</code> it prints a permission decision, by the rules below.</li>
+        <li>For <code>SessionStart</code> and <code>SubagentStart</code> it prints the text of <code>sessionContext(mediate)</code> as the event's <code>additionalContext</code>, so an agent knows the commands to use before it runs anything. It prints nothing when that text is null.</li>
+        <li><code>sessionContext</code> returns null for an empty <code>mediate</code> list. Otherwise it names each entry's <code>match</code> and <code>use</code>, then <code>chreode run</code>, <code>chreode check</code> and <code>chreode wait</code>. The hook spec gives the text.</li>
+        <li>A subagent gets the text through <code>SubagentStart</code>, because <code>SessionStart</code> is not documented to fire for subagents.</li>
+        <li><code>analyseScript</code> classifies the body of a package script for <code>wrap-scripts</code> (S15). It uses the same parser and the same program-finding rules as <code>decideCommand</code>.</li>
+        <li>It returns <code>mediated</code>, with the entry's <code>match</code>, when <code>decideCommand</code> would deny the body for matching an entry.</li>
+        <li>It returns <code>unanalysable</code> when <code>decideCommand</code> would deny the body for any other reason, and <code>clear</code> when it would allow it.</li>
+        <li>When any simple command in the body matches an entry, the answer is <code>mediated</code>, whatever else the body holds.</li>
+        <li><code>simple</code> is true when the whole body is one simple command with no leading variable assignment and no redirection.</li>
+        <li><code>simple</code> is false when the program follows <code>command</code>, <code>exec</code> or <code>time</code>. Those are shell words, and a wrapped script starts its command without a shell.</li>
+        <li>A command is denied when any simple command in it invokes a <code>match</code>: directly, through a package runner such as <code>npx</code>, or behind a wrapper such as <code>timeout</code>. The hook spec lists both sets in full.</li>
+        <li>When <code>chreode.config.ts</code> cannot be loaded, the hook allows, so an agent can repair the config.</li>
+        <li>The denial reason names the matched command and its <code>use</code> text.</li>
+        <li>A command chreode itself would mediate is allowed: anything whose program is <code>chreode</code>, and any <code>npm run</code> script not listed in <code>mediate</code>.</li>
+        <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
+        <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
+        <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
+        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s15">
+      <h3>S15 Repo setup</h3>
+      <pre><code data-lang="ts">export const HOOK_COMMAND = 'npx --no-install chreode hook';
+export const HOOK_EVENTS = ['PreToolUse', 'SessionStart', 'SubagentStart'] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+export const LIFECYCLE_SCRIPTS = [
+  'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
+  'prepack', 'postpack', 'prepublishOnly', 'publish', 'postpublish', 'dependencies'
+] as const;
+
+export interface ScriptChange {
+  name: string;
+  from: string;
+  to: string;
+}
+
+export interface ScriptSkip {
+  name: string;
+  match: string | null;
+  reason: 'compound' | 'lifecycle' | 'unanalysable';
+}
+
+export interface WrapPlan {
+  scripts: Record&lt;string, unknown&gt;;
+  changes: ScriptChange[];
+  skipped: ScriptSkip[];
+}
+
+export function planWrap(
+  scripts: Readonly&lt;Record&lt;string, unknown&gt;&gt;,
+  mediate: readonly MediatedCommand[],
+  analyse: typeof analyseScript
+): WrapPlan;
+
+export interface HookPlan {
+  settings: Record&lt;string, unknown&gt;;
+  added: HookEvent[];
+}
+
+export function planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan;
+
+export interface WrapScriptsFlags {
+  dryRun?: boolean;
+  check?: boolean;
+  config?: string;
+}
+
+export interface HookInstallFlags {
+  dryRun?: boolean;
+}
+
+export interface InstallFlags {
+  dryRun?: boolean;
+  protect?: boolean;
+  repo?: string;
+  config?: string;
+}</code></pre>
+      <pre><code data-lang="json">{
+  "scripts": {
+    "typecheck": "chreode run --label typecheck -- tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "prettier --check . &amp;&amp; eslint ."
+  }
+}</code></pre>
+      <dl>
+        <dt><code>wrap-scripts</code></dt><dd>Rewrites the scripts of the repo's <code>package.json</code> so that a script running a mediated program goes through the queue.</dd>
+        <dt><code>hook install</code></dt><dd>Adds the chreode hooks to the repo's <code>.claude/settings.json</code>.</dd>
+        <dt><code>install</code></dt><dd>Sets a repo up in one command: <code>wrap-scripts</code>, <code>hook install</code>, then <code>protect</code>.</dd>
+      </dl>
+      <ul>
+        <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
+        <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
+        <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
+        <li>A mediated lifecycle script is skipped as <code>lifecycle</code>. npm runs those during install and publish, where chreode may not be installed.</li>
+        <li>A script the parser cannot analyse is skipped as <code>unanalysable</code>.</li>
+        <li>A script that is already wrapped is <code>clear</code>, because its program is <code>chreode</code>.</li>
+        <li>Running <code>wrap-scripts</code> twice changes nothing the second time.</li>
+        <li>A script whose value is not a string is never analysed and never changed.</li>
+        <li>A wrapped script run outside a grant is a job (S14): its command has no stdin and no terminal, and its output is copied by the watcher.</li>
+        <li>A program that is used interactively or in watch mode should therefore not be listed in <code>mediate</code>.</li>
+        <li>A wrapped script run inside a grant, such as a signoff step, runs its command in place and stays in the step's process group, so a step timeout still kills it.</li>
+        <li>A script that only calls other scripts is <code>clear</code>. The scripts it calls are wrapped on their own.</li>
+        <li>A script whose runner has a gate, such as <code>vitest</code>, is wrapped like any other when its program is listed in <code>mediate</code>. The gate inherits the grant of <code>chreode run</code>, so the run is queued once.</li>
+        <li><code>wrap-scripts</code> keeps the file's key order, indentation and final newline.</li>
+        <li>It writes the file only when a script changed.</li>
+        <li>It prints each change, and each skip with its reason.</li>
+        <li><code>--dry-run</code> prints the same and writes nothing.</li>
+        <li><code>--check</code> writes nothing and exits 1 when a script would change, so a repo can make it a signoff step.</li>
+        <li><code>wrap-scripts</code> exits 1 when <code>package.json</code> is missing or does not parse, or when the config cannot be loaded.</li>
+        <li><code>HOOK_COMMAND</code> uses <code>--no-install</code> so that npx never fetches a package of the same name from the registry.</li>
+        <li>In a checkout with no <code>node_modules</code> the hook command fails, which Claude Code treats as a non-blocking error: nothing is refused and no context is added until dependencies are installed.</li>
+        <li><code>hook install</code> adds one entry per event in <code>HOOK_EVENTS</code>, each running <code>HOOK_COMMAND</code>. The <code>PreToolUse</code> entry has the matcher <code>Bash</code>; the other two have none.</li>
+        <li>An event that already has a hook whose command contains <code>chreode hook</code> is left as it is.</li>
+        <li><code>hook install</code> creates the file when it is missing.</li>
+        <li>It keeps everything else in the file.</li>
+        <li>A file that does not parse, or whose <code>hooks</code> have the wrong shape, is left alone, and the command exits 1.</li>
+        <li><code>install</code> runs its three parts in order.</li>
+        <li>A part that fails does not stop the later ones.</li>
+        <li><code>install</code> exits 1 if any part failed.</li>
+        <li><code>--no-protect</code> skips the third part. <code>--dry-run</code> is passed to all three.</li>
+        <li><code>install</code> then reports two things without changing them: each vitest or Playwright config in the repo root that has no gate, and an empty <code>mediate</code> list.</li>
+        <li>None of the three commands commits or stages a file.</li>
+        <li>None of them contacts the scheduler.</li>
+      </ul>
+    </section>
+
+    <section id="sec-design-constraints">
+      <h3>The design's global constraints</h3>
+      <ul>
+        <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+        <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+        <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+        <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+        <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+        <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+        <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+        <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+        <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+        <li>The scheduler enforces these invariants whatever the policy returns:
+          <ul>
+            <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+            <li>Two units with a common <code>holds</code> entry never run together.</li>
+            <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+            <li>One request has at most one grant at a time.</li>
+            <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+            <li>The empty-machine rule in S11 keeps the queue moving.</li>
+          </ul>
+        </li>
+        <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+        <li>The scheduler never kills, signals or slows a unit.</li>
+        <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+        <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+      </ul>
+    </section>
+
+    <hr>
+
+    <section id="sec-plan-rules">
+      <h3>Plan-level rules</h3>
+      <p>These lines are this plan's own. They are not copied from the design.</p>
+      <ul>
+        <li>Commits use Conventional Commits and carry no Claude attribution: no <code>Co-Authored-By</code> trailer, no generated-with footer, no session link.</li>
+        <li>Every task writes only under <code>src/install/</code>. If a task seems to need a change elsewhere, stop and raise it as a question.</li>
+        <li>Prerequisite: the <code>contracts</code> unit is merged. It provides <code>src/install/index.ts</code> with five throwing stubs, the S15 types and constants and <code>CommandFn</code> in <code>src/scheduler/contract/</code> (re-exported by <code>src/scheduler/contract/index.ts</code>), <code>MediatedCommand</code> in <code>src/config/types.ts</code>, <code>repoConfigLoader</code> in <code>src/config/repo.ts</code>, and the <code>analyseScript</code> stub in <code>src/hook/index.ts</code>. If one of these is missing, stop and report it.</li>
+        <li>Names, signatures and printed lines come from the rows above and from the spec. Do not rename or add a variant.</li>
+        <li>Imports use the <code>.js</code> suffix, as the rest of <code>src/</code> does. Import a type with <code>import type</code>.</li>
+        <li>The test code in this plan is not wrapped to 100 columns. Each task runs <code>npx prettier --write src/install</code> before its checks, and the reformatted files are what is committed.</li>
+        <li>Vitest runs with <code>requireAssertions</code>, so every test makes at least one assertion.</li>
+        <li>Verification uses only <code>npm test</code>, <code>npm run &lt;script&gt;</code>, <code>npx vitest</code>, <code>npx tsc</code>, <code>npx prettier</code> and <code>npx eslint</code>. Git use is <code>git add</code> and <code>git commit</code> only.</li>
+        <li>Where the spec says "print why" it fixes no wording. Such a line starts with <code>[chreode] </code> and names the file or carries the caught error's message; the rest is the implementer's.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <p>Conditions the spec implies but its test list does not name. Each has a test in the task that owns the code.</p>
+    <ol>
+      <li>A fresh repo has no <code>.claude</code> directory and no settings file. The default <code>readFile</code> must resolve null for a missing file and reject for any other error, and the default <code>writeFile</code> must create the directory first. Test in Task 3.</li>
+      <li>A <code>package.json</code> written on one line has no second line to read indentation from. The file is written with two spaces and nothing throws. Test in Task 4.</li>
+      <li>A settings file has entries under an event that are not hook groups: null, a string, a group with no <code>hooks</code> array, a hook whose <code>command</code> is not a string. <code>planHookInstall</code> passes over them when it looks for <code>chreode hook</code>, keeps them, and does not throw. Test in Task 2.</li>
+      <li>A part of <code>install</code> throws instead of returning 1, for example <code>protect</code> when <code>gh</code> is absent or a <code>package.json</code> that cannot be read. The message is printed, the later parts run, and the exit code is 1. Tests in Task 6.</li>
+      <li>The gate report cannot list the repo root. <code>install</code> still prints its summary and the exit code is unchanged. Test in Task 6.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: <code>planWrap</code></h2>
+    <p>Implements spec section <code>sec-plan-wrap</code> and the <code>planWrap</code> line of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/install/plan-wrap.ts</code></li>
+      <li>Test: <code>src/install/plan-wrap.spec.ts</code></li>
+      <li>Modify: <code>src/install/index.ts</code> (the <code>planWrap</code> stub)</li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: <code>WrapPlan</code>, <code>ScriptSkip</code>, <code>LIFECYCLE_SCRIPTS</code> from <code>../scheduler/contract/index.js</code>; the type <code>MediatedCommand</code> from <code>../config/types.js</code>; the type of <code>analyseScript</code> from <code>../hook/index.js</code> (<code>import type</code>, used as <code>typeof analyseScript</code>).</li>
+      <li>Produces, in <code>src/install/plan-wrap.ts</code> and re-exported by <code>src/install/index.ts</code>:
+        <pre><code data-lang="ts">export function planWrap(
+  scripts: Readonly&lt;Record&lt;string, unknown&gt;&gt;,
+  mediate: readonly MediatedCommand[],
+  analyse: typeof analyseScript
+): WrapPlan;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write the failing test in <code>src/install/plan-wrap.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it, vi } from 'vitest';
+import type { MediatedCommand } from '../config/types.js';
+import type { analyseScript } from '../hook/index.js';
+import type { ScriptSkip } from '../scheduler/contract/index.js';
+import { planWrap } from './plan-wrap.js';
+
+const mediate: MediatedCommand[] = [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' }
+];
+
+// A stand-in for the hook's analyser: the hook unit is not needed here.
+const analyse: typeof analyseScript = (body) => {
+  if (body.startsWith('chreode ')) return { kind: 'clear' };
+  if (body.includes('$(')) return { kind: 'unanalysable' };
+  if (body.includes('tsc')) return { kind: 'mediated', match: 'tsc', simple: !body.includes('&amp;&amp;') };
+  return { kind: 'clear' };
+};
+
+const left: [string, string, string, ScriptSkip | null][] = [
+  ['a clear script', 'lint', 'eslint .', null],
+  ['an unanalysable script', 'gen', 'echo $(tsc)', { name: 'gen', match: null, reason: 'unanalysable' }],
+  ['a lifecycle script', 'prepare', 'tsc -p .', { name: 'prepare', match: 'tsc', reason: 'lifecycle' }],
+  ['a lifecycle script that is also compound', 'prepack', 'tsc &amp;&amp; cp a b', { name: 'prepack', match: 'tsc', reason: 'lifecycle' }],
+  ['a compound script', 'build', 'tsc &amp;&amp; cp a b', { name: 'build', match: 'tsc', reason: 'compound' }]
+];
+
+describe('planWrap', () => {
+  it('returns the scripts unchanged, without analysing, when no match is one word', () => {
+    const spy = vi.fn(analyse);
+    const scripts = { typecheck: 'tsc' };
+    expect(planWrap(scripts, [mediate[1]!], spy)).toEqual({ scripts, changes: [], skipped: [] });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('gives analyse only the one-word entries', () => {
+    const spy = vi.fn(analyse);
+    planWrap({ typecheck: 'tsc' }, mediate, spy);
+    expect(spy).toHaveBeenCalledWith('tsc', [mediate[0]]);
+  });
+
+  it.each(left)('leaves %s alone', (_case, name, body, skip) => {
+    expect(planWrap({ [name]: body }, mediate, analyse)).toEqual({
+      scripts: { [name]: body },
+      changes: [],
+      skipped: skip ? [skip] : []
+    });
+  });
+
+  it('wraps a simple mediated script, copying the body as it is', () => {
+    const body = 'tsc  -p tsconfig.json ';
+    const to = `chreode run --label typecheck -- ${body}`;
+    expect(planWrap({ typecheck: body }, mediate, analyse)).toEqual({
+      scripts: { typecheck: to },
+      changes: [{ name: 'typecheck', from: body, to }],
+      skipped: []
+    });
+  });
+
+  it('copies a script that is not a string without analysing it', () => {
+    const spy = vi.fn(analyse);
+    expect(planWrap({ odd: 42, also: null }, mediate, spy).scripts).toEqual({ odd: 42, also: null });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the keys in order and does not mutate the input', () => {
+    const scripts = Object.freeze({ z: 'tsc', a: 'eslint .', m: 7, b: 'tsc &amp;&amp; x' });
+    const plan = planWrap(scripts, mediate, analyse);
+    expect(Object.keys(plan.scripts)).toEqual(['z', 'a', 'm', 'b']);
+    expect(scripts.z).toBe('tsc');
+  });
+
+  it('changes nothing on a second pass over its own output', () => {
+    const first = planWrap({ typecheck: 'tsc', build: 'tsc &amp;&amp; x' }, mediate, analyse);
+    const second = planWrap(first.scripts, mediate, analyse);
+    expect(second.scripts).toEqual(first.scripts);
+    expect(second.changes).toEqual([]);
+  });
+});</code></pre>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Run it and see it fail
+        <pre><code data-lang="sh">npx vitest run src/install/plan-wrap.spec.ts</code></pre>
+        <p>Expected: FAIL, because <code>./plan-wrap.js</code> does not exist.</p>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Implement <code>planWrap</code> in <code>src/install/plan-wrap.ts</code> with the signature above
+        <ul>
+          <li>Follow the eight steps of spec section <code>sec-plan-wrap</code> in their order: the lifecycle check comes before the compound check.</li>
+          <li>A <code>match</code> is one word when it holds no whitespace.</li>
+          <li>The <code>match</code> of a <code>lifecycle</code> or <code>compound</code> skip is the analysis's <code>match</code>.</li>
+          <li>Build a new object, inserting keys in the input's own order.</li>
+        </ul>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> In <code>src/install/index.ts</code>, replace the <code>planWrap</code> stub with <code>export { planWrap } from './plan-wrap.js';</code> and remove imports the file no longer uses. Leave the other four stubs as they are.</li>
+      <li id="t1-s5"><input type="checkbox"> Run the test, the type check and the linters and see them pass
+        <pre><code data-lang="sh">npx prettier --write src/install
+npx vitest run src/install/plan-wrap.spec.ts
+npx tsc -p tsconfig.json
+npx prettier --check src/install
+npx eslint src/install</code></pre>
+        <p>Expected: 11 tests pass; the other three commands print no error.</p>
+      </li>
+      <li id="t1-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/install/plan-wrap.ts src/install/plan-wrap.spec.ts src/install/index.ts
+git commit -m "feat(install): plan which package scripts to wrap"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: <code>planHookInstall</code></h2>
+    <p>Implements the first five bullets of spec section <code>sec-hook-install</code> and the <code>planHookInstall</code> line of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/install/plan-hooks.ts</code></li>
+      <li>Test: <code>src/install/plan-hooks.spec.ts</code></li>
+      <li>Modify: <code>src/install/index.ts</code> (the <code>planHookInstall</code> stub)</li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: <code>HOOK_COMMAND</code>, <code>HOOK_EVENTS</code>, <code>HookEvent</code>, <code>HookPlan</code> from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces, in <code>src/install/plan-hooks.ts</code> and re-exported by <code>src/install/index.ts</code>:
+        <pre><code data-lang="ts">export function planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan;</code></pre>
+      </li>
+      <li>Task 5 serialises the returned <code>settings</code> with <code>JSON.stringify</code>, so the key order of an added entry is part of this task's result: <code>matcher</code> before <code>hooks</code>, <code>type</code> before <code>command</code>, and new events in <code>HOOK_EVENTS</code> order.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing test in <code>src/install/plan-hooks.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { HOOK_COMMAND, HOOK_EVENTS } from '../scheduler/contract/index.js';
+import { planHookInstall } from './plan-hooks.js';
+
+const run = { type: 'command', command: HOOK_COMMAND };
+const INSTALLED = {
+  hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [run] }],
+    SessionStart: [{ hooks: [run] }],
+    SubagentStart: [{ hooks: [run] }]
+  }
+};
+const hooksOf = (settings: Record&lt;string, unknown&gt;) => settings.hooks as Record&lt;string, unknown[]&gt;;
+
+describe('planHookInstall', () => {
+  it('adds all three events to an empty object, with keys in the spec order', () => {
+    const plan = planHookInstall({});
+    expect(plan.added).toEqual([...HOOK_EVENTS]);
+    expect(plan.settings).toStrictEqual(INSTALLED);
+    expect(JSON.stringify(plan.settings)).toBe(JSON.stringify(INSTALLED));
+  });
+
+  it('keeps other hooks and other keys', () => {
+    const other = { matcher: 'Edit', hooks: [{ type: 'command', command: 'npm run lint' }] };
+    const stop = [{ hooks: [{ type: 'command', command: 'say done' }] }];
+    const plan = planHookInstall({
+      permissions: { allow: ['Bash(ls)'] },
+      hooks: { PreToolUse: [other], Stop: stop }
+    });
+    expect(plan.added).toEqual([...HOOK_EVENTS]);
+    expect(plan.settings).toStrictEqual({
+      permissions: { allow: ['Bash(ls)'] },
+      hooks: {
+        PreToolUse: [other, INSTALLED.hooks.PreToolUse[0]],
+        Stop: stop,
+        SessionStart: INSTALLED.hooks.SessionStart,
+        SubagentStart: INSTALLED.hooks.SubagentStart
+      }
+    });
+  });
+
+  it.each(HOOK_EVENTS)('leaves %s alone when it already runs the hook', (event) => {
+    const plan = planHookInstall({ hooks: { [event]: INSTALLED.hooks[event] } });
+    expect(plan.added).toEqual(HOOK_EVENTS.filter((e) => e !== event));
+    expect(plan.settings).toStrictEqual(INSTALLED);
+  });
+
+  it('recognises the hook behind another runner', () => {
+    const mine = [{ hooks: [{ type: 'command', command: 'bunx chreode hook' }] }];
+    const plan = planHookInstall({ hooks: { SessionStart: mine } });
+    expect(plan.added).toEqual(['PreToolUse', 'SubagentStart']);
+    expect(hooksOf(plan.settings).SessionStart).toStrictEqual(mine);
+  });
+
+  it('does not mutate its input', () => {
+    const input = { model: 'x', hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [] }] } };
+    const before = structuredClone(input);
+    planHookInstall(input);
+    expect(input).toStrictEqual(before);
+  });
+
+  it('passes over entries it cannot read when it looks for the hook', () => {
+    const odd = [null, 'x', { matcher: 'Bash' }, { hooks: [null, { type: 'command' }, { command: 7 }] }];
+    const plan = planHookInstall({ hooks: { PreToolUse: odd } });
+    expect(plan.added).toContain('PreToolUse');
+    expect(hooksOf(plan.settings).PreToolUse).toStrictEqual([...odd, INSTALLED.hooks.PreToolUse[0]]);
+  });
+});</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Run it and see it fail
+        <pre><code data-lang="sh">npx vitest run src/install/plan-hooks.spec.ts</code></pre>
+        <p>Expected: FAIL, because <code>./plan-hooks.js</code> does not exist.</p>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Implement <code>planHookInstall</code> in <code>src/install/plan-hooks.ts</code> with the signature above
+        <ul>
+          <li>Work on a deep copy of the input (<code>structuredClone</code>), so the input is never touched.</li>
+          <li>A missing <code>hooks</code> key and a missing event array are empty.</li>
+          <li>An event is left alone when any hook of any group under it has a <code>command</code> that is a string containing <code>chreode hook</code>. Anything that is not such a group or hook is passed over.</li>
+          <li>Otherwise append the event's entry: <code>{ matcher: 'Bash', hooks: [{ type: 'command', command: HOOK_COMMAND }] }</code> for <code>PreToolUse</code>, and the same with no <code>matcher</code> key for the other two.</li>
+          <li><code>added</code> lists the events appended, in <code>HOOK_EVENTS</code> order.</li>
+          <li>This function does not validate the shape of <code>hooks</code>; <code>hookInstallCommand</code> (Task 5) does that before calling it.</li>
+        </ul>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> In <code>src/install/index.ts</code>, replace the <code>planHookInstall</code> stub with <code>export { planHookInstall } from './plan-hooks.js';</code> and remove imports the file no longer uses.</li>
+      <li id="t2-s5"><input type="checkbox"> Run the test, the type check and the linters and see them pass
+        <pre><code data-lang="sh">npx prettier --write src/install
+npx vitest run src/install/plan-hooks.spec.ts
+npx tsc -p tsconfig.json
+npx prettier --check src/install
+npx eslint src/install</code></pre>
+        <p>Expected: 8 tests pass; the other three commands print no error.</p>
+      </li>
+      <li id="t2-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/install/plan-hooks.ts src/install/plan-hooks.spec.ts src/install/index.ts
+git commit -m "feat(install): plan the hooks to add to Claude Code settings"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: <code>InstallDeps</code>, its defaults, and the in-memory dependencies</h2>
+    <p>Implements the interface and the default bullets of spec section <code>sec-deps</code>, and the last line of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/install/deps.ts</code>, <code>src/install/memory.ts</code></li>
+      <li>Test: <code>src/install/deps.spec.ts</code>, <code>src/install/memory.spec.ts</code></li>
+      <li>Modify: <code>src/install/index.ts</code> (the <code>InstallDeps</code> export)</li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: the type <code>MediatedCommand</code> from <code>../config/types.js</code>; <code>analyseScript</code> from <code>../hook/index.js</code>; the type <code>ProtectFlags</code> from <code>../cli.js</code> (<code>import type</code> only, so no import cycle at run time); <code>defaultExec</code> from <code>../run/exec.js</code>; <code>repoConfigLoader(configFlag: string | undefined): () => Promise&lt;ResolvedConfig&gt;</code> from <code>../config/repo.js</code>; <code>parseRepo</code> from <code>../github/status.js</code>; <code>runProtect(config, { dryRun: boolean; repo: RepoInfo | null }): number</code> from <code>../github/protect.js</code>.</li>
+      <li>Produces, in <code>src/install/deps.ts</code>, with <code>InstallDeps</code> re-exported as a type by <code>src/install/index.ts</code>:
+        <pre><code data-lang="ts">export interface InstallDeps {
+  root: () => Promise&lt;string&gt;;
+  readFile: (path: string) => Promise&lt;string | null&gt;;
+  writeFile: (path: string, text: string) => Promise&lt;void&gt;;
+  listDir: (path: string) => Promise&lt;string[]&gt;;
+  loadMediate: (config?: string) => Promise&lt;MediatedCommand[]&gt;;
+  analyse: typeof analyseScript;
+  protect: (flags: ProtectFlags) => Promise&lt;number&gt;;
+  log: (line: string) => void;
+}
+
+export function resolveDeps(overrides?: Partial&lt;InstallDeps&gt;): InstallDeps;</code></pre>
+      </li>
+      <li>Produces, in <code>src/install/memory.ts</code>, for the specs of Tasks 4, 5 and 6:
+        <pre><code data-lang="ts">export const MEMORY_ROOT = '/repo';
+
+export interface MemoryInstall {
+  deps: InstallDeps;
+  /** Absolute path to text. writeFile updates it. */
+  files: Map&lt;string, string&gt;;
+  /** Absolute paths, in the order written. */
+  writes: string[];
+  /** Every line given to log. */
+  lines: string[];
+  /** The flags of every protect call. */
+  protectCalls: ProtectFlags[];
+}
+
+/** `files` is keyed by path relative to MEMORY_ROOT. `overrides` replace single dependencies. */
+export function memoryInstall(
+  files?: Record&lt;string, string&gt;,
+  overrides?: Partial&lt;InstallDeps&gt;
+): MemoryInstall;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing test in <code>src/install/deps.spec.ts</code>
+        <pre><code data-lang="ts">import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveDeps } from './deps.js';
+
+// Automocked: no test here touches the real filesystem.
+vi.mock('node:fs/promises');
+
+const fsError = (code: string) => Object.assign(new Error(code), { code });
+
+describe('resolveDeps defaults', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('reads a missing file as null', async () => {
+    vi.mocked(readFile).mockRejectedValue(fsError('ENOENT'));
+    expect(await resolveDeps().readFile('/repo/.claude/settings.json')).toBeNull();
+  });
+
+  it('rejects for any other read error', async () => {
+    vi.mocked(readFile).mockRejectedValue(fsError('EACCES'));
+    await expect(resolveDeps().readFile('/repo/package.json')).rejects.toThrow('EACCES');
+  });
+
+  it('creates the parent directory before it writes', async () => {
+    await resolveDeps().writeFile('/repo/.claude/settings.json', '{}\n');
+    expect(mkdir).toHaveBeenCalledWith('/repo/.claude', { recursive: true });
+    expect(vi.mocked(writeFile).mock.calls[0]?.slice(0, 2)).toEqual(['/repo/.claude/settings.json', '{}\n']);
+    expect(vi.mocked(mkdir).mock.invocationCallOrder[0]!).toBeLessThan(
+      vi.mocked(writeFile).mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('lets an override replace a default', () => {
+    const log = vi.fn();
+    expect(resolveDeps({ log }).log).toBe(log);
+  });
+});</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Write the failing test in <code>src/install/memory.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { MEMORY_ROOT, memoryInstall } from './memory.js';
+
+describe('memoryInstall', () => {
+  it('serves the files under the root and records writes in order', async () => {
+    const m = memoryInstall({ 'package.json': '{}', 'src/a.ts': '' });
+    expect(MEMORY_ROOT).toBe('/repo');
+    expect(await m.deps.root()).toBe('/repo');
+    expect(await m.deps.readFile('/repo/package.json')).toBe('{}');
+    expect(await m.deps.readFile('/repo/none.json')).toBeNull();
+    expect(await m.deps.listDir('/repo')).toEqual(['package.json']);
+    await m.deps.writeFile('/repo/.claude/settings.json', 'x');
+    expect(m.files.get('/repo/.claude/settings.json')).toBe('x');
+    expect(m.writes).toEqual(['/repo/.claude/settings.json']);
+  });
+
+  it('has quiet defaults and takes overrides', async () => {
+    const m = memoryInstall({}, { loadMediate: async () => [{ match: 'tsc', use: 'npm run typecheck' }] });
+    m.deps.log('a');
+    expect(m.lines).toEqual(['a']);
+    expect(m.deps.analyse('tsc', [])).toEqual({ kind: 'clear' });
+    expect(await m.deps.protect({ repo: 'o/n' })).toBe(0);
+    expect(m.protectCalls).toEqual([{ repo: 'o/n' }]);
+    expect(await m.deps.loadMediate()).toHaveLength(1);
+  });
+});</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Run both and see them fail
+        <pre><code data-lang="sh">npx vitest run src/install/deps.spec.ts src/install/memory.spec.ts</code></pre>
+        <p>Expected: FAIL, because <code>./deps.js</code> and <code>./memory.js</code> do not exist.</p>
+      </li>
+      <li id="t3-s4"><input type="checkbox"> Implement <code>InstallDeps</code> and <code>resolveDeps</code> in <code>src/install/deps.ts</code>. <code>resolveDeps</code> returns the defaults below with <code>overrides</code> spread over them.
+        <ul>
+          <li><code>root</code>: <code>defaultExec('git', ['rev-parse', '--show-toplevel'])</code>, trimmed.</li>
+          <li><code>readFile</code>: <code>readFile(path, 'utf8')</code> from <code>node:fs/promises</code>; an error whose <code>code</code> is <code>ENOENT</code> resolves null, any other error rejects.</li>
+          <li><code>writeFile</code>: <code>mkdir(dirname(path), { recursive: true })</code>, then <code>writeFile(path, text)</code>, both from <code>node:fs/promises</code>.</li>
+          <li><code>listDir</code>: <code>readdir(path)</code> from <code>node:fs/promises</code>.</li>
+          <li><code>loadMediate</code>: <code>(await repoConfigLoader(config)()).mediate</code>.</li>
+          <li><code>analyse</code>: <code>analyseScript</code>.</li>
+          <li><code>protect</code>: what the <code>protect</code> action in <code>src/cli.ts</code> does: <code>runProtect(await repoConfigLoader(flags.config)(), { dryRun: flags.dryRun === true, repo: flags.repo ? parseRepo(flags.repo) : null })</code>.</li>
+          <li><code>log</code>: <code>console.log</code> of the line. Builder's call: stdout, as <code>runProtect</code> logs, so nothing reaches stderr on a successful run.</li>
+        </ul>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> Implement <code>memoryInstall</code> in <code>src/install/memory.ts</code> with the interface above
+        <ul>
+          <li><code>root</code> resolves <code>MEMORY_ROOT</code>. <code>readFile</code> resolves the map's text or null. <code>writeFile</code> sets the map entry and pushes the path to <code>writes</code>.</li>
+          <li><code>listDir(path)</code> resolves the names of the files directly in <code>path</code>, sorted; files in subdirectories are left out.</li>
+          <li><code>loadMediate</code> resolves an empty array, <code>analyse</code> returns <code>{ kind: 'clear' }</code>, <code>protect</code> records its flags and resolves 0, <code>log</code> pushes to <code>lines</code>.</li>
+          <li><code>overrides</code> are spread over these.</li>
+        </ul>
+      </li>
+      <li id="t3-s6"><input type="checkbox"> In <code>src/install/index.ts</code>, add <code>export type { InstallDeps } from './deps.js';</code>. If the stub file declares its own <code>InstallDeps</code>, delete that declaration and have the three remaining command stubs use the imported type. Change nothing else.</li>
+      <li id="t3-s7"><input type="checkbox"> Run the tests, the type check and the linters and see them pass
+        <pre><code data-lang="sh">npx prettier --write src/install
+npx vitest run src/install/deps.spec.ts src/install/memory.spec.ts
+npx tsc -p tsconfig.json
+npx prettier --check src/install
+npx eslint src/install</code></pre>
+        <p>Expected: 6 tests pass; the other three commands print no error.</p>
+      </li>
+      <li id="t3-s8"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/install/deps.ts src/install/deps.spec.ts src/install/memory.ts src/install/memory.spec.ts src/install/index.ts
+git commit -m "feat(install): injected dependencies and their in-memory double"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: <code>wrapScriptsCommand</code></h2>
+    <p>Implements spec section <code>sec-wrap-command</code> and the <code>wrapScriptsCommand</code> line of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/install/wrap-scripts.ts</code></li>
+      <li>Test: <code>src/install/wrap-scripts.spec.ts</code></li>
+      <li>Modify: <code>src/install/index.ts</code> (the <code>wrapScriptsCommand</code> stub)</li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes from Task 1: <code>planWrap(scripts, mediate, analyse): WrapPlan</code> in <code>./plan-wrap.js</code>, where <code>WrapPlan</code> is <code>{ scripts: Record&lt;string, unknown&gt;; changes: { name; from; to }[]; skipped: { name; match: string | null; reason: 'compound' | 'lifecycle' | 'unanalysable' }[] }</code>.</li>
+      <li>Consumes from Task 3: <code>InstallDeps</code> and <code>resolveDeps(overrides?: Partial&lt;InstallDeps&gt;): InstallDeps</code> in <code>./deps.js</code>; <code>memoryInstall(files?, overrides?): MemoryInstall</code> in <code>./memory.js</code>, whose result has <code>deps</code>, <code>files</code> (absolute path to text), <code>writes</code>, <code>lines</code>.</li>
+      <li>Consumes: <code>CommandFn</code> and <code>WrapScriptsFlags</code> (<code>{ dryRun?: boolean; check?: boolean; config?: string }</code>) from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces, in <code>src/install/wrap-scripts.ts</code> and re-exported by <code>src/install/index.ts</code>:
+        <pre><code data-lang="ts">export const wrapScriptsCommand: CommandFn&lt;WrapScriptsFlags, InstallDeps&gt;;
+// that is: (flags: WrapScriptsFlags, ctx: RunContext | null, deps?: Partial&lt;InstallDeps&gt;) => Promise&lt;number&gt;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing test in <code>src/install/wrap-scripts.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it, vi } from 'vitest';
+import type { analyseScript } from '../hook/index.js';
+import type { InstallDeps } from './deps.js';
+import { memoryInstall } from './memory.js';
+import { wrapScriptsCommand } from './wrap-scripts.js';
+
+const analyse: typeof analyseScript = (body) => {
+  if (body.startsWith('chreode ')) return { kind: 'clear' };
+  if (body.includes('$(')) return { kind: 'unanalysable' };
+  if (body.includes('tsc')) return { kind: 'mediated', match: 'tsc', simple: !body.includes('&amp;&amp;') };
+  return { kind: 'clear' };
+};
+const setup = (pkg: string | null, extra: Partial&lt;InstallDeps&gt; = {}) =>
+  memoryInstall(pkg === null ? {} : { 'package.json': pkg }, {
+    loadMediate: async () => [{ match: 'tsc', use: 'npm run typecheck' }],
+    analyse,
+    ...extra
+  });
+
+const PKG = '/repo/package.json';
+const WRAPPED = 'chreode run --label typecheck -- tsc';
+const ONE = '{\n  "scripts": {\n    "typecheck": "tsc"\n  }\n}\n';
+
+describe('wrapScriptsCommand', () => {
+  it('wraps in place, keeping tab indentation, the other keys and the final newline', async () => {
+    const m = setup(
+      '{\n\t"name": "x",\n\t"scripts": {\n\t\t"typecheck": "tsc",\n\t\t"lint": "eslint ."\n\t},\n\t"version": "1.0.0"\n}\n'
+    );
+    expect(await wrapScriptsCommand({}, null, m.deps)).toBe(0);
+    expect(m.files.get(PKG)).toBe(
+      `{\n\t"name": "x",\n\t"scripts": {\n\t\t"typecheck": "${WRAPPED}",\n\t\t"lint": "eslint ."\n\t},\n\t"version": "1.0.0"\n}\n`
+    );
+    expect(m.lines).toEqual([
+      `[chreode] wrapped typecheck: ${WRAPPED}`,
+      '[chreode] package.json: 1 script wrapped'
+    ]);
+  });
+
+  it('keeps four-space indentation and the absence of a final newline', async () => {
+    const m = setup('{\n    "scripts": {\n        "typecheck": "tsc"\n    }\n}');
+    await wrapScriptsCommand({}, null, m.deps);
+    expect(m.files.get(PKG)).toBe(`{\n    "scripts": {\n        "typecheck": "${WRAPPED}"\n    }\n}`);
+  });
+
+  it('writes two-space indentation when the file has no second line', async () => {
+    const m = setup('{"scripts":{"typecheck":"tsc"}}');
+    expect(await wrapScriptsCommand({}, null, m.deps)).toBe(0);
+    expect(m.files.get(PKG)).toBe(`{\n  "scripts": {\n    "typecheck": "${WRAPPED}"\n  }\n}`);
+  });
+
+  it('prints changes and skips together, in script order', async () => {
+    const scripts = {
+      build: 'tsc &amp;&amp; cp a b',
+      typecheck: 'tsc',
+      prepare: 'tsc -p .',
+      gen: 'echo $(tsc)',
+      lint: 'eslint .',
+      check: 'tsc --noEmit'
+    };
+    const m = setup(JSON.stringify({ scripts }, null, 2));
+    await wrapScriptsCommand({}, null, m.deps);
+    expect(m.lines).toEqual([
+      '[chreode] left build alone: it runs `tsc` as part of a longer command. Give `tsc` a script of its own.',
+      `[chreode] wrapped typecheck: ${WRAPPED}`,
+      '[chreode] left prepare alone: it runs `tsc`, and npm runs this script by itself during install or publish.',
+      '[chreode] left gen alone: its command could not be analysed.',
+      '[chreode] wrapped check: chreode run --label check -- tsc --noEmit',
+      '[chreode] package.json: 2 scripts wrapped'
+    ]);
+  });
+
+  it('--check writes nothing and returns 1 when a script would change', async () => {
+    const m = setup(ONE);
+    expect(await wrapScriptsCommand({ check: true }, null, m.deps)).toBe(1);
+    expect(m.writes).toEqual([]);
+    expect(m.lines).toEqual([
+      `[chreode] would wrap typecheck: ${WRAPPED}`,
+      '[chreode] package.json: 1 script would be wrapped'
+    ]);
+  });
+
+  it('--check returns 0 when nothing would change', async () => {
+    const m = setup('{\n  "scripts": {\n    "lint": "eslint ."\n  }\n}\n');
+    expect(await wrapScriptsCommand({ check: true }, null, m.deps)).toBe(0);
+    expect(m.lines).toEqual(['[chreode] package.json: nothing to wrap']);
+    expect(m.writes).toEqual([]);
+  });
+
+  it('--dry-run prints what it would do, writes nothing and returns 0', async () => {
+    const m = setup(ONE);
+    expect(await wrapScriptsCommand({ dryRun: true }, null, m.deps)).toBe(0);
+    expect(m.writes).toEqual([]);
+    expect(m.lines).toEqual([
+      `[chreode] would wrap typecheck: ${WRAPPED}`,
+      '[chreode] package.json: 1 script would be wrapped'
+    ]);
+  });
+
+  it('treats a missing scripts object as empty and does not write', async () => {
+    const m = setup('{}');
+    expect(await wrapScriptsCommand({}, null, m.deps)).toBe(0);
+    expect(m.lines).toEqual(['[chreode] package.json: nothing to wrap']);
+    expect(m.writes).toEqual([]);
+  });
+
+  it.each([
+    ['a missing file', null],
+    ['a file that does not parse', '{ "scripts": ']
+  ])('returns 1 and says why for %s', async (_case, text) => {
+    const m = setup(text);
+    expect(await wrapScriptsCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines.join('\n')).toMatch(/^\[chreode\] .*package\.json/);
+    expect(m.writes).toEqual([]);
+  });
+
+  it('returns 1 when the config does not load, and passes --config to the loader', async () => {
+    const loadMediate = vi.fn(async () => {
+      throw new Error('bad config');
+    });
+    const m = setup(ONE, { loadMediate });
+    expect(await wrapScriptsCommand({ config: 'c.ts' }, null, m.deps)).toBe(1);
+    expect(loadMediate).toHaveBeenCalledWith('c.ts');
+    expect(m.lines.join('\n')).toMatch(/^\[chreode\] .*bad config/);
+    expect(m.writes).toEqual([]);
+  });
+});</code></pre>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run it and see it fail
+        <pre><code data-lang="sh">npx vitest run src/install/wrap-scripts.spec.ts</code></pre>
+        <p>Expected: FAIL, because <code>./wrap-scripts.js</code> does not exist.</p>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>wrapScriptsCommand</code> in <code>src/install/wrap-scripts.ts</code> with the signature above
+        <ul>
+          <li>Start with <code>resolveDeps(deps)</code>. The file is <code>path.join(await d.root(), 'package.json')</code>. Every line goes through <code>d.log</code>.</li>
+          <li>Follow the nine steps of spec section <code>sec-wrap-command</code> in their order, so <code>--check</code> is decided before <code>--dry-run</code>.</li>
+          <li>The eight line templates are in that section, and the test above holds each of them in full. <code>&lt;n&gt;</code> is <code>1 script</code> or <code>2 scripts</code>.</li>
+          <li><code>planWrap</code> returns changes and skips as two lists. Print one line per script by walking the keys of the plan's <code>scripts</code> and looking each name up in both.</li>
+          <li>Indentation: the leading spaces or tabs of the text's second line; two spaces when there is no second line. Give it to <code>JSON.stringify(pkg, null, indent)</code>.</li>
+          <li>Write the parsed object back with only its <code>scripts</code> value replaced, so every other key keeps its place. Append <code>\n</code> when the text read ended with one.</li>
+        </ul>
+      </li>
+      <li id="t4-s4"><input type="checkbox"> In <code>src/install/index.ts</code>, replace the <code>wrapScriptsCommand</code> stub with <code>export { wrapScriptsCommand } from './wrap-scripts.js';</code> and remove imports the file no longer uses.</li>
+      <li id="t4-s5"><input type="checkbox"> Run the test, the type check and the linters and see them pass
+        <pre><code data-lang="sh">npx prettier --write src/install
+npx vitest run src/install/wrap-scripts.spec.ts
+npx tsc -p tsconfig.json
+npx prettier --check src/install
+npx eslint src/install</code></pre>
+        <p>Expected: 11 tests pass; the other three commands print no error.</p>
+      </li>
+      <li id="t4-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/install/wrap-scripts.ts src/install/wrap-scripts.spec.ts src/install/index.ts
+git commit -m "feat(install): wrap-scripts command"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: <code>hookInstallCommand</code></h2>
+    <p>Implements the last seven bullets of spec section <code>sec-hook-install</code> and the <code>hookInstallCommand</code> line of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/install/hook-install.ts</code></li>
+      <li>Test: <code>src/install/hook-install.spec.ts</code></li>
+      <li>Modify: <code>src/install/index.ts</code> (the <code>hookInstallCommand</code> stub)</li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes from Task 2: <code>planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan</code> in <code>./plan-hooks.js</code>, where <code>HookPlan</code> is <code>{ settings: Record&lt;string, unknown&gt;; added: HookEvent[] }</code> and <code>added</code> is already in <code>HOOK_EVENTS</code> order. It does not validate shape.</li>
+      <li>Consumes from Task 3: <code>InstallDeps</code> and <code>resolveDeps(overrides?: Partial&lt;InstallDeps&gt;): InstallDeps</code> in <code>./deps.js</code>; <code>memoryInstall(files?, overrides?): MemoryInstall</code> in <code>./memory.js</code>, whose result has <code>deps</code>, <code>files</code> (absolute path to text), <code>writes</code>, <code>lines</code>.</li>
+      <li>Consumes: <code>CommandFn</code>, <code>HookInstallFlags</code> (<code>{ dryRun?: boolean }</code>), <code>HOOK_COMMAND</code> and <code>HOOK_EVENTS</code> from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces, in <code>src/install/hook-install.ts</code> and re-exported by <code>src/install/index.ts</code>:
+        <pre><code data-lang="ts">export const hookInstallCommand: CommandFn&lt;HookInstallFlags, InstallDeps&gt;;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing test in <code>src/install/hook-install.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { HOOK_COMMAND } from '../scheduler/contract/index.js';
+import { hookInstallCommand } from './hook-install.js';
+import { memoryInstall } from './memory.js';
+
+const SETTINGS = '/repo/.claude/settings.json';
+const run = { type: 'command', command: HOOK_COMMAND };
+const INSTALLED = {
+  hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [run] }],
+    SessionStart: [{ hooks: [run] }],
+    SubagentStart: [{ hooks: [run] }]
+  }
+};
+const withSettings = (text: string) => memoryInstall({ '.claude/settings.json': text });
+
+describe('hookInstallCommand', () => {
+  it('creates the file when it is missing', async () => {
+    const m = memoryInstall();
+    expect(await hookInstallCommand({}, null, m.deps)).toBe(0);
+    expect(m.files.get(SETTINGS)).toBe(JSON.stringify(INSTALLED, null, 2) + '\n');
+    expect(m.lines).toEqual([
+      '[chreode] .claude/settings.json: added hooks for PreToolUse, SessionStart, SubagentStart'
+    ]);
+  });
+
+  it('adds only the missing events to an existing file and keeps the rest', async () => {
+    const m = withSettings(
+      JSON.stringify({ model: 'x', hooks: { SessionStart: INSTALLED.hooks.SessionStart } })
+    );
+    expect(await hookInstallCommand({}, null, m.deps)).toBe(0);
+    const text = m.files.get(SETTINGS)!;
+    expect(JSON.parse(text)).toStrictEqual({ model: 'x', hooks: INSTALLED.hooks });
+    expect(text).toBe(JSON.stringify(JSON.parse(text), null, 2) + '\n');
+    expect(m.lines).toEqual(['[chreode] .claude/settings.json: added hooks for PreToolUse, SubagentStart']);
+  });
+
+  it('says so and writes nothing when the hooks are already installed', async () => {
+    const m = withSettings(JSON.stringify(INSTALLED));
+    expect(await hookInstallCommand({}, null, m.deps)).toBe(0);
+    expect(m.lines).toEqual(['[chreode] .claude/settings.json: hooks already installed']);
+    expect(m.writes).toEqual([]);
+  });
+
+  it.each([
+    ['does not parse', '{ "hooks": '],
+    ['is an array', '[]'],
+    ['is null', 'null'],
+    ['has a hooks array', '{"hooks":[]}'],
+    ['has a hooks string', '{"hooks":"x"}'],
+    ['has an event that is not an array', '{"hooks":{"SubagentStart":{}}}']
+  ])('returns 1 and writes nothing when the file %s', async (_case, text) => {
+    const m = withSettings(text);
+    expect(await hookInstallCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines.join('\n')).toMatch(/^\[chreode\] .*settings\.json/);
+    expect(m.writes).toEqual([]);
+  });
+
+  it('--dry-run says what it would add and writes nothing', async () => {
+    const m = memoryInstall();
+    expect(await hookInstallCommand({ dryRun: true }, null, m.deps)).toBe(0);
+    expect(m.lines).toEqual([
+      '[chreode] .claude/settings.json: would add hooks for PreToolUse, SessionStart, SubagentStart'
+    ]);
+    expect(m.writes).toEqual([]);
+  });
+});</code></pre>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Run it and see it fail
+        <pre><code data-lang="sh">npx vitest run src/install/hook-install.spec.ts</code></pre>
+        <p>Expected: FAIL, because <code>./hook-install.js</code> does not exist.</p>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Implement <code>hookInstallCommand</code> in <code>src/install/hook-install.ts</code> with the signature above
+        <ul>
+          <li>Start with <code>resolveDeps(deps)</code>. The file is <code>path.join(await d.root(), '.claude', 'settings.json')</code>. A null read is an empty object.</li>
+          <li>Return 1, after printing why and writing nothing, when the text does not parse, when the value is not a JSON object (null and arrays are not), when <code>hooks</code> is present and not such an object, or when one of the three <code>HOOK_EVENTS</code> keys is present under <code>hooks</code> and not an array.</li>
+          <li>Then call <code>planHookInstall</code>. With <code>added</code> empty, print the "already installed" line and return 0.</li>
+          <li>Otherwise write <code>JSON.stringify(plan.settings, null, 2) + '\n'</code>, then print the "added hooks" line with the events joined by a comma and a space.</li>
+          <li>With <code>dryRun</code>, write nothing and print <code>would add</code> in place of <code>added</code>.</li>
+        </ul>
+      </li>
+      <li id="t5-s4"><input type="checkbox"> In <code>src/install/index.ts</code>, replace the <code>hookInstallCommand</code> stub with <code>export { hookInstallCommand } from './hook-install.js';</code> and remove imports the file no longer uses.</li>
+      <li id="t5-s5"><input type="checkbox"> Run the test, the type check and the linters and see them pass
+        <pre><code data-lang="sh">npx prettier --write src/install
+npx vitest run src/install/hook-install.spec.ts
+npx tsc -p tsconfig.json
+npx prettier --check src/install
+npx eslint src/install</code></pre>
+        <p>Expected: 10 tests pass; the other three commands print no error.</p>
+      </li>
+      <li id="t5-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/install/hook-install.ts src/install/hook-install.spec.ts src/install/index.ts
+git commit -m "feat(install): hook install command"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: <code>installCommand</code></h2>
+    <p>Implements spec section <code>sec-install-command</code>, the last two bullets of <code>sec-deps</code> and the <code>installCommand</code> line of <code>sec-tests</code>.</p>
+    <p>Delivers row real-S15</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/install/install.ts</code></li>
+      <li>Test: <code>src/install/install.spec.ts</code>, <code>src/install/index.spec.ts</code></li>
+      <li>Modify: <code>src/install/index.ts</code> (the <code>installCommand</code> stub, the last one)</li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes from Task 4: <code>wrapScriptsCommand: CommandFn&lt;WrapScriptsFlags, InstallDeps&gt;</code> in <code>./wrap-scripts.js</code>. It returns 1 for a missing or unparsable <code>package.json</code> or a config that does not load, and it rejects when a dependency rejects.</li>
+      <li>Consumes from Task 5: <code>hookInstallCommand: CommandFn&lt;HookInstallFlags, InstallDeps&gt;</code> in <code>./hook-install.js</code>. It returns 1 for a settings file that does not parse or has the wrong shape.</li>
+      <li>Consumes from Task 3: <code>InstallDeps</code> and <code>resolveDeps(overrides?: Partial&lt;InstallDeps&gt;): InstallDeps</code> in <code>./deps.js</code>; <code>memoryInstall(files?, overrides?): MemoryInstall</code> in <code>./memory.js</code>, whose result has <code>deps</code>, <code>files</code>, <code>writes</code>, <code>lines</code>, <code>protectCalls</code>. Its <code>listDir</code> lists only files directly in the directory.</li>
+      <li>Consumes from Tasks 1 and 2, for <code>index.spec.ts</code> only: <code>planWrap</code> in <code>./plan-wrap.js</code>, <code>planHookInstall</code> in <code>./plan-hooks.js</code>.</li>
+      <li>Consumes: <code>CommandFn</code> and <code>InstallFlags</code> (<code>{ dryRun?: boolean; protect?: boolean; repo?: string; config?: string }</code>) from <code>../scheduler/contract/index.js</code>.</li>
+      <li>Produces, in <code>src/install/install.ts</code> and re-exported by <code>src/install/index.ts</code>:
+        <pre><code data-lang="ts">export const installCommand: CommandFn&lt;InstallFlags, InstallDeps&gt;;</code></pre>
+      </li>
+      <li>After this task <code>src/install/index.ts</code> holds no stub. It exports the type <code>InstallDeps</code> and the five functions of S15.</li>
+    </ul>
+    <ol>
+      <li id="t6-s1"><input type="checkbox"> Write the failing test in <code>src/install/install.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import type { analyseScript } from '../hook/index.js';
+import type { InstallDeps } from './deps.js';
+import { installCommand } from './install.js';
+import { memoryInstall } from './memory.js';
+
+const analyse: typeof analyseScript = (body) =>
+  body === 'tsc' ? { kind: 'mediated', match: 'tsc', simple: true } : { kind: 'clear' };
+const PKG_TEXT = '{\n  "scripts": {\n    "typecheck": "tsc"\n  }\n}\n';
+const setup = (
+  files: Record&lt;string, string&gt; = { 'package.json': PKG_TEXT },
+  extra: Partial&lt;InstallDeps&gt; = {}
+) =>
+  memoryInstall(files, {
+    loadMediate: async () => [{ match: 'tsc', use: 'npm run typecheck' }],
+    analyse,
+    ...extra
+  });
+
+const summary = (wrap: string, hook: string, protect: string) =>
+  `[chreode] install: wrap-scripts ${wrap}, hook install ${hook}, protect ${protect}`;
+const review = (files: string) => `[chreode] review and commit: ${files}`;
+const NO_MEDIATE =
+  '[chreode] chreode.config.ts has no `mediate` list, so no script is wrapped and the hook refuses nothing.';
+const noGate = (file: string, label: string) =>
+  `[chreode] ${file} has no gate. Add: import { gate } from '@mindlace/chreode/gate'; gate({ label: '${label}' });`;
+
+describe('installCommand', () => {
+  it('runs all three parts and names the files written', async () => {
+    const m = setup();
+    expect(await installCommand({ repo: 'o/n', config: 'c.ts' }, null, m.deps)).toBe(0);
+    expect(m.files.get('/repo/package.json')).toContain('chreode run --label typecheck -- tsc');
+    expect(m.files.has('/repo/.claude/settings.json')).toBe(true);
+    expect(m.protectCalls).toHaveLength(1);
+    expect(m.protectCalls[0]).toMatchObject({ repo: 'o/n', config: 'c.ts' });
+    expect(m.lines.slice(-2)).toEqual([
+      summary('ok', 'ok', 'ok'),
+      review('package.json, .claude/settings.json')
+    ]);
+  });
+
+  it('carries on when wrap-scripts fails', async () => {
+    const m = setup({});
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.protectCalls).toHaveLength(1);
+    expect(m.lines.slice(-2)).toEqual([summary('failed', 'ok', 'ok'), review('.claude/settings.json')]);
+  });
+
+  it('carries on when hook install fails', async () => {
+    const m = setup({ 'package.json': PKG_TEXT, '.claude/settings.json': '[]' });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.protectCalls).toHaveLength(1);
+    expect(m.lines.slice(-2)).toEqual([summary('ok', 'failed', 'ok'), review('package.json')]);
+  });
+
+  it('returns 1 when protect returns non-zero', async () => {
+    const m = setup(undefined, { protect: async () => 1 });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines).toContain(summary('ok', 'ok', 'failed'));
+  });
+
+  it('prints the message of a part that throws, and still runs the later parts', async () => {
+    const m = setup(undefined, {
+      readFile: async (path) => {
+        if (path.endsWith('package.json')) throw new Error('EACCES: package.json');
+        return null;
+      }
+    });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines).toContain('[chreode] EACCES: package.json');
+    expect(m.protectCalls).toHaveLength(1);
+    expect(m.lines).toContain(summary('failed', 'ok', 'ok'));
+  });
+
+  it('counts a protect that throws as failed', async () => {
+    const m = setup(undefined, {
+      protect: async () => {
+        throw new Error('gh: command not found');
+      }
+    });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines).toContain('[chreode] gh: command not found');
+    expect(m.lines).toContain(summary('ok', 'ok', 'failed'));
+  });
+
+  it('--no-protect skips the third part', async () => {
+    const m = setup();
+    expect(await installCommand({ protect: false }, null, m.deps)).toBe(0);
+    expect(m.protectCalls).toEqual([]);
+    expect(m.lines).toContain(summary('ok', 'ok', 'skipped'));
+  });
+
+  it('--dry-run reaches all three parts and writes nothing', async () => {
+    const m = setup();
+    expect(await installCommand({ dryRun: true }, null, m.deps)).toBe(0);
+    expect(m.writes).toEqual([]);
+    expect(m.protectCalls[0]).toMatchObject({ dryRun: true });
+    expect(m.lines).toContain('[chreode] would wrap typecheck: chreode run --label typecheck -- tsc');
+    expect(m.lines).toContain(
+      '[chreode] .claude/settings.json: would add hooks for PreToolUse, SessionStart, SubagentStart'
+    );
+    expect(m.lines.at(-1)).toBe(summary('ok', 'ok', 'ok'));
+  });
+
+  it('reports each runner config in the root that has no gate, in file name order', async () => {
+    const m = setup({
+      'package.json': PKG_TEXT,
+      'vitest.config.ts': 'export default {};',
+      'vitest.config.e2e.ts': "gate({ label: 'e2e' });",
+      'vitest.setup.ts': '',
+      'playwright.config.ts': 'export default {};'
+    });
+    expect(await installCommand({ protect: false }, null, m.deps)).toBe(0);
+    expect(m.lines.slice(-4)).toEqual([
+      noGate('playwright.config.ts', 'e2e'),
+      noGate('vitest.config.ts', 'unit'),
+      summary('ok', 'ok', 'skipped'),
+      review('package.json, .claude/settings.json')
+    ]);
+  });
+
+  it('says so when the mediate list is empty', async () => {
+    const m = setup(undefined, { loadMediate: async () => [] });
+    expect(await installCommand({}, null, m.deps)).toBe(0);
+    expect(m.lines.slice(-3)).toEqual([
+      NO_MEDIATE,
+      summary('ok', 'ok', 'ok'),
+      review('.claude/settings.json')
+    ]);
+  });
+
+  it('prints no mediate line when the config does not load', async () => {
+    const m = setup(undefined, {
+      loadMediate: async () => {
+        throw new Error('bad config');
+      }
+    });
+    expect(await installCommand({}, null, m.deps)).toBe(1);
+    expect(m.lines).not.toContain(NO_MEDIATE);
+    expect(m.lines).toContain(summary('failed', 'ok', 'ok'));
+  });
+
+  it('keeps its exit code when the gate report cannot list the root', async () => {
+    const m = setup(undefined, {
+      listDir: async () => {
+        throw new Error('EACCES');
+      }
+    });
+    expect(await installCommand({}, null, m.deps)).toBe(0);
+    expect(m.lines).toContain(summary('ok', 'ok', 'ok'));
+  });
+});</code></pre>
+      </li>
+      <li id="t6-s2"><input type="checkbox"> Write the failing test in <code>src/install/index.spec.ts</code>
+        <pre><code data-lang="ts">import { describe, expect, it } from 'vitest';
+import { hookInstallCommand } from './hook-install.js';
+import * as index from './index.js';
+import { installCommand } from './install.js';
+import { planHookInstall } from './plan-hooks.js';
+import { planWrap } from './plan-wrap.js';
+import { wrapScriptsCommand } from './wrap-scripts.js';
+
+describe('src/install/index.ts', () => {
+  it('exports the five real functions of S15 and nothing else', () => {
+    expect({ ...index }).toEqual({
+      planWrap,
+      planHookInstall,
+      wrapScriptsCommand,
+      hookInstallCommand,
+      installCommand
+    });
+  });
+});</code></pre>
+      </li>
+      <li id="t6-s3"><input type="checkbox"> Run both and see them fail
+        <pre><code data-lang="sh">npx vitest run src/install/install.spec.ts src/install/index.spec.ts</code></pre>
+        <p>Expected: FAIL, because <code>./install.js</code> does not exist.</p>
+      </li>
+      <li id="t6-s4"><input type="checkbox"> Implement <code>installCommand</code> in <code>src/install/install.ts</code> with the signature above
+        <ul>
+          <li>Start with <code>resolveDeps(deps)</code>. Build the dependencies for the two commands: the same object with <code>writeFile</code> replaced by one that pushes the path to a list and then calls the real <code>writeFile</code>.</li>
+          <li>Follow the seven steps of spec section <code>sec-install-command</code> in their order. Part 1 is <code>wrapScriptsCommand({ dryRun, config }, ctx, recording)</code>, part 2 is <code>hookInstallCommand({ dryRun }, ctx, recording)</code>, part 3 is <code>d.protect({ dryRun, repo, config })</code>, each value taken from the flags as it is.</li>
+          <li>Run each part in its own <code>try</code>. A part is <code>ok</code> when it resolves 0, <code>failed</code> when it resolves anything else or rejects, and <code>skipped</code> only for part 3 when <code>flags.protect === false</code>. For a rejection print <code>[chreode] </code> followed by the error's message.</li>
+          <li>Step 4: <code>d.listDir(root)</code>, keep the names that start with <code>vitest.config.</code> or <code>playwright.config.</code>, sort them, read each, and print the "has no gate" line for a text that does not contain <code>gate(</code>. Pass over a name whose read resolves null. The label is <code>unit</code> for a vitest config and <code>e2e</code> for a Playwright config.</li>
+          <li>Step 5: <code>d.loadMediate(flags.config)</code>; print the "no <code>mediate</code> list" line when it resolves an empty array.</li>
+          <li>Steps 4 and 5 each sit in a <code>try</code> that swallows any error, <code>d.root()</code> included: they print nothing on failure and never change the exit code.</li>
+          <li>The four line templates are in that spec section, and the test above holds each of them in full.</li>
+          <li>Last, when the list of recorded paths is not empty, print the "review and commit" line with each path made relative to <code>await d.root()</code> by <code>path.relative</code>, in the order written, joined by a comma and a space.</li>
+          <li>Never stage or commit anything.</li>
+        </ul>
+      </li>
+      <li id="t6-s5"><input type="checkbox"> In <code>src/install/index.ts</code>, replace the <code>installCommand</code> stub with <code>export { installCommand } from './install.js';</code>. The file now holds only the type export of <code>InstallDeps</code> and five re-exports; remove every leftover import.</li>
+      <li id="t6-s6"><input type="checkbox"> Run the two tests and see them pass
+        <pre><code data-lang="sh">npx vitest run src/install/install.spec.ts src/install/index.spec.ts</code></pre>
+        <p>Expected: 13 tests pass.</p>
+      </li>
+      <li id="t6-s7"><input type="checkbox"> Run the whole suite, the type check and the linters and see them pass
+        <pre><code data-lang="sh">npx prettier --write src/install
+npm test
+npx tsc -p tsconfig.json
+npx prettier --check src/install
+npx eslint src/install</code></pre>
+        <p>Expected: every test file passes, <code>src/install/</code> contributing 59 tests in 8 files; the other three commands print no error.</p>
+      </li>
+      <li id="t6-s8"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/install/install.ts src/install/install.spec.ts src/install/index.spec.ts src/install/index.ts
+git commit -m "feat(install): install command"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>

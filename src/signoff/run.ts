@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import type { ResolvedConfig } from '../config/types.js';
 import { ghLedgerDeps } from '../flakes/gh.js';
 import type { FlakeLedgerDeps } from '../flakes/ledger.js';
-import { FLAKE_LOG_FILE } from '../flakes/log.js';
+import { FLAKE_LOG_FILE, appendFlakeEvent } from '../flakes/log.js';
 import { escalationFailure, runFlakePhase } from '../flakes/phase.js';
 import {
   committedPaths,
@@ -14,10 +14,21 @@ import {
 import { mergeBaseBranch } from '../git/merge.js';
 import { versionOnlyPaths } from '../git/version-only.js';
 import { repoInfo, type RepoInfo } from '../github/status.js';
-import { signoffLock, type MachineLock } from '../lock/machine-lock.js';
-import { defaultExec, defaultRun, type Exec, type Run } from '../run/exec.js';
-import { StepFailure, runStep, runSteps, type StepOutcome } from '../run/step.js';
-import { PlanError, describeSkip, planSignoff, type Plan, type PlannedStep } from './plan.js';
+import { defaultExec, runShell, type Exec } from '../run/exec.js';
+import { withGrant } from '../run/granted.js';
+import { runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
+import { openSession } from '../scheduler/client/index.js';
+import {
+  repoId,
+  type RequestSpec,
+  type RunContext,
+  type RunReport,
+  type ScheduledRunDeps,
+  type Session,
+  type StepResult
+} from '../scheduler/contract/index.js';
+import { readTelemetry } from '../telemetry/index.js';
+import { PlanError, describeSkip, planSignoff, type Plan } from './plan.js';
 import { PreconditionError, checkPreconditions, type Preconditions } from './preconditions.js';
 import { defaultTailEffects, runTail, type TailEffects } from './tail.js';
 
@@ -33,9 +44,14 @@ export interface SignoffOptions {
 
 export interface SignoffDeps {
   exec: Exec;
-  run: Run;
-  lock: MachineLock;
-  runStep: (step: PlannedStep) => Promise<StepOutcome>;
+  /** Runs afterMerge under its grant. */
+  runShell: typeof runShell;
+  openSession: (request: Pick<RequestSpec, 'origin' | 'units'>) => Promise<Session>;
+  runStep: ScheduledRunDeps['runStep'];
+  readTelemetry: ScheduledRunDeps['readTelemetry'];
+  repo: () => string;
+  cwd: () => string;
+  now: () => number;
   tail: TailEffects;
   /** Files, bumps and lists flake issues. */
   ledger: FlakeLedgerDeps;
@@ -46,21 +62,36 @@ export interface SignoffDeps {
   error: (m: string) => void;
 }
 
+/** The environment of signoff's children, which can detect the gate (e.g. to quiet
+ *  build-tool stderr) via CHREODE_SIGNOFF=1. */
+function signoffEnv(stepEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { ...process.env, CHREODE_SIGNOFF: '1', ...stepEnv };
+}
+
 function defaultDeps(
   config: ResolvedConfig,
   opts: SignoffOptions,
-  stepEnv: NodeJS.ProcessEnv = {}
+  stepEnv: NodeJS.ProcessEnv = {},
+  ctx?: RunContext
 ): SignoffDeps {
-  // Children can detect the gate (e.g. to quiet build-tool stderr) via CHREODE_SIGNOFF=1.
-  const env = { ...process.env, CHREODE_SIGNOFF: '1', ...stepEnv };
+  const env = signoffEnv(stepEnv);
   let repo: RepoInfo | null = null;
   const getRepo = () => (repo ??= repoInfo(defaultExec));
   return {
     exec: defaultExec,
-    run: (command) => defaultRun(command, env),
-    lock: signoffLock(),
-    runStep: (step) =>
-      runStep(step, { allowStderr: opts.allowStderr, allowlist: config.stderrAllowlist, env }),
+    runShell,
+    openSession: (request) =>
+      ctx ? openSession(request, { onWait: ctx.onWait, signal: ctx.signal }) : openSession(request),
+    runStep: stepRunner({
+      allowStderr: opts.allowStderr,
+      allowlist: config.stderrAllowlist,
+      env
+    }),
+    readTelemetry,
+    repo: () => repoId(defaultExec),
+    // The CLI has already chdir'd to the repo root.
+    cwd: () => process.cwd(),
+    now: Date.now,
     tail: defaultTailEffects(getRepo, config.statusContext),
     ledger: ghLedgerDeps(defaultExec),
     // The CLI has already chdir'd to the repo root.
@@ -109,13 +140,14 @@ export function printPlan(
  * `loadConfig` is called once up front and again after a merge that changed the branch, so
  * a merge that brings in a new chreode.config.ts is planned and run under that config.
  */
-export async function runSignoff(
+export async function runSignoffReport(
   loadConfig: () => Promise<ResolvedConfig>,
   opts: SignoffOptions,
-  overrides: Partial<SignoffDeps> = {}
-): Promise<number> {
+  overrides: Partial<SignoffDeps> = {},
+  ctx?: RunContext
+): Promise<RunReport> {
   let config = await loadConfig();
-  let d: SignoffDeps = { ...defaultDeps(config, opts), ...overrides };
+  let d: SignoffDeps = { ...defaultDeps(config, opts, {}, ctx), ...overrides };
   const baseBranch = config.baseBranch;
 
   // 1. Preconditions
@@ -125,7 +157,7 @@ export async function runSignoff(
   } catch (err) {
     if (err instanceof PreconditionError) {
       d.error(`[chreode] ${err.message}`);
-      return 1;
+      return { exitCode: 1, steps: [] };
     }
     throw err;
   }
@@ -138,29 +170,46 @@ export async function runSignoff(
         `Resolve it, run \`git commit --no-edit\`, then re-run signoff.\n` +
         `To bail out: \`git merge --abort\`.`
     );
-    return 1;
+    return { exitCode: 1, steps: [] };
   }
   if (merge.kind === 'failed') {
     d.error(`[chreode] merging origin/${baseBranch} failed: ${merge.message}`);
-    return 1;
+    return { exitCode: 1, steps: [] };
   }
   if (merge.kind === 'merged') {
     d.log(`[chreode] merged origin/${baseBranch} into ${pre.branch}`);
     if (config.afterMerge) {
       d.log(`[chreode] afterMerge: ${config.afterMerge}`);
       const before = d.exec('git', ['rev-parse', 'HEAD']).trim();
-      try {
-        d.run(config.afterMerge);
-      } catch {
+      const command = config.afterMerge;
+      const ran = await withGrant(
+        {
+          origin: 'signoff',
+          unit: {
+            key: { repo: d.repo(), label: 'afterMerge', variant: '' },
+            cwd: d.cwd(),
+            command,
+            holds: []
+          }
+        },
+        signoffEnv(),
+        (run) => run(command),
+        d
+      );
+      if (ran.kind === 'refused') {
+        d.error(`[chreode] ${message(ran.error)}`);
+        return { exitCode: 1, steps: [] };
+      }
+      if (ran.kind === 'rejected') {
         d.error('[chreode] afterMerge failed');
-        return 1;
+        return { exitCode: 1, steps: [] };
       }
       const moved = checkoutChange(before, d.exec);
       if (moved) {
         d.error(
           `[chreode] afterMerge changed the checkout (${moved}); commit the change and re-run signoff.`
         );
-        return 1;
+        return { exitCode: 1, steps: [] };
       }
     }
     // The merge may have changed the config itself: plan under what is now checked out.
@@ -171,9 +220,9 @@ export async function runSignoff(
         `[chreode] the config merged in from origin/${baseBranch} failed to load: ${message(err)}\n` +
           `Fix it in a commit on this branch, then re-run signoff.`
       );
-      return 1;
+      return { exitCode: 1, steps: [] };
     }
-    d = { ...defaultDeps(config, opts), ...overrides };
+    d = { ...defaultDeps(config, opts, {}, ctx), ...overrides };
   }
 
   // 3. Resolve base
@@ -189,7 +238,7 @@ export async function runSignoff(
     }
   } catch (err) {
     d.error(`[chreode] could not resolve the base: ${message(err)}`);
-    return 1;
+    return { exitCode: 1, steps: [] };
   }
   if (!opts.full && base === head) {
     d.log(
@@ -197,7 +246,7 @@ export async function runSignoff(
         ? `[chreode] already signed off at ${head}; nothing to do (--full re-runs everything)`
         : `[chreode] nothing to sign off: ${base} is HEAD`
     );
-    return 0;
+    return { exitCode: 0, steps: [] };
   }
 
   // 4. Plan
@@ -216,32 +265,62 @@ export async function runSignoff(
   } catch (err) {
     if (err instanceof PlanError) {
       d.error(`[chreode] ${err.message}`);
-      return 1;
+      return { exitCode: 1, steps: [] };
     }
     throw err;
   }
   printPlan(plan, { base, head, paths, full: opts.full }, d.log);
   if (opts.dryRun) {
     d.log('[chreode] --dry-run: stopping before the run');
-    return 0;
+    return { exitCode: 0, steps: [] };
   }
 
   // 5. Run. Steps learn the sha under test and where reporters record flakes.
   d = {
-    ...defaultDeps(config, opts, { CHREODE_HEAD: head, CHREODE_FLAKE_LOG: d.flakeLog }),
+    ...defaultDeps(config, opts, { CHREODE_HEAD: head, CHREODE_FLAKE_LOG: d.flakeLog }, ctx),
     ...overrides
   };
-  let allowedStderr: string[] = [];
+  const results: StepResult[] = [];
   let stepsFailed = false;
-  try {
-    allowedStderr = await runSteps(plan.steps, d.lock, d.runStep);
-  } catch (err) {
-    if (!(err instanceof StepFailure)) d.error(`[chreode] ${message(err)}`);
+  if (plan.steps.length > 0) {
+    const session = await d.openSession({
+      origin: 'signoff',
+      units: unitsFor(plan.steps, d.repo(), d.cwd())
+    });
+    try {
+      await runScheduledSteps(plan.steps, {
+        session,
+        runStep: d.runStep,
+        readTelemetry: d.readTelemetry,
+        appendFlake: config.flakes !== null ? (event) => appendFlakeEvent(event, d.flakeLog) : null,
+        sha: head,
+        now: d.now,
+        log: d.log,
+        onStep: (result) => {
+          results.push(result);
+          ctx?.onStep(result);
+        }
+      });
+    } catch (err) {
+      d.error(`[chreode] ${message(err)}`);
+      stepsFailed = true;
+    } finally {
+      await session.close();
+    }
+  }
+  const last = results.at(-1);
+  if (
+    last !== undefined &&
+    last.outcome !== 'passed' &&
+    last.outcome !== 'allowed-stderr' &&
+    last.outcome !== 'passed-on-rerun'
+  ) {
     stepsFailed = true;
   }
+  const allowedStderr = results.filter((r) => r.outcome === 'allowed-stderr').map((r) => r.label);
 
   // 6. Flakes: after the steps, passed or failed, so a flake is charged to the run that saw
-  //    it. Network, not machine load: the lock is already released.
+  //    it. Network, not machine load: the session is already closed.
   let escalated = false;
   if (config.flakes !== null) {
     const outcome = runFlakePhase({
@@ -258,7 +337,7 @@ export async function runSignoff(
       escalated = true;
     }
   }
-  if (stepsFailed || escalated) return 1;
+  if (stepsFailed || escalated) return { exitCode: 1, steps: results };
 
   // What was tested must be exactly HEAD.
   const changed = checkoutChange(head, d.exec);
@@ -267,10 +346,14 @@ export async function runSignoff(
       `[chreode] the steps changed the checkout (${changed}); ` +
         `commit the change and re-run signoff. Nothing was posted.`
     );
-    return 1;
+    return { exitCode: 1, steps: results };
   }
 
   // 7. Tail
+  if (ctx?.signal.aborted) {
+    d.error('[chreode] signoff was cancelled before the push; nothing was pushed or posted');
+    return { exitCode: 1, steps: results };
+  }
   try {
     runTail(
       {
@@ -288,7 +371,15 @@ export async function runSignoff(
     );
   } catch (err) {
     d.error(`[chreode] ${message(err)}`);
-    return 1;
+    return { exitCode: 1, steps: results };
   }
-  return 0;
+  return { exitCode: 0, steps: results };
+}
+
+export async function runSignoff(
+  loadConfig: () => Promise<ResolvedConfig>,
+  opts: SignoffOptions,
+  overrides: Partial<SignoffDeps> = {}
+): Promise<number> {
+  return (await runSignoffReport(loadConfig, opts, overrides)).exitCode;
 }

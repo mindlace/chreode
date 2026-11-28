@@ -26,6 +26,9 @@
     <p>The test file is <code>test/integration/scheduler.spec.ts</code>.</p>
     <ul>
       <li>Every case runs the built CLI as child processes.</li>
+      <li>The file needs <code>dist/cli.js</code>. When it is missing, a <code>beforeAll</code> at the top of the file throws the error below, so every case fails with it and none starts a process.</li>
+      <li>The cases are not skipped and the file does not build. A skipped end-to-end test would pass a run that tested nothing, and a build inside a test would race another build of the same checkout.</li>
+      <li><code>npm test</code> builds first, so it never meets this error.</li>
       <li>Every case sets <code>CHREODE_SCHEDULER_DIR</code> to a fresh temporary directory.</li>
       <li>Every case removes <code>CHREODE_GRANT</code>, <code>CHREODE_TELEMETRY</code>, <code>CHREODE_JOB</code>, <code>CHREODE_LOCK_PATH</code> and <code>CHREODE_NO_SCHEDULER</code> from the environment.</li>
       <li>The temporary directory is made directly under <code>os.tmpdir()</code> with a short name, so the socket path stays under 100 bytes. The test asserts that it does.</li>
@@ -34,7 +37,20 @@
       <li>Cases wait on events, never on time: a fixture command blocks until a file appears, and the test creates that file.</li>
       <li>Fixture commands are small Node scripts under <code>test/fixtures/scheduler/</code>.</li>
       <li>The sandbox repo is built as <code>test/integration/signoff.spec.ts</code> builds its own.</li>
+      <li>Each <code>describe</code> block of the file carries the option below, as the two existing integration suites carry theirs. A case starts a scheduler, job runners and watchers as separate Node processes, and on a loaded machine that alone can pass vitest's default of five seconds.</li>
+      <li>The limit is a ceiling for a case that hangs, not a wait: a case still ends as soon as its last event arrives.</li>
+      <li><code>chreode.config.ts</code> gains the timing allow entry below, so chreode's own timing check passes the file. The entry names this one file and this one rule.</li>
     </ul>
+    <pre><code data-lang="text">test/integration/scheduler.spec.ts needs the built CLI (dist/cli.js). Run `npm test`, which builds first.</code></pre>
+    <pre><code data-lang="ts">// test/integration/scheduler.spec.ts
+describe('scheduler, end to end', { timeout: 60_000 }, () => { /* ... */ });
+
+// chreode.config.ts, in timing.allow
+{
+  path: 'test/integration/scheduler.spec.ts',
+  rule: 'timeout-raise',
+  reason: 'end-to-end cases start real scheduler, job runner and watcher processes'
+}</code></pre>
     <pre><code data-lang="json">{
   "policy": "fit-fifo",
   "params": {
@@ -69,7 +85,7 @@
       </tbody>
     </table>
     <ul>
-      <li>The <code>--wait 1s</code> case is the one place a duration appears. The limit is the behaviour under test.</li>
+      <li>The <code>--wait 1s</code> case is the one place a case waits for a duration. The limit is the behaviour under test.</li>
       <li>The existing <code>test/integration/signoff.spec.ts</code> sets only <code>CHREODE_LOCK_PATH</code>, which means serial running with no scheduler. It must pass unchanged.</li>
       <li>The existing <code>test/integration/reporters.spec.ts</code> must pass unchanged.</li>
     </ul>
@@ -118,6 +134,13 @@ if (existsSync(built)) {
         <li>Where things live: the scheduler directory, the log and how fast it grows, the daemon log.</li>
         <li>When it goes wrong: serial fallback, <code>CHREODE_NO_SCHEDULER</code>, <code>scheduler stop</code>, a lost job.</li>
       </ol>
+      <p>For the log's growth, item 11 gives what makes the log grow and no figure. No size has been measured, and one would depend on how many units run.</p>
+      <ul>
+        <li>The log is one file per UTC day.</li>
+        <li>While any unit is running or waiting, it gains one sample record every two seconds, with an entry for each running unit's process tree. An idle machine adds nothing.</li>
+        <li>It also gains a record for each request, grant, release and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest.</li>
+        <li>chreode never deletes or rewrites a log file. Estimates read the last 30 days, so a person may delete older day files without changing how work is scheduled; <code>scheduler report</code> and <code>scheduler replay</code> can then no longer look back past them.</li>
+      </ul>
       <pre><code data-lang="json">{
   "hooks": {
     "PreToolUse": [
@@ -132,10 +155,11 @@ if (existsSync(built)) {
       <h3><code>README.md</code></h3>
       <ul>
         <li>The new commands join its command list.</li>
-        <li>A short "Test queue" section links to the guide.</li>
+        <li>A short "Test queue" section links to the guide. It says that every chreode repo on the machine shares one scheduler, that <code>signoff</code>, <code>check</code> and <code>run</code> each run as a job whose steps ask that scheduler for a turn, and that the scheduler runs work side by side when the machine can carry it.</li>
+        <li>The section does not say that jobs are submitted to the scheduler. A job lives in the job store; the scheduler only grants its steps their turn.</li>
         <li>The new config keys, <code>holds</code> and <code>mediate</code>, join its config reference.</li>
         <li>Each passage below is rewritten to say what is true now. The text states the present; it does not narrate the change.</li>
-        <li>After the rewrite, no sentence of the README says that steps run under one lock, or that signoff has only two exit codes.</li>
+        <li>After the rewrite, no sentence of the README says that steps run under one lock, that signoff has only two exit codes, or that nothing is recorded as a flake unless a test passes on a retry.</li>
       </ul>
       <table id="tbl-readme-passages">
         <caption>Passages of the README to rewrite</caption>
@@ -148,6 +172,7 @@ if (existsSync(built)) {
           <tr><th scope="row">"Exit codes"</th><td><code>0</code> signed off, already signed off, or dry run; <code>75</code> still pending when <code>--wait</code> ran out; <code>130</code> cancelled; <code>1</code> anything else, a lost job included.</td></tr>
           <tr><th scope="row">The paragraph that begins "The lock lives at"</th><td>The scheduler holds the lock at <code>$TMPDIR/chreode-signoff.lock</code> while it lives. A run that cannot reach a scheduler takes the same lock and runs its steps one at a time, waiting up to an hour. <code>CHREODE_LOCK_PATH</code> moves the lock and, set by itself, also turns the scheduler off; it is for test isolation only. <code>CHREODE_NO_SCHEDULER=1</code> and a set <code>CI</code> turn the scheduler off as well. The paragraph links to the guide for the rest.</td></tr>
           <tr><th scope="row">The opening paragraph of "Flakes"</th><td>Adds the second kind of flake: a step that fails alongside other work and passes when rerun alone. It links to <code>docs/flakes.md</code>.</td></tr>
+          <tr><th scope="row">In step 1, "Record", of "Flakes": the sentence that begins "They record only tests that pass on a retry"</th><td>They record a test that passes on a retry, so with retries off no retry flake is recorded. A load flake needs no retry setting.</td></tr>
         </tbody>
       </table>
     </section>
@@ -183,6 +208,7 @@ if (existsSync(built)) {
           <tr><th scope="row">The "Machine-serialized" principle</th><td>Runs are scheduled machine-wide; the lock is leadership and the serial fallback.</td></tr>
           <tr><th scope="row">Step 5, "Run"</th><td>Each step runs under a grant from the scheduler.</td></tr>
           <tr><th scope="row">The exit on "lock wait timeout"</th><td>The exit on a wait for the scheduler or the lock timing out.</td></tr>
+          <tr><th scope="row">The "Exit codes" line as a whole</th><td>0 success, already signed off, or dry run; 75 still pending when <code>--wait</code> ran out; 130 cancelled; 1 anything else: a step failure, a precondition failure, a merge conflict, a wait for the scheduler or the lock timing out, or a lost job.</td></tr>
           <tr><th scope="row">The dependency list</th><td>Adds <code>unbash</code>.</td></tr>
           <tr><th scope="row">"One machine-global lock across all chreode repos" in the summary of decisions</th><td>One scheduler across all chreode repos on the machine.</td></tr>
         </tbody>
@@ -195,10 +221,13 @@ if (existsSync(built)) {
     <ul>
       <li>The case table above is the test list.</li>
       <li><code>npm run signoff</code> passes on the finished branch, with the scheduler running the steps.</li>
+      <li>That run is the acceptance of the whole package. It is made on the integration branch once this unit has merged, by whoever integrates the package. This unit does not make it: signoff pushes the branch and posts a status, and <code>--no-push</code> still posts.</li>
+      <li>The scheduler ran the steps when, after the run, <code>node dist/cli.js scheduler report --since 1h --json</code> has a <code>byLabel</code> entry under chreode's repo for each step label the plan printed. A run in serial fallback writes nothing to the decision log, so it adds no entry.</li>
       <li>The whole suite passes with <code>CHREODE_NO_SCHEDULER=1</code> as well.</li>
       <li>The whole suite passes with <code>CI=true</code> as well.</li>
       <li><code>npm run typecheck</code> passes on a checkout with no <code>dist</code> directory.</li>
-      <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate.</li>
+      <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate. Every file but <code>test/integration/scheduler.spec.ts</code> passes; that one fails with its missing-build error and nothing else.</li>
+      <li>These two checks are made on a checkout that has never been built, which a fresh worktree is. They exercise only <code>vitest.config.ts</code>, the tooling config and the end-to-end file's missing-build error, so they are made once those exist and before the checkout's first build.</li>
     </ul>
   </section>
 
@@ -410,7 +439,7 @@ npx --no-install chreode hook</code></pre>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
         <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
-        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li><code>eval</code> is denied when <code>mediate</code> is not empty. So is a command whose program name is not written out, such as <code>$CMD</code>, wherever it stands, the argument of <code>bash -c</code> or <code>sh -c</code> included. A variable in a program's directory or among its arguments hides nothing.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
       </ul>
     </section>
@@ -447,6 +476,7 @@ export interface JobSpec {
 export interface WatchOptions {
   waitMs: number | null;
   out: NodeJS.WritableStream;
+  signal?: AbortSignal;
 }
 
 export interface RunContext {
@@ -496,7 +526,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
         <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
         <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
-        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
         <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
         <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
         <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
@@ -505,10 +535,11 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
       </dl>
       <ul>
-        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code>, <code>runner.pid</code> and <code>runner.start</code> (S11).</li>
         <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
         <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
         <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>The job runner writes the time its own process started to <code>runner.start</code>, once, before it first writes <code>job.json</code>. It is the only writer of that file, and writes none where that time cannot be read.</li>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
@@ -525,12 +556,20 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
         <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
         <li>A signoff cancelled before its tail begins never pushes or posts.</li>
         <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
-        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A reader that finds an active job whose runner is gone reports it as <code>lost</code>. The runner is gone in three cases.
+          <ul>
+            <li>No process has its <code>runnerPid</code>.</li>
+            <li>The process that has its <code>runnerPid</code> did not start at the time in <code>runner.start</code>: the number now belongs to another process.</li>
+            <li>The record still reads <code>queued</code> five minutes after the job was created.</li>
+          </ul>
+        </li>
         <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
@@ -609,6 +648,8 @@ export interface InstallFlags {
       </dl>
       <ul>
         <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
         <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
         <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
         <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
@@ -651,8 +692,10 @@ export interface InstallFlags {
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>

@@ -1,0 +1,1016 @@
+<article>
+  <header>
+    <h1>Scheduler jobs Implementation Plan</h1>
+    <p>Builds the real job store, job runner, watcher and the wait, cancel and jobs commands under <code>src/jobs/**</code>.</p>
+    <aside data-kind="note"><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Replace the <code>contracts</code> stubs in <code>src/jobs/</code> with the real S14: a file-backed job store whose <code>submitJob</code> joins, refuses with <code>JobRefused</code> and undoes a failed submission; <code>runJob</code>; <code>watchJob</code> and <code>cancelJob</code>; <code>watchToEnd</code>; and <code>chreode wait</code>, <code>cancel</code> and <code>jobs</code>.</p>
+    <p><strong>Architecture:</strong> Each store operation is a plain function that takes a <code>JobsDeps</code> first, in its own file; <code>createJobs</code> in <code>index.ts</code> binds them to real or injected dependencies. A job is a directory <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> holding <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code>; readers derive <code>runnerPid</code> and <code>lost</code> without writing. The commands in <code>commands.ts</code> know only the <code>JobsApi</code> type.</p>
+    <p><strong>Tech Stack:</strong> TypeScript, Node 22.12 or later, ESM (<code>.js</code> import suffixes), Vitest, <code>proper-lockfile</code> through the existing <code>fileLock</code>. No new dependency.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-jobs-design.html</code>, sections <code>sec-deps</code>, <code>sec-submit</code>, <code>sec-run</code>, <code>sec-cancelled</code>, <code>sec-watch</code>, <code>sec-cancel</code>, <code>sec-watch-to-end</code>, <code>sec-commands</code>, <code>sec-tests</code>. Read it from the package worktree, branch <code>superconductor/test-scheduler</code>.</p>
+    <aside data-kind="note"><strong>Starting state</strong> Every task assumes the <code>contracts</code> unit is merged into this branch: <code>src/scheduler/contract/</code> exists (S9, S11, S14 types, <code>JobRefused</code>, <code>parseDuration</code>, <code>CommandFn</code>, <code>WaitFlags</code>, <code>memoryJobs</code>) and so do the stub files <code>src/jobs/index.ts</code>, <code>src/jobs/runner.ts</code> and <code>src/jobs/commands.ts</code>. Import contract names from <code>../scheduler/contract/index.js</code>; fakes from <code>../scheduler/contract/fakes.js</code>.</aside>
+    <aside data-kind="note"><strong>Lanes</strong> Tasks 1 to 5 (the store) and Tasks 6 to 7 (<code>commands.ts</code>) share no file and no dependency edge: the commands are written and tested against the <code>JobsApi</code> type alone. Row real-S14 is whole when both groups have passed review.</aside>
+  </section>
+
+  <section id="sec-files">
+    <h2>File structure</h2>
+    <table id="tbl-files">
+      <caption>Files under <code>src/jobs/</code>, each with its spec file beside it</caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Responsibility</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>deps.ts</code></th><td>The <code>JobsDeps</code> interface, verbatim from the spec.</td><td>1</td></tr>
+        <tr><th scope="row"><code>store.ts</code></th><td>Job paths, atomic record write, <code>readJob</code>, <code>listJobs</code>, the pid fallback and <code>lost</code>.</td><td>1</td></tr>
+        <tr><th scope="row"><code>testing.ts</code></th><td>Test support: an in-memory file system and a <code>JobsDeps</code> harness.</td><td>1</td></tr>
+        <tr><th scope="row"><code>submit.ts</code></th><td><code>submitJob</code>: lock, retention, join, refusal, create, undo.</td><td>2</td></tr>
+        <tr><th scope="row"><code>spawn-runner.ts</code></th><td>The default <code>spawnRunner</code>.</td><td>2</td></tr>
+        <tr><th scope="row"><code>run.ts</code></th><td><code>runJob</code> and its argument forms, cancellation.</td><td>3</td></tr>
+        <tr><th scope="row"><code>watch.ts</code></th><td><code>watchJob</code> and <code>cancelJob</code>.</td><td>4</td></tr>
+        <tr><th scope="row"><code>index.ts</code></th><td>Default dependencies, <code>createJobs</code>, the module-level functions and <code>jobs</code>. Replaces the stub.</td><td>5</td></tr>
+        <tr><th scope="row"><code>runner.fixture.ts</code>, <code>runner.real.spec.ts</code></th><td>The one test that starts a real detached process.</td><td>5</td></tr>
+        <tr><th scope="row"><code>runner.ts</code></th><td>The job runner entry point. Stays as <code>contracts</code> wrote it.</td><td>5 (checked only)</td></tr>
+        <tr><th scope="row"><code>commands.ts</code></th><td><code>exitCodeFor</code>, <code>pendingMessage</code>, <code>reportOf</code>, <code>watchToEnd</code>, <code>JobCommandDeps</code>, the three commands. Replaces the stub.</td><td>6, 7</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>The unit's interface rows and the design's global constraints, copied verbatim from the spec. Every task's requirements include this section. The unit writes <code>src/jobs/**</code> and nothing else; a change needed anywhere else is raised as a question, not made.</p>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S14</th><td>jobs</td><td>model commitment</td><td>Submit a job, watch it, wait for it, cancel it.</td><td><a href="#sec-if-s14">S14</a></td></tr>
+        <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s14">
+      <h3>S14 Jobs</h3>
+      <pre><code data-lang="ts">export type JobKind = 'signoff' | 'check' | 'run';
+export type JobState = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'lost';
+
+export interface JobRecord {
+  id: string;
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  state: JobState;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  runnerPid: number | null;
+  waitingFor: string | null;
+  steps: StepResult[];
+}
+
+export interface JobSpec {
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  env: NodeJS.ProcessEnv;
+}
+
+export interface WatchOptions {
+  waitMs: number | null;
+  out: NodeJS.WritableStream;
+}
+
+export interface RunContext {
+  signal: AbortSignal;
+  onWait(text: string | null): void;
+  onStep(result: StepResult): void;
+}
+
+export interface WatchIo {
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  stdinIsTerminal: boolean;
+  onSigint(fn: () => void): () => void;
+}
+
+export type InlineMain = (argv: string[], env: NodeJS.ProcessEnv, ctx: RunContext) => Promise&lt;number&gt;;
+
+export interface JobsApi {
+  submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+  watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+  cancelJob(id: string): Promise&lt;JobRecord&gt;;
+  readJob(id: string): JobRecord | null;
+  listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+}
+
+export function submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+export function watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+export function cancelJob(id: string): Promise&lt;JobRecord&gt;;
+export function readJob(id: string): JobRecord | null;
+export function listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+export function runJob(id: string, main: InlineMain): Promise&lt;number&gt;;
+export function watchToEnd(
+  id: string,
+  opts: { waitMs: number | null; json: 'record' | 'report' | null },
+  io: WatchIo,
+  api?: JobsApi
+): Promise&lt;number&gt;;
+export const jobs: JobsApi;
+
+export class JobRefused extends Error {}
+
+export const EXIT_PENDING = 75;
+export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
+      <dl>
+        <dt><code>id</code></dt><dd>Eight random hex characters.</dd>
+        <dt><code>head</code></dt><dd>The commit checked out when the job was submitted. Null for <code>run</code>.</dd>
+        <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
+        <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
+        <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
+        <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
+        <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
+        <dt><code>jobs</code></dt><dd>The five functions as one object, so a command can be tested with a fake.</dd>
+        <dt><code>watchToEnd</code></dt><dd>Everything a command does after it has a job id: copy the output, print the result or the pending notice, cancel on Ctrl-C at a terminal, and return the exit code. Every command that watches a job calls it.</dd>
+        <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
+      </dl>
+      <ul>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
+        <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
+        <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
+        <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
+        <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
+        <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
+        <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
+        <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>
+        <li>A job is <code>queued</code> until its job runner starts and <code>running</code> from then until it finishes. While it waits for the scheduler, it is <code>running</code> with <code>waitingFor</code> set.</li>
+        <li>The job runner is the scheduler's client. It opens the session, so the job keeps its place in the queue whatever happens to its watchers.</li>
+        <li>The exit code of a command that watched a job to its end is the job's <code>exitCode</code>.</li>
+        <li>When <code>waitMs</code> passes first, the command prints the job id, its state, what it is waiting for and the <code>chreode wait</code> command to continue, and exits with <code>EXIT_PENDING</code>.</li>
+        <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
+        <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
+        <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
+        <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
+        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
+        <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
+        <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s11">
+      <h3>S11 Paths, leadership and lifecycle</h3>
+      <pre><code data-lang="ts">export interface SchedulerPaths {
+  dir: string;
+  socket: string;
+  logDir: string;
+  telemetryDir: string;
+  jobsDir: string;
+  policyFile: string;
+  daemonLog: string;
+  leaderLock: string;
+  schedulerEnabled: boolean;
+}
+
+export function schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths;
+
+export const IDLE_EXIT_MS = 60_000;
+export const HOLDER_CHECK_MS = 2_000;
+export const STALL_MS = 30_000;
+
+export interface PolicyFile {
+  policy?: string;
+  params?: Record&lt;string, number&gt;;
+}</code></pre>
+      <table id="tbl-paths">
+        <caption>Default paths</caption>
+        <thead>
+          <tr><th scope="col">Field</th><th scope="col">Default</th><th scope="col">With <code>CHREODE_SCHEDULER_DIR</code></th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>dir</code></th><td><code>~/.chreode/scheduler</code></td><td>the directory given</td></tr>
+          <tr><th scope="row"><code>socket</code></th><td><code>&lt;dir&gt;/sock</code></td><td><code>&lt;dir&gt;/sock</code></td></tr>
+          <tr><th scope="row"><code>logDir</code></th><td><code>&lt;dir&gt;/log</code></td><td><code>&lt;dir&gt;/log</code></td></tr>
+          <tr><th scope="row"><code>telemetryDir</code></th><td><code>&lt;dir&gt;/telemetry</code></td><td><code>&lt;dir&gt;/telemetry</code></td></tr>
+          <tr><th scope="row"><code>jobsDir</code></th><td><code>&lt;dir&gt;/jobs</code></td><td><code>&lt;dir&gt;/jobs</code></td></tr>
+          <tr><th scope="row"><code>policyFile</code></th><td><code>&lt;dir&gt;/policy.json</code></td><td><code>&lt;dir&gt;/policy.json</code></td></tr>
+          <tr><th scope="row"><code>daemonLog</code></th><td><code>&lt;dir&gt;/daemon.log</code></td><td><code>&lt;dir&gt;/daemon.log</code></td></tr>
+          <tr><th scope="row"><code>leaderLock</code></th><td><code>$TMPDIR/chreode-signoff.lock</code></td><td><code>&lt;dir&gt;/leader.lock</code></td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
+        <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
+        <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
+        <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+          <ul>
+            <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+            <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+            <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+            <li>The socket path is longer than 100 bytes.</li>
+          </ul>
+        </li>
+        <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
+        <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
+        <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
+        <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
+        <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
+        <li>The scheduler exits when it has had no connection, no request and no grant for <code>IDLE_EXIT_MS</code>.</li>
+        <li>A retiring scheduler refuses every new <code>hello</code> with <code>retiring</code>, serves the requests and grants it has, and exits when they are gone. A client answered <code>retiring</code> retries every two seconds and starts its own scheduler when the socket is gone.</li>
+        <li>On <code>SIGTERM</code> or <code>SIGINT</code> the scheduler stops admitting, closes its connections and exits. Running units are not touched; their sessions carry on without it.</li>
+        <li>The scheduler reads <code>policyFile</code> once at start. A missing file means policy <code>fit-fifo</code> with its defaults. A file that does not parse is reported in <code>daemonLog</code> and ignored.</li>
+        <li>When nothing has been running and something has been waiting for <code>STALL_MS</code> without an admission, the scheduler admits the first waiting unit itself and logs <code>forced</code>.</li>
+        <li>The scheduler listens on its socket before it loads history, and makes no admission until history is loaded.</li>
+      </ul>
+    </section>
+
+    <p><strong>The design's global constraints</strong></p>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+
+    <section id="sec-if-s9-types">
+      <h3>S9 types this unit reads</h3>
+      <p>From <code>contracts</code>, row S9. This unit uses only these two types.</p>
+      <pre><code data-lang="ts">export interface StepResult {
+  label: string;
+  outcome: 'passed' | 'allowed-stderr' | 'passed-on-rerun' | 'failed' | 'timed-out' | 'interrupted';
+  exitCode: number | null;
+  durationMs: number;
+  waitMs: number;
+  rerun: { passed: boolean; exitCode: number | null; durationMs: number } | null;
+}
+
+export interface RunReport {
+  exitCode: number;
+  steps: StepResult[];
+}</code></pre>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li>An entry of <code>jobsDir</code> that is not a whole job (the lock's own <code>submit.lock</code> directory, a job directory with no <code>job.json</code> yet, a <code>job.json</code> that does not parse): <code>readJob</code> gives null, <code>listJobs</code> and the retention sweep skip it, and nothing throws. Test in Task 1 and Task 2.</li>
+      <li><code>cancelJob</code> when the runner exits between the read and the signal, so <code>kill</code> throws <code>ESRCH</code>: the call does not reject, and returns the record as it then reads. Test in Task 4.</li>
+      <li>Job output with a multi-byte character split across two polls: the watcher copies bytes, so the character arrives intact. Test in Task 4.</li>
+      <li>A <code>run</code> job whose <code>argv</code> has no <code>--</code>: the runner keeps every argument and adds <code>--no-detach</code> at the end, instead of dropping the last one. Test in Task 3.</li>
+      <li><code>chreode jobs --json</code> with no jobs: the output is <code>[]</code>, so a program reading it never meets the words "no jobs". Test in Task 7.</li>
+    </ol>
+  </section>
+
+  <hr>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Job records on disk</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/jobs/deps.ts</code>, <code>src/jobs/store.ts</code>, <code>src/jobs/testing.ts</code></li>
+      <li>Test: <code>src/jobs/store.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>JobRecord</code>, <code>JobState</code>, <code>JobSpec</code>, <code>SchedulerPaths</code> from <code>../scheduler/contract/index.js</code>; <code>MachineLock</code> from <code>../lock/machine-lock.js</code>.</li>
+      <li>Produces, in <code>deps.ts</code>: <code>export interface JobsDeps</code>, exactly as in spec <code>sec-deps</code>.</li>
+      <li>Produces, in <code>store.ts</code>:
+        <pre><code data-lang="ts">export function jobDir(deps: JobsDeps, id: string): string;            // &lt;jobsDir&gt;/&lt;id&gt;
+export function isFinal(state: JobState): boolean;                     // passed, failed, cancelled, lost
+export function isActive(job: JobRecord): boolean;                     // queued or running
+export function writeRecord(deps: JobsDeps, record: JobRecord): void;  // job.json.tmp, then rename over job.json
+export function readStored(deps: JobsDeps, id: string): JobRecord | null;  // the file as written, nothing derived
+export function readJob(deps: JobsDeps, id: string): JobRecord | null;
+export function listJobs(deps: JobsDeps, opts?: { cwd?: string; active?: boolean }): JobRecord[];</code></pre>
+      </li>
+      <li>Produces, in <code>testing.ts</code> (used by the spec files of Tasks 1 to 5):
+        <pre><code data-lang="ts">export interface MemoryFs {
+  fs: JobsDeps['fs'];
+  files: Map&lt;string, Buffer&gt;;
+  dirs: Set&lt;string&gt;;
+  /** One entry per call that changes a file: 'write &lt;path&gt;', 'rename &lt;from&gt; &lt;to&gt;', 'rm &lt;path&gt;'. */
+  log: string[];
+  /** The next call of `op` on a path ending in `pathEnd` throws `error`. */
+  failNext(op: 'mkdirSync' | 'writeFileSync' | 'renameSync' | 'openSync', pathEnd: string, error: Error): void;
+}
+export function memoryFs(): MemoryFs;
+
+export interface Harness {
+  deps: JobsDeps;
+  mem: MemoryFs;
+  clock: { t: number };                       // now() reads it; sleep(ms) adds ms to it
+  ids: string[];                              // newId() shifts from here
+  spawned: { id: string; spec: JobSpec; outputFd: number; pid: number }[];
+  alive: Set&lt;number&gt;;                         // pidAlive(pid) is alive.has(pid)
+  killed: { pid: number; signal: NodeJS.Signals }[];
+  lock: { paths: string[]; held: boolean };   // each acquire pushes its path
+  sigterm: { fire(): void; listeners(): number };
+  /** Writes a job directory with this record, an empty output.log and, when given, runner.pid. */
+  put(over: Partial&lt;JobRecord&gt; &amp; { id: string }, pidFile?: string): JobRecord;
+  /** Appends bytes to the job's output.log. */
+  append(id: string, data: string | Buffer): void;
+}
+export function harness(over?: Partial&lt;JobsDeps&gt;): Harness;
+export function record(over?: Partial&lt;JobRecord&gt;): JobRecord;   // queued 'signoff' in '/repo', argv [], head 'abc', every nullable null, steps []
+export function sink(): NodeJS.WritableStream &amp; { text(): string };</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li>The harness's <code>paths()</code> gives <code>jobsDir</code> <code>/s/jobs</code>. Its <code>spawnRunner</code> returns 4001, 4002 and so on and adds each to <code>alive</code>; <code>kill</code> records the call and, for <code>SIGKILL</code>, removes the pid from <code>alive</code>. <code>clock.t</code> starts at 1_000_000.</li>
+      <li><code>memoryFs</code> throws errors with the Node <code>code</code> a real file system gives: <code>ENOENT</code> for a missing file or directory, <code>EEXIST</code> for a non-recursive <code>mkdirSync</code> of an existing directory. <code>openSync(path, 'a')</code> creates the file; <code>readSync(fd, buffer, offset, length, position)</code> reads from <code>position</code>.</li>
+      <li><code>readStored</code> and <code>readJob</code> give null when <code>job.json</code> is missing or does not parse. Neither throws.</li>
+      <li><code>readJob</code> returns a copy whose <code>runnerPid</code> is the record's, or the pid in <code>runner.pid</code> while the record's is null, and whose <code>state</code> is <code>lost</code> under the rule in spec <code>sec-watch</code>. It never writes.</li>
+      <li><code>listJobs</code> calls <code>readdirSync(jobsDir)</code> first and returns <code>[]</code> when that throws <code>ENOENT</code>. It reads each entry with <code>readJob</code>, skips nulls, keeps jobs whose <code>cwd</code> equals <code>opts.cwd</code> when that is given, keeps only active jobs when <code>opts.active</code> is true, and sorts by <code>createdAt</code>, then <code>id</code>.</li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write <code>deps.ts</code> and <code>testing.ts</code> to the interfaces above.</li>
+      <li id="t1-s2"><input type="checkbox"> Write the failing tests in <code>src/jobs/store.spec.ts</code>
+        <pre><code data-lang="ts">describe('writeRecord', () => {
+  it('writes job.json.tmp and renames it over job.json', () => {
+    const h = harness();
+    h.put({ id: 'aaaaaaaa' });
+    h.mem.log.length = 0;
+    writeRecord(h.deps, record({ id: 'aaaaaaaa', state: 'running' }));
+    expect(h.mem.log).toEqual([
+      'write /s/jobs/aaaaaaaa/job.json.tmp',
+      'rename /s/jobs/aaaaaaaa/job.json.tmp /s/jobs/aaaaaaaa/job.json'
+    ]);
+    expect(readStored(h.deps, 'aaaaaaaa')?.state).toBe('running');
+  });
+});
+
+describe('readJob', () => {
+  it('gives null for a job that does not exist', ...);            // also: jobsDir itself missing
+  it('gives null for a job.json that does not parse', ...);       // files.set(job.json, Buffer.from('{"id":'))
+  it('keeps the record\'s own runnerPid', ...);                   // record 7, runner.pid '9', alive {7} -> 7, state running
+  it('takes the pid from runner.pid while the record\'s is null', ...);  // put({id, runnerPid:null}, '4001\n'), alive {4001} -> runnerPid 4001, state 'queued'
+  it.each(['', 'abc', '12x'])('counts runner.pid %j as no pid', ...);  // runnerPid null, state 'queued'
+  it('counts a missing runner.pid as no pid, and the job is not lost', ...);
+  it('reports a queued job whose runner.pid names a dead process as lost', ...);  // put({id}, '4001'), alive empty -> state 'lost'
+  it('reports a running job whose runner is gone as lost', ...);
+  it('does not rewrite the record of a lost job', ...);           // mem.log unchanged; readStored(...).state still 'running'
+  it('leaves a final state alone when the runner is gone', ...);  // state 'passed', runnerPid 7, alive empty -> 'passed'
+});
+
+describe('listJobs', () => {
+  it('gives [] when jobsDir does not exist', ...);
+  it('skips entries that are not whole jobs', ...);  // dirs '/s/jobs/submit.lock', '/s/jobs/bbbbbbbb' (no job.json), one with a bad job.json, one good -> only the good one
+  it('filters by cwd', ...);
+  it('keeps only queued and running jobs with active: true, leaving out a lost one', ...);
+  it('orders by createdAt, then id', ...);
+});</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/store.spec.ts</code></pre>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Implement <code>store.ts</code> to the signatures and decisions above.</li>
+      <li id="t1-s5"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/jobs/store.spec.ts &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t1-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/deps.ts src/jobs/store.ts src/jobs/testing.ts src/jobs/store.spec.ts
+git commit -m "feat(jobs): job records on disk"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Submitting a job</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/jobs/submit.ts</code>, <code>src/jobs/spawn-runner.ts</code></li>
+      <li>Test: <code>src/jobs/submit.spec.ts</code>, <code>src/jobs/spawn-runner.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: Task 1's <code>JobsDeps</code>, <code>jobDir</code>, <code>writeRecord</code>, <code>readStored</code>, <code>listJobs</code>, <code>isActive</code>, and <code>harness</code>, <code>record</code>; <code>JobRefused</code>, <code>JOB_RETENTION_MS</code>, <code>JobSpec</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// submit.ts
+export function submitJob(deps: JobsDeps, spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+
+// spawn-runner.ts
+type Spawn = typeof import('node:child_process').spawn;
+export function makeSpawnRunner(spawn: Spawn, entry?: string): JobsDeps['spawnRunner'];
+export const defaultSpawnRunner: JobsDeps['spawnRunner'];   // makeSpawnRunner(spawn from node:child_process)</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li>Follow the nine steps of spec <code>sec-submit</code> in order. The lock is <code>deps.lock(path.join(jobsDir, 'submit'))</code>.</li>
+      <li>Step 1 is <code>mkdirSync(jobsDir, { recursive: true, mode: 0o700 })</code>.</li>
+      <li>Step 3 removes, with <code>rmSync(dir, { recursive: true, force: true })</code>, each directory whose stored record has a non-null <code>finishedAt</code> with <code>now() - finishedAt &gt; JOB_RETENTION_MS</code>. An entry with no readable record is left alone.</li>
+      <li>The refusal is <code>new JobRefused(`[chreode] job ${other.id} (${other.kind}) is already active in this worktree; wait for it with: npx chreode wait ${other.id}`)</code>.</li>
+      <li>Step 7 creates the directory with a non-recursive <code>mkdirSync(dir, { mode: 0o700 })</code>; on <code>EEXIST</code> it draws a new id and tries again. It writes the record with <code>writeRecord</code>, opens <code>output.log</code> with <code>openSync(path, 'a')</code>, passes that descriptor to <code>spawnRunner</code>, and closes it whether or not <code>spawnRunner</code> threw.</li>
+      <li>The new record: the spec's <code>kind</code>, <code>cwd</code>, <code>argv</code>, <code>head</code>; state <code>queued</code>; <code>createdAt</code> <code>now()</code>; <code>steps</code> <code>[]</code>; every other field null. <code>spec.env</code> is not stored.</li>
+      <li>The returned job is that record with <code>runnerPid</code> set to the runner's pid. It is not read back from disk.</li>
+      <li>Undoing follows the spec's order, each part in its own <code>try</code>. A failure before the lock is held (step 1, or the lock itself) has nothing to undo.</li>
+      <li><code>makeSpawnRunner</code> is the spec's snippet with <code>spawn</code> passed in; <code>entry</code> defaults to <code>fileURLToPath(new URL('./runner.js', import.meta.url))</code>. After <code>unref()</code> it throws <code>new Error('[chreode] could not start the job runner')</code> when <code>child.pid</code> is undefined, and otherwise returns the pid.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing tests
+        <pre><code data-lang="ts">// submit.spec.ts
+const spec = (over: Partial&lt;JobSpec&gt; = {}): JobSpec =>
+  ({ kind: 'signoff', cwd: '/repo', argv: ['--full'], head: 'abc', env: { A: '1' }, ...over });
+
+describe('submitJob', () => {
+  it('creates a job: record, empty output.log, runner, runner.pid', async () => {
+    const h = harness(); h.ids.push('aaaaaaaa');
+    const { job, joined } = await submitJob(h.deps, spec());
+    expect(joined).toBe(false);
+    expect(job).toEqual({ ...record({ id: 'aaaaaaaa', argv: ['--full'], createdAt: 1_000_000 }), runnerPid: 4001 });
+    expect(readStored(h.deps, 'aaaaaaaa')).toMatchObject({ state: 'queued', runnerPid: null });
+    expect(h.mem.files.get('/s/jobs/aaaaaaaa/output.log')?.length).toBe(0);
+    expect(h.mem.files.get('/s/jobs/aaaaaaaa/runner.pid')?.toString()).toBe('4001');
+    expect(h.spawned).toMatchObject([{ id: 'aaaaaaaa', spec: spec() }]);
+    expect(h.lock).toEqual({ paths: ['/s/jobs/submit'], held: false });
+  });
+  it('creates jobsDir with mode 0700 when it is missing', ...);
+  it('joins an active job with the same kind, cwd, argv and head', ...);     // second submit: joined true, same id, h.spawned.length 1, lock released
+  it.each([['argv', { argv: ['--full', '-x'] }], ['head', { head: 'def' }], ['kind', { kind: 'check' }]])(
+    'refuses when only %s differs in the same cwd', ...);                    // rejects.toBeInstanceOf(JobRefused); message contains the first job's id and 'signoff'; lock released; spawned 1
+  it('treats argv order as a difference', ...);                              // ['a','b'] then ['b','a'] -> JobRefused
+  it('allows a signoff in another cwd', ...);
+  it('never joins or refuses a run job', ...);                               // two identical run submits beside an active signoff: two new jobs
+  it('does not join or refuse against a finished or lost job', ...);
+  it('deletes job directories that finished more than JOB_RETENTION_MS ago', ...);
+    // put finishedAt = t - JOB_RETENTION_MS - 1 (removed), = t - JOB_RETENTION_MS (kept), an active one (kept), dir 'submit.lock' and a dir with a bad job.json (kept)
+  it('draws a new id when the first names a directory', ...);                // put({id:'aaaaaaaa'}); ids ['aaaaaaaa','bbbbbbbb'] -> job.id 'bbbbbbbb', the old record untouched
+  it('writes job.json exactly once, before spawnRunner is called', ...);
+    // spawnRunner override asserts readStored(...) is the queued record; afterwards
+    // h.mem.log.filter(l => l.endsWith(' /s/jobs/aaaaaaaa/job.json')) has length 1
+  it('keeps the final state of a runner that finishes inside spawnRunner', ...);
+    // spawnRunner override calls writeRecord(deps, {...stored, state:'passed', exitCode:0, finishedAt:t, runnerPid:4001}); readJob(...).state is 'passed' after submitJob resolves
+});
+
+describe('submitJob failing', () => {
+  it('rejects with the original error when jobsDir cannot be created', ...);  // failNext('mkdirSync', '/s/jobs', boom): rejects.toBe(boom); lock.paths []
+  it('undoes a runner that cannot be started', ...);
+    // spawnRunner throws boom: rejects.toBe(boom); dirs has no '/s/jobs/aaaaaaaa'; killed []; lock.held false
+  it('undoes a runner.pid that cannot be written', ...);
+    // failNext('writeFileSync', 'runner.pid', boom): rejects.toBe(boom); killed [{ pid: 4001, signal: 'SIGKILL' }]; alive empty; no job dir; lock.held false
+  it('carries the first error when the undoing throws too', ...);
+    // as above with deps.kill throwing: rejects.toBe(boom); the job dir is still removed and the lock released
+  it('releases nothing and removes nothing when the lock cannot be taken', ...);
+});
+
+// spawn-runner.spec.ts
+it('starts the runner detached with the job id, cwd, env and output descriptor', () => {
+  const calls: unknown[][] = [];
+  const spawn = ((...a: unknown[]) => { calls.push(a); return { pid: 77, unref() {} }; }) as unknown as Spawn;
+  expect(makeSpawnRunner(spawn, '/x/runner.js')('aaaaaaaa', spec(), 9)).toBe(77);
+  expect(calls).toEqual([[process.execPath, ['/x/runner.js', 'aaaaaaaa'],
+    { detached: true, cwd: '/repo', env: { A: '1', CHREODE_JOB: 'aaaaaaaa' }, stdio: ['ignore', 9, 9] }]]);
+});
+it('unrefs the child', ...);
+it('throws when the child has no pid', ...);          // pid undefined -> toThrow('could not start the job runner')
+it('defaults the entry to runner.js beside the module', ...);  // makeSpawnRunner(spawn)(...) -> calls[0][1][0] ends with '/jobs/runner.js'</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/submit.spec.ts src/jobs/spawn-runner.spec.ts</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Implement <code>spawn-runner.ts</code> and <code>submit.ts</code> to the signatures and decisions above.</li>
+      <li id="t2-s4"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/jobs &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/submit.ts src/jobs/submit.spec.ts src/jobs/spawn-runner.ts src/jobs/spawn-runner.spec.ts
+git commit -m "feat(jobs): submit a job, join, refuse and undo"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: The job runner</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/jobs/run.ts</code></li>
+      <li>Test: <code>src/jobs/run.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: Task 1's <code>JobsDeps</code>, <code>readStored</code>, <code>writeRecord</code>, <code>harness</code>; <code>InlineMain</code>, <code>RunContext</code>, <code>StepResult</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export function runnerArgs(job: JobRecord): string[];
+export function runJob(deps: JobsDeps, id: string, main: InlineMain): Promise&lt;number&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li><code>runnerArgs</code> is the spec's two forms. For a <code>run</code> job whose <code>argv</code> has no <code>--</code>, it returns <code>['node', 'chreode', 'run', ...argv, '--no-detach']</code>.</li>
+      <li><code>runJob</code> registers with <code>deps.onSigterm</code> before it reads the record, and removes the listener just before it returns, on every path.</li>
+      <li>The runner reads the record once with <code>readStored</code>, keeps it in memory, and writes the whole record with <code>writeRecord</code> on each change. Its own pid is <code>process.pid</code>.</li>
+      <li><code>main</code> is called with <code>runnerArgs(job)</code>, <code>process.env</code> and the context.</li>
+      <li>Messages go to <code>console.error</code>, which the detached runner has pointed at <code>output.log</code>: <code>[chreode] job &lt;id&gt; not found</code> for a missing record, and <code>[chreode] &lt;error message&gt;</code> when <code>main</code> rejects, cancelled or not.</li>
+      <li>The outcome follows spec <code>sec-run</code> steps 4 to 5 and <code>sec-cancelled</code>: not cancelled, code 0 is <code>passed</code> and any other code <code>failed</code>, with that code; a rejection is <code>failed</code> with 1; cancelled with code 0 is <code>passed</code> with 0; cancelled with any other code or a rejection is <code>cancelled</code> with 130. <code>runJob</code> resolves with the recorded exit code.</li>
+      <li><code>onWait</code> and <code>onStep</code> called after the final write change nothing.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing tests in <code>src/jobs/run.spec.ts</code>. Spy on <code>console.error</code> with <code>vi.spyOn</code> and restore it after each test.
+        <pre><code data-lang="ts">describe('runnerArgs', () => {
+  it('appends --no-detach for signoff and check', () => {
+    expect(runnerArgs(record({ kind: 'check', argv: ['--base', 'main'] })))
+      .toEqual(['node', 'chreode', 'check', '--base', 'main', '--no-detach']);
+  });
+  it('puts --no-detach before the -- of a run job', () => {
+    expect(runnerArgs(record({ kind: 'run', argv: ['--label', 'x', '--', 'npm', 'test', '--', '-t'] })))
+      .toEqual(['node', 'chreode', 'run', '--label', 'x', '--no-detach', '--', 'npm', 'test', '--', '-t']);
+  });
+  it('keeps every argument of a run job with no --', () => {
+    expect(runnerArgs(record({ kind: 'run', argv: ['--label', 'x'] })))
+      .toEqual(['node', 'chreode', 'run', '--label', 'x', '--no-detach']);
+  });
+});
+
+describe('runJob', () => {
+  it('returns 1 and prints an error when the record is missing', ...);  // main never called; console.error called with '[chreode] job aaaaaaaa not found'
+  it('writes running, startedAt and its own pid before calling main', ...);
+    // inside main: readStored -> { state: 'running', startedAt: 1_000_000, runnerPid: process.pid }
+  it('calls main with the job arguments, the process environment and a context', ...);  // argv toEqual runnerArgs(job); env toBe process.env
+  it('finishes as passed for code 0', ...);   // clock.t advanced inside main; record { state:'passed', exitCode:0, finishedAt: clock.t, waitingFor:null }; resolves 0
+  it('finishes as failed with the code main returned', ...);          // 3 -> { state:'failed', exitCode:3 }; resolves 3
+  it('finishes as failed with exit code 1 and prints when main rejects', ...);  // console.error called with '[chreode] boom'
+  it('writes each onWait text to waitingFor, and null clears it', ...);          // readStored inside main after each call
+  it('appends each onStep result to steps, in order', ...);
+  it('clears waitingFor when it finishes', ...);
+  it('writes every record through job.json.tmp and a rename', ...);    // no 'write /s/jobs/aaaaaaaa/job.json' entry in mem.log
+  it('removes its SIGTERM listener when it returns', ...);             // sigterm.listeners() 1 inside main, 0 after
+});
+
+describe('runJob cancelled', () => {
+  it('aborts the signal, and a main that was waiting on it ends the job as cancelled with 130', async () => {
+    const h = harness(); h.put({ id: 'aaaaaaaa' });
+    const main: InlineMain = (_a, _e, ctx) =>
+      new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+    const done = runJob(h.deps, 'aaaaaaaa', main);
+    await Promise.resolve();
+    h.sigterm.fire();
+    expect(await done).toBe(130);
+    expect(readStored(h.deps, 'aaaaaaaa')).toMatchObject({ state: 'cancelled', exitCode: 130, waitingFor: null });
+  });
+  it('ends as cancelled with 130 when a running main returns non-zero after SIGTERM', ...);  // main fires sigterm itself, then returns 143
+  it('ends as passed when main returns 0 after SIGTERM', ...);                               // { state:'passed', exitCode:0 }; resolves 0
+});</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/run.spec.ts</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Implement <code>run.ts</code> to the signatures and decisions above.</li>
+      <li id="t3-s4"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/jobs &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/run.ts src/jobs/run.spec.ts
+git commit -m "feat(jobs): the job runner body and cancellation"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Watching and cancelling</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/jobs/watch.ts</code></li>
+      <li>Test: <code>src/jobs/watch.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: Task 1's <code>JobsDeps</code>, <code>readJob</code>, <code>jobDir</code>, <code>isFinal</code>, <code>harness</code>, <code>sink</code>; <code>WatchOptions</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export const WATCH_POLL_MS = 250;
+export const CANCEL_WAIT_MS = 10_000;
+export function watchJob(deps: JobsDeps, id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+export function cancelJob(deps: JobsDeps, id: string): Promise&lt;JobRecord&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li>A job that does not exist rejects with <code>new Error(`[chreode] no such job: ${id}`)</code>, from both functions, and from <code>watchJob</code> also when the job's directory disappears during the watch.</li>
+      <li>Each round of <code>watchJob</code>: read the job with <code>readJob</code>, then copy every byte of <code>output.log</code> past the last one copied, then resolve if the state is final, then resolve if <code>waitMs</code> is not null and <code>now()</code> has reached the start time plus <code>waitMs</code>, then <code>sleep(WATCH_POLL_MS)</code>. Reading the state before the output means output written before a final state is always copied.</li>
+      <li>Output is copied as bytes: <code>statSync</code> for the size, <code>openSync(path, 'r')</code>, <code>readSync</code> from the offset, <code>closeSync</code>, and the <code>Buffer</code> written to <code>opts.out</code> undecoded. A missing <code>output.log</code> is empty output.</li>
+      <li><code>cancelJob</code> copies no output. For an active job it reads the job every <code>WATCH_POLL_MS</code> for up to <code>CANCEL_WAIT_MS</code> and returns the record as it reads when the state is final or the time has passed.</li>
+      <li>It sends <code>SIGTERM</code> with <code>deps.kill</code> once: before the first sleep when the job already has a runner pid, otherwise at the first reading whose <code>runnerPid</code> is not null. An error from <code>deps.kill</code> is ignored and counts as the one signal; the watch carries on.</li>
+      <li>A job with no runner pid for the whole ten seconds is sent no signal and is returned still active, without rejecting.</li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing tests in <code>src/jobs/watch.spec.ts</code>
+        <pre><code data-lang="ts">describe('watchJob', () => {
+  it('rejects when the job does not exist', ...);                 // rejects.toThrow('no such job: aaaaaaaa')
+  it('copies output from the first byte, in order, across several polls', async () => {
+    const h = harness(); h.alive.add(7);
+    h.put({ id: 'aaaaaaaa', state: 'running', runnerPid: 7 });
+    h.append('aaaaaaaa', 'one\n');
+    const script = [() => h.append('aaaaaaaa', 'two\n'), () => h.append('aaaaaaaa', 'three\n'),
+      () => writeRecord(h.deps, record({ id: 'aaaaaaaa', state: 'passed', exitCode: 0, runnerPid: 7 }))];
+    h.deps.sleep = async (ms) => { h.clock.t += ms; script.shift()?.(); };
+    const out = sink();
+    const job = await watchJob(h.deps, 'aaaaaaaa', { waitMs: null, out });
+    expect(out.text()).toBe('one\ntwo\nthree\n');
+    expect(job.state).toBe('passed');
+    expect(h.clock.t).toBe(1_000_000 + 3 * 250);
+  });
+  it('copies output written together with the final state', ...);  // one sleep both appends 'last\n' and writes 'failed' -> text ends 'last\n'
+  it.each(['passed', 'failed', 'cancelled'] as const)('resolves at once for a job already %s', ...);  // clock unchanged, whole log copied
+  it('resolves with state lost when the runner is gone', ...);     // running, runnerPid 7, alive empty -> 'lost', output so far copied
+  it('resolves with the active record when waitMs passes first', ...);  // waitMs 600 -> state 'running', clock advanced by 750
+  it('resolves after one round with waitMs 0', ...);               // output so far copied, clock unchanged
+  it('keeps watching a queued job that has no pid yet', ...);      // put({id}) with no runner.pid; a later sleep writes 'passed'
+  it('copies a multi-byte character split across two polls intact', ...);
+    // const e = Buffer.from('é'); append e.subarray(0,1) first, e.subarray(1) on the first sleep, then 'passed' -> out.text() === 'é'
+  it('treats a missing output.log as empty', ...);
+  it('rejects when the job directory disappears during the watch', ...);
+});
+
+describe('cancelJob', () => {
+  it('rejects when the job does not exist', ...);
+  it('returns a final record unchanged and signals nothing', ...);   // killed []
+  it('returns a lost record unchanged and signals nothing', ...);
+  it('sends SIGTERM to the runner pid and returns the record once it is final', ...);
+    // running, runnerPid 7; first sleep writes 'cancelled' -> killed [{ pid: 7, signal: 'SIGTERM' }], state 'cancelled'
+  it('uses the pid from runner.pid for a queued job', ...);
+  it('returns the still-active record after ten seconds', ...);      // never finishes -> state 'running', clock advanced by 10_000
+  it('does not reject when kill throws ESRCH', ...);                 // deps.kill throws; alive emptied -> resolves with state 'lost'
+  it('signals once however many polls the watch takes', ...);        // running for three polls, then 'cancelled' -> killed has length 1
+  it('signals a pid that appears during the watch, once', ...);
+    // put({id}) with no runner.pid; the second sleep writes runner.pid '4001' (alive has 4001); a later sleep writes 'cancelled'
+    // -> killed [{ pid: 4001, signal: 'SIGTERM' }]
+  it('sends no signal and returns the job still active when no pid appears in ten seconds', ...);
+    // put({id}) with no runner.pid -> resolves with state 'queued', killed [], clock advanced by 10_000
+});</code></pre>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/watch.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>watch.ts</code> to the signatures and decisions above.</li>
+      <li id="t4-s4"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/jobs &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/watch.ts src/jobs/watch.spec.ts
+git commit -m "feat(jobs): watch and cancel a job"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: <code>createJobs</code>, the module API and the real-process test</h2>
+    <p>Delivers row real-S14 (the job store, <code>submitJob</code>, <code>runJob</code>, the <code>jobs</code> object). The row is whole once Task 7 has also passed review.</p>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Modify: <code>src/jobs/index.ts</code> (replace the stub bodies; keep every export name the stub has)</li>
+      <li>Create: <code>src/jobs/runner.fixture.ts</code></li>
+      <li>Test: <code>src/jobs/index.spec.ts</code>, <code>src/jobs/runner.real.spec.ts</code></li>
+      <li>Read only: <code>src/jobs/runner.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>submitJob</code> (Task 2), <code>runJob</code> (Task 3), <code>watchJob</code>, <code>cancelJob</code> (Task 4), <code>readJob</code>, <code>listJobs</code> (Task 1), each taking <code>JobsDeps</code> first; <code>defaultSpawnRunner</code> (Task 2); <code>fileLock</code> from <code>../lock/machine-lock.js</code>; <code>schedulerPaths</code>, <code>JobsApi</code>, <code>InlineMain</code> from the contract.</li>
+      <li>Produces, in <code>index.ts</code>:
+        <pre><code data-lang="ts">export type { JobsDeps } from './deps.js';
+export function defaultJobsDeps(): JobsDeps;
+export function createJobs(deps?: Partial&lt;JobsDeps&gt;): JobsApi &amp; { runJob(id: string, main: InlineMain): Promise&lt;number&gt; };
+export const jobs: JobsApi;                       // createJobs() with real dependencies
+export const submitJob: JobsApi['submitJob'];     // and watchJob, cancelJob, readJob, listJobs, the same way
+export function runJob(id: string, main: InlineMain): Promise&lt;number&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li>The defaults: <code>paths</code> is <code>() =&gt; schedulerPaths(process.env)</code>; <code>fs</code> is <code>node:fs</code>; <code>spawnRunner</code> is <code>defaultSpawnRunner</code>; <code>lock</code> is <code>(path) =&gt; fileLock({ label: 'jobs', lockPath: path })</code>; <code>pidAlive</code> is <code>process.kill(pid, 0)</code>, true when it returns or throws <code>EPERM</code>, false otherwise; <code>kill</code> is <code>process.kill</code>; <code>onSigterm</code> adds a <code>SIGTERM</code> listener to <code>process</code> and returns a function that removes it; <code>now</code> is <code>Date.now</code>; <code>sleep</code> is a <code>setTimeout</code> promise; <code>newId</code> is <code>randomBytes(4).toString('hex')</code>.</li>
+      <li><code>createJobs(over)</code> spreads <code>over</code> onto <code>defaultJobsDeps()</code> and binds the six functions to the result.</li>
+      <li>The module-level functions and <code>jobs</code> come from one <code>createJobs()</code> made when the module loads. Because <code>paths</code> is a function, <code>CHREODE_SCHEDULER_DIR</code> is still read at each call.</li>
+      <li><code>runner.ts</code> stays as <code>contracts</code> wrote it. Check that it calls <code>runJob(process.argv[2], main)</code> from <code>./index.js</code> and sets <code>process.exitCode</code> from the result; if it does anything else, stop and report it instead of editing it.</li>
+      <li>The fixture is started with <code>node_modules/.bin/tsx</code>, as <code>test/integration/signoff.spec.ts</code> starts the CLI. It is the whole file:
+        <pre><code data-lang="ts">// src/jobs/runner.fixture.ts — started only by runner.real.spec.ts
+import { runJob } from './index.js';
+
+process.exitCode = await runJob(process.argv[2] ?? '', async (argv, _env, ctx) => {
+  ctx.onWait('fixture waiting');
+  console.log(`fixture ran ${argv.slice(2).join(' ')}`);
+  ctx.onWait(null);
+  return 0;
+});</code></pre>
+      </li>
+      <li>The real-process test makes a directory with <code>mkdtempSync(join(tmpdir(), 'chreode-jobs-'))</code>, sets <code>CHREODE_SCHEDULER_DIR</code> to it with <code>vi.stubEnv</code>, and removes both in <code>afterEach</code>. It injects only <code>spawnRunner</code>. It uses no fixed wait and sets no timeout: <code>watchJob</code> with <code>waitMs: null</code> is the wait.</li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing tests
+        <pre><code data-lang="ts">// index.spec.ts
+describe('createJobs', () => {
+  it('binds all six functions to the injected dependencies', async () => {
+    const h = harness(); h.ids.push('aaaaaaaa');
+    const api = createJobs(h.deps);
+    const { job } = await api.submitJob({ kind: 'run', cwd: '/w', argv: ['--', 'true'], head: null, env: {} });
+    expect(api.readJob(job.id)?.runnerPid).toBe(4001);
+    expect(api.listJobs({ active: true }).map((j) => j.id)).toEqual(['aaaaaaaa']);
+    expect(await api.runJob('aaaaaaaa', async () => 0)).toBe(0);
+    expect((await api.watchJob('aaaaaaaa', { waitMs: null, out: sink() })).state).toBe('passed');
+    expect((await api.cancelJob('aaaaaaaa')).state).toBe('passed');
+  });
+  it('reads CHREODE_SCHEDULER_DIR at each call by default', () => {
+    vi.stubEnv('CHREODE_SCHEDULER_DIR', '/nowhere/a');
+    const seen: string[] = [];
+    const fs = { readdirSync: (p: string) => { seen.push(p); return []; } } as unknown as JobsDeps['fs'];
+    const api = createJobs({ fs });
+    api.listJobs();
+    vi.stubEnv('CHREODE_SCHEDULER_DIR', '/nowhere/b');
+    api.listJobs();
+    expect(seen).toEqual(['/nowhere/a/jobs', '/nowhere/b/jobs']);
+  });
+  it('exports jobs with the five API functions, and the same functions at module level', ...);
+});
+describe('defaultJobsDeps', () => {
+  it('pidAlive is true for this process and false for a pid that does not exist', ...);  // process.pid; 2 ** 30
+  it('newId gives eight hex characters', ...);                                         // toMatch(/^[0-9a-f]{8}$/)
+  it('onSigterm adds one SIGTERM listener and its return value removes it', ...);      // process.listenerCount('SIGTERM') before, during, after
+});
+
+// runner.real.spec.ts
+const TSX = fileURLToPath(new URL('../../node_modules/.bin/tsx', import.meta.url));
+const FIXTURE = fileURLToPath(new URL('./runner.fixture.ts', import.meta.url));
+
+it('runs a real detached job runner to the end', async () => {
+  const api = createJobs({
+    spawnRunner: (id, spec, outputFd) => {
+      const child = spawn(TSX, [FIXTURE, id], {
+        detached: true, cwd: spec.cwd, env: { ...spec.env, CHREODE_JOB: id }, stdio: ['ignore', outputFd, outputFd]
+      });
+      child.unref();
+      if (child.pid === undefined) throw new Error('fixture did not start');
+      return child.pid;
+    }
+  });
+  const { job, joined } = await api.submitJob({
+    kind: 'run', cwd: dir, argv: ['--label', 'x', '--', 'true'], head: null, env: { ...process.env }
+  });
+  expect(joined).toBe(false);
+  const out = sink();
+  const done = await api.watchJob(job.id, { waitMs: null, out });
+  expect(done).toMatchObject({ state: 'passed', exitCode: 0, waitingFor: null });
+  expect(job.runnerPid).toEqual(expect.any(Number));
+  expect(done.runnerPid).toEqual(expect.any(Number));
+  expect(out.text()).toContain('fixture ran run --label x --no-detach -- true');
+  expect(readFileSync(join(dir, 'jobs', job.id, 'runner.pid'), 'utf8')).toBe(String(job.runnerPid));
+});</code></pre>
+        <p><code>tsx</code> starts the fixture as a child of the pid <code>spawn</code> returns, so the record's <code>runnerPid</code> (the fixture's own) may differ from <code>runner.pid</code>; the test asserts only that both are set.</p>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/index.spec.ts src/jobs/runner.real.spec.ts</code></pre>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Implement <code>index.ts</code> and add <code>runner.fixture.ts</code>, to the signatures and decisions above. Check <code>runner.ts</code> as described.</li>
+      <li id="t5-s4"><input type="checkbox"> Run the whole suite, the build, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npm run build &amp;&amp; npm test &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t5-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/index.ts src/jobs/index.spec.ts src/jobs/runner.fixture.ts src/jobs/runner.real.spec.ts
+git commit -m "feat(jobs): createJobs and the real job store API"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: <code>watchToEnd</code></h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Modify: <code>src/jobs/commands.ts</code> (replace the <code>watchToEnd</code> stub; leave the three command stubs for Task 7)</li>
+      <li>Test: <code>src/jobs/commands.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>JobRecord</code>, <code>JobsApi</code>, <code>WatchIo</code>, <code>RunReport</code>, <code>EXIT_PENDING</code> from the contract; <code>jobs</code> from <code>./index.js</code> as the default <code>api</code>. Nothing else from Tasks 1 to 5.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export function exitCodeFor(job: JobRecord): number;
+export function pendingMessage(job: JobRecord): string;   // the two pending lines joined by '\n', no trailing newline
+export function lostMessage(job: JobRecord): string;      // the lost line, no trailing newline
+export function reportOf(job: JobRecord): RunReport;
+export function watchToEnd(
+  id: string,
+  opts: { waitMs: number | null; json: 'record' | 'report' | null },
+  io: WatchIo,
+  api?: JobsApi
+): Promise&lt;number&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li>The message texts are the spec's, in <code>sec-watch-to-end</code>, character for character. Each is written with one trailing newline.</li>
+      <li><code>exitCodeFor</code> gives 1 for a <code>passed</code> or <code>failed</code> job whose <code>exitCode</code> is null.</li>
+      <li>JSON is <code>JSON.stringify(value)</code> on one line with a trailing newline.</li>
+      <li>The six steps run in the spec's order, so a lost job with <code>json</code> set gets the lost line on stderr and then the JSON on stdout.</li>
+      <li>With a terminal, the function races the watch against the <code>SIGINT</code> handler. On <code>SIGINT</code> it awaits <code>api.cancelJob(id)</code>, writes nothing more, and returns 130. The handler is removed in a <code>finally</code>, also when the watch rejects.</li>
+      <li>A rejection from <code>api.watchJob</code> is passed on.</li>
+      <li>The spec file builds its own helpers and imports nothing from <code>./testing.js</code>:
+        <pre><code data-lang="ts">function io(over: Partial&lt;WatchIo&gt; = {}): WatchIo &amp; { out(): string; err(): string; sigint(): void; handlers(): number };
+function stubApi(over: Partial&lt;JobsApi&gt;): JobsApi;   // every member not given throws 'not stubbed'
+function job(over: Partial&lt;JobRecord&gt; = {}): JobRecord;  // id 'aaaaaaaa', kind 'signoff', state 'passed', exitCode 0, steps []</code></pre>
+        A stub <code>watchJob</code> writes its scripted output to <code>opts.out</code> and resolves with its scripted record.
+      </li>
+    </ul>
+    <ol>
+      <li id="t6-s1"><input type="checkbox"> Write the failing tests in <code>src/jobs/commands.spec.ts</code>
+        <pre><code data-lang="ts">describe('exitCodeFor', () => {
+  it.each([
+    [{ state: 'passed', exitCode: 0 }, 0], [{ state: 'failed', exitCode: 3 }, 3], [{ state: 'failed', exitCode: null }, 1],
+    [{ state: 'cancelled', exitCode: 130 }, 130], [{ state: 'cancelled', exitCode: null }, 130],
+    [{ state: 'lost', exitCode: null }, 1], [{ state: 'queued', exitCode: null }, 75], [{ state: 'running', exitCode: null }, 75]
+  ] as const)('%j gives %i', (over, code) => expect(exitCodeFor(job(over))).toBe(code));
+});
+
+describe('pendingMessage', () => {
+  it('names the job, its kind, its state and what it waits for', () => {
+    expect(pendingMessage(job({ state: 'running', waitingFor: 'memory is short' }))).toBe(
+      '[chreode] job aaaaaaaa (signoff) is still running: memory is short\n' +
+      '[chreode] to keep waiting: npx chreode wait aaaaaaaa');
+  });
+  it('ends the first line after the state when waitingFor is null', () => {
+    expect(pendingMessage(job({ state: 'queued', waitingFor: null }))).toBe(
+      '[chreode] job aaaaaaaa (signoff) is still queued\n[chreode] to keep waiting: npx chreode wait aaaaaaaa');
+  });
+});
+
+it('lostMessage is the lost line', () => {
+  expect(lostMessage(job({ state: 'lost' }))).toBe(
+    '[chreode] job aaaaaaaa was lost: its runner is gone. Its output so far is above.');
+});
+
+it('reportOf gives the steps with the exit code the watcher exits with', ...);
+  // job({ state:'cancelled', exitCode: 143, steps:[s] }) -> { exitCode: 130, steps: [s] }
+
+describe('watchToEnd', () => {
+  it('passes waitMs to watchJob and copies the output to stdout', ...);   // watchJob called with ('aaaaaaaa', { waitMs: 500, out: io.stdout }); out() is the scripted output; returns 0; err() ''
+  it('returns the job\'s exit code for a failed job', ...);
+  it('writes the pending message to stderr and returns EXIT_PENDING for a job still active', ...);  // err() === pendingMessage(job) + '\n'; returns 75
+  it('writes the lost line to stderr and returns 1 for a lost job', ...);
+  it('with json record: output to stderr, the record as one JSON line on stdout', ...);  // JSON.parse(out()) toEqual the record; err() is the scripted output
+  it('with json report: output to stderr, reportOf(job) as JSON on stdout', ...);
+  it('with json set, a job still active writes the pending message and no JSON', ...);    // out() ''
+  it('with json record, a lost job writes the lost line and then the record', ...);
+  it('at a terminal, SIGINT cancels the job through the API and returns 130', async () => {
+    const cancelled: string[] = [];
+    const api = stubApi({
+      watchJob: () => new Promise(() => {}),
+      cancelJob: async (id) => { cancelled.push(id); return job({ state: 'cancelled', exitCode: 130 }); }
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    expect(i.handlers()).toBe(1);
+    i.sigint();
+    expect(await done).toBe(130);
+    expect(cancelled).toEqual(['aaaaaaaa']);
+    expect(i.handlers()).toBe(0);
+    expect(i.out() + i.err()).toBe('');
+  });
+  it('at a terminal, removes the handler when the watch ends by itself', ...);
+  it('at a terminal, removes the handler when the watch rejects', ...);
+  it('without a terminal, registers no SIGINT handler', ...);   // onSigint never called
+  it('passes on a rejection from watchJob', ...);
+});</code></pre>
+      </li>
+      <li id="t6-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/commands.spec.ts</code></pre>
+      </li>
+      <li id="t6-s3"><input type="checkbox"> Implement the five functions in <code>commands.ts</code> to the signatures and decisions above.</li>
+      <li id="t6-s4"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/jobs/commands.spec.ts &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t6-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/commands.ts src/jobs/commands.spec.ts
+git commit -m "feat(jobs): watchToEnd"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-7">
+    <h2>Task 7: <code>wait</code>, <code>cancel</code> and <code>jobs</code></h2>
+    <p>Delivers row real-S14 (<code>watchToEnd</code> with <code>wait</code>, <code>cancel</code> and <code>jobs</code>). The row is whole once Task 5 has also passed review.</p>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Modify: <code>src/jobs/commands.ts</code> (replace the three command stubs)</li>
+      <li>Test: <code>src/jobs/commands.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: Task 6's <code>watchToEnd</code> and the spec file's <code>io</code>, <code>stubApi</code>, <code>job</code> helpers; <code>CommandFn</code>, <code>WaitFlags</code>, <code>parseDuration</code> from the contract; <code>defaultExec</code> from <code>../run/exec.js</code>; <code>jobs</code> from <code>./index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export interface JobCommandDeps {
+  api: JobsApi;
+  io: WatchIo;
+  cwd: () => string;
+  root: (dir: string) => string | null;
+  now: () => number;
+}
+export function processIo(): WatchIo;
+export function formatAge(ms: number): string;
+export function defaultJobCommandDeps(): JobCommandDeps;
+export const waitCommand: CommandFn&lt;WaitFlags, JobCommandDeps&gt;;
+export const cancelCommand: CommandFn&lt;{ job: string }, JobCommandDeps&gt;;
+export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCommandDeps&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions</strong></p>
+    <ul>
+      <li>The default dependencies: <code>api</code> is <code>jobs</code>; <code>io</code> is <code>processIo()</code>; <code>cwd</code> is <code>process.cwd</code>; <code>root</code> runs <code>defaultExec('git', ['-C', dir, 'rev-parse', '--show-toplevel'])</code>, trims the result, and gives null when that throws; <code>now</code> is <code>Date.now</code>. Each command ignores its <code>ctx</code>.</li>
+      <li><code>processIo()</code> gives <code>process.stdout</code>, <code>process.stderr</code>, <code>process.stdin.isTTY === true</code>, and an <code>onSigint</code> that adds a <code>SIGINT</code> listener to <code>process</code> and returns a function that removes it.</li>
+      <li>A job that does not exist: <code>[chreode] no such job: &lt;id&gt;</code> on stderr, exit 1, from both <code>waitCommand</code> and <code>cancelCommand</code>, decided with <code>api.readJob</code> before anything else is called.</li>
+      <li><code>waitCommand</code> parses <code>--wait</code> first; on a bad value it writes <code>[chreode] &lt;the error's message&gt;</code> to stderr and returns 1. It then returns <code>watchToEnd(flags.job, { waitMs, json: flags.json ? 'record' : null }, io, api)</code>, with <code>waitMs</code> null when <code>--wait</code> was not given.</li>
+      <li><code>cancelCommand</code> writes <code>[chreode] job &lt;id&gt; is &lt;state&gt;</code> to stdout, with the state of the record <code>api.cancelJob</code> returned, and returns 0.</li>
+      <li><code>jobsCommand</code> with <code>--all</code> lists <code>api.listJobs()</code> and never calls <code>root</code> or <code>cwd</code>. Without it, it takes <code>api.listJobs({ active: true })</code> and keeps the jobs of the current worktree by the rules of spec <code>sec-commands</code>; a job whose <code>cwd</code> has no root is left out whenever <code>root(cwd())</code> is not null.</li>
+      <li>One line per job on stdout, fields joined by two spaces: <code>id</code>, <code>kind</code>, <code>state</code>, <code>formatAge(now() - createdAt)</code>, then <code>waitingFor</code>, or the label of the last entry of <code>steps</code>, or nothing. A line has no trailing spaces.</li>
+      <li><code>formatAge</code> floors to the largest whole unit: under a minute <code>&lt;n&gt;s</code>, under an hour <code>&lt;n&gt;m</code>, under a day <code>&lt;n&gt;h</code>, otherwise <code>&lt;n&gt;d</code>. A negative age reads <code>0s</code>.</li>
+      <li>With <code>--json</code>, stdout gets <code>JSON.stringify(list)</code> and a newline, also when the list is empty. Without it, an empty list writes <code>no jobs</code> and a newline. All three forms return 0.</li>
+    </ul>
+    <ol>
+      <li id="t7-s1"><input type="checkbox"> Write the failing tests, added to <code>src/jobs/commands.spec.ts</code>. <code>deps(over)</code> builds a full <code>JobCommandDeps</code> with <code>now: () =&gt; 10_000_000</code>, <code>cwd: () =&gt; '/w/sub'</code> and the <code>root</code> table below.
+        <pre><code data-lang="ts">describe('waitCommand', () => {
+  it('writes the error and returns 1 for a bad --wait', ...);        // wait: 'soon' -> 1; err() starts '[chreode] ' and contains 'soon'; readJob never called
+  it('returns 1 with a message when the job does not exist', ...);   // err() '[chreode] no such job: aaaaaaaa\n'
+  it('watches with no limit by default', ...);                       // watchJob called with waitMs null; returns the job's exit code
+  it('passes the parsed --wait as the limit', ...);                  // wait: '2m' -> waitMs 120_000
+  it('prints the record as JSON with --json', ...);
+  it('returns EXIT_PENDING and the pending message when the limit passes', ...);
+});
+
+describe('cancelCommand', () => {
+  it('returns 1 with a message when the job does not exist', ...);   // cancelJob never called
+  it('writes the state after cancelling and returns 0', ...);        // out() '[chreode] job aaaaaaaa is cancelled\n'
+  it('writes the state it got when the job did not stop in time', ...);  // cancelJob resolves running -> '[chreode] job aaaaaaaa is running\n', 0
+});
+
+describe('formatAge', () => {
+  it.each([[0, '0s'], [59_999, '59s'], [60_000, '1m'], [3_599_999, '59m'], [3_600_000, '1h'],
+    [86_399_999, '23h'], [86_400_000, '1d'], [-5, '0s']])('%i ms is %s', (ms, text) => expect(formatAge(ms)).toBe(text));
+});
+
+describe('jobsCommand', () => {
+  // root: '/w' and '/w/sub' and '/w/other' -> '/w'; '/w/nested' -> '/w/nested'; '/gone' and '/tmp/out' -> null
+  // jobs: s1 signoff cwd '/w'; r1 run cwd '/w/other'; n1 check cwd '/w/nested'; g1 run cwd '/gone'; f1 signoff cwd '/w' state 'passed'
+  it('typed in a subdirectory, lists the worktree\'s signoff and a run job from another subdirectory', ...);  // ids s1, r1
+  it('leaves out a nested worktree\'s job and a job whose cwd has no root', ...);
+  it('asks listJobs for active jobs only', ...);                     // listJobs called with { active: true }
+  it('outside a checkout, matches by cwd', ...);                     // cwd '/tmp/out', a run job with cwd '/tmp/out' listed, s1 not
+  it('--all lists every job and calls root for nothing', ...);       // listJobs called with no filter; root and cwd never called; f1 and g1 listed
+  it('writes id, kind, state, age and waitingFor', ...);
+    // job({ id:'s1', state:'running', createdAt: 10_000_000 - 125_000, waitingFor:'memory is short' }) -> 's1  signoff  running  2m  memory is short\n'
+  it('writes the label of the last finished step when nothing is waited for', ...);   // steps [lint, test] -> '...  test\n'
+  it('ends the line after the age when there is neither', ...);
+  it('writes the list as a JSON array with --json', ...);            // JSON.parse(out()) toEqual the records
+  it('writes "no jobs" when there are none', ...);                   // out() 'no jobs\n', returns 0
+  it('writes [] with --json when there are none', ...);              // out() '[]\n'
+});
+
+describe('default root', () => {
+  it('gives null for a directory that does not exist', () => {
+    expect(defaultJobCommandDeps().root('/no/such/dir')).toBeNull();
+  });
+});</code></pre>
+        <p><code>defaultJobCommandDeps(): JobCommandDeps</code> is exported from <code>commands.ts</code>; each command spreads its <code>deps</code> argument onto it.</p>
+      </li>
+      <li id="t7-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/jobs/commands.spec.ts</code></pre>
+      </li>
+      <li id="t7-s3"><input type="checkbox"> Implement <code>processIo</code>, <code>defaultJobCommandDeps</code>, <code>formatAge</code> and the three commands to the signatures and decisions above.</li>
+      <li id="t7-s4"><input type="checkbox"> Run the whole suite, the build, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npm run build &amp;&amp; npm test &amp;&amp; npx tsc -p tsconfig.json &amp;&amp; npx eslint src/jobs &amp;&amp; npx prettier --check src/jobs</code></pre>
+      </li>
+      <li id="t7-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/jobs/commands.ts src/jobs/commands.spec.ts
+git commit -m "feat(jobs): wait, cancel and jobs commands"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>

@@ -39,6 +39,10 @@
     <ul>
       <li><code>defaults</code> holds exactly these eight names and values.</li>
       <li>The policy is the one place a default is applied: a parameter missing from <code>input.params</code> takes its default.</li>
+      <li>A parameter that is present with a value that is not a finite number takes its default too. <code>null</code>, a string, a boolean, <code>NaN</code> and an infinity are all such values.</li>
+      <li><code>policy.json</code> is written by hand and nothing checks its values before they reach the policy, so the policy never computes with one that is not a number.</li>
+      <li>A finite number is used as given, whatever its size or sign. A limit that should never be reached is written as a large number.</li>
+      <li>A name in <code>input.params</code> that is not one of the eight is ignored.</li>
       <li>The policy's <code>name</code> is <code>fit-fifo</code> and its <code>version</code> is 1.</li>
     </ul>
   </section>
@@ -123,6 +127,7 @@
       <li>Live size above the estimate reduces the room.</li>
       <li><code>maxRunning</code> 0 derives from the cores; a set value overrides it.</li>
       <li>An empty <code>params</code> object gives the same decisions as the defaults passed explicitly.</li>
+      <li>A parameter given as <code>null</code>, as a string, as <code>NaN</code> and as an infinity takes its default each time, and a finite number beside it is still used as given.</li>
       <li>Purity: calling <code>decide</code> twice with the same input gives deeply equal results, and the input is not mutated.</li>
     </ul>
   </section>
@@ -418,8 +423,10 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
