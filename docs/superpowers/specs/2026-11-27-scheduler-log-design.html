@@ -496,7 +496,15 @@ export interface PolicyFile {
         <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
         <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
-        <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
+        <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+          <ul>
+            <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+            <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+            <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+            <li>The socket path is longer than 100 bytes.</li>
+          </ul>
+        </li>
+        <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
         <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>

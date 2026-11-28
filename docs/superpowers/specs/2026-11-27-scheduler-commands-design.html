@@ -214,10 +214,12 @@ export function runCheck(
       <li>The unit's label is <code>--label</code>, or <code>run:</code> and the base name of the command's first word.</li>
       <li>The unit's variant is <code>variantOf</code> the command words, and its <code>command</code> is those words joined by spaces.</li>
       <li>The unit's <code>holds</code> are the <code>--holds</code> values, and its <code>cwd</code> is the current directory.</li>
-      <li>The command is started with <code>spawn</code> and the argument array, without a shell, in its own process group.</li>
+      <li>The command is started with <code>spawn</code> and the argument array, without a shell.</li>
+      <li>When <code>CHREODE_GRANT</code> was already set, the command stays in the caller's process group, so a step timeout that kills the step's group kills it too.</li>
+      <li>Otherwise the command is started in its own process group.</li>
       <li>Its stdin is ignored and its stdout and stderr are inherited.</li>
       <li>Its environment is the process environment plus the grant's.</li>
-      <li><code>SIGINT</code> and <code>SIGTERM</code> are forwarded to its process group.</li>
+      <li><code>SIGINT</code> and <code>SIGTERM</code> are forwarded to its process group when it has its own, and to the child alone when it does not.</li>
       <li>The grant is told the child's pid with <code>started(pid, pid)</code>.</li>
       <li>The grant is released as <code>passed</code> for exit code 0, <code>interrupted</code> after a forwarded signal, and <code>failed</code> otherwise.</li>
       <li>The exit code is the command's, or 1 when it could not be started or was killed by a signal.</li>
@@ -243,6 +245,8 @@ export function runCheck(
   <section id="sec-tests">
     <h2>Tests</h2>
     <ul>
+      <li><code>runsInline</code> with <code>CI</code> set to <code>true</code> and no scheduler directory is true.</li>
+      <li><code>run</code> with <code>CHREODE_GRANT</code> set starts its command without a new process group; without it, with one.</li>
       <li><code>runsInline</code>, including a disabled scheduler, and <code>jobArgv</code>, including both <code>--wait</code> forms, arguments after <code>--</code>, and each environment form.</li>
       <li><code>submitAndWatch</code> with <code>memoryJobs</code> and a fake <code>watchToEnd</code>: a new job, a join, a refusal, a bad <code>--wait</code>, the spec built for each kind.</li>
       <li><code>signoffCommand</code> inline, with a fake <code>runSignoffReport</code>.</li>

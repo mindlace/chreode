@@ -170,14 +170,21 @@
 
     <section id="sec-sub-hook">
       <h3><code>hook</code></h3>
-      <p>A Claude Code <code>PreToolUse</code> hook command that denies configured heavy commands typed directly and names the mediated replacement. It covers commands that have no config file to put a gate in, such as <code>tsc</code> and builds.</p>
+      <p>The <code>chreode hook</code> command, which answers three Claude Code hook events. At the start of a session or a subagent it tells the agent which commands to use. Before a shell command it denies configured heavy commands typed directly and names the replacement.</p>
+      <p>It covers commands that have no config file to put a gate in, such as <code>tsc</code> and builds. It also classifies package scripts for <code>wrap-scripts</code>.</p>
       <p>Produces S12. Needs S7, S10, S12.</p>
+    </section>
+
+    <section id="sec-sub-install">
+      <h3><code>install</code></h3>
+      <p>Three commands that set a repo up: <code>wrap-scripts</code> rewrites the heavy scripts of <code>package.json</code> to run through the queue, <code>hook install</code> adds the hooks to <code>.claude/settings.json</code>, and <code>install</code> does both and then runs the existing <code>protect</code>.</p>
+      <p>Produces S15. Needs S10, S12, S15.</p>
     </section>
 
     <section id="sec-sub-adoption">
       <h3><code>adoption</code></h3>
       <p>chreode's own repo uses the scheduler: the gate in its vitest config, an end-to-end test against a real scheduler process, the README and a <code>docs/scheduler.md</code> guide, and the core spec's "machine-serialized" passage brought up to date.</p>
-      <p>Needs the real implementation of every row, S1 to S14.</p>
+      <p>Needs the real implementation of every row, S1 to S15.</p>
     </section>
 
     <table id="tbl-specs">
@@ -197,6 +204,7 @@
         <tr><th scope="row"><code>commands</code></th><td><a href="../specs/2026-11-27-scheduler-commands-design.html">2026-11-27-scheduler-commands-design.html</a></td></tr>
         <tr><th scope="row"><code>telemetry</code></th><td><a href="../specs/2026-11-27-scheduler-telemetry-design.html">2026-11-27-scheduler-telemetry-design.html</a></td></tr>
         <tr><th scope="row"><code>hook</code></th><td><a href="../specs/2026-11-27-scheduler-hook-design.html">2026-11-27-scheduler-hook-design.html</a></td></tr>
+        <tr><th scope="row"><code>install</code></th><td><a href="../specs/2026-11-27-scheduler-install-design.html">2026-11-27-scheduler-install-design.html</a></td></tr>
         <tr><th scope="row"><code>adoption</code></th><td><a href="../specs/2026-11-27-scheduler-adoption-design.html">2026-11-27-scheduler-adoption-design.html</a></td></tr>
       </tbody>
     </table>
@@ -219,9 +227,9 @@
         <tr><th scope="row"><code>src/flakes/log.ts</code>, <code>phase.ts</code></th><td>Read by the composer; the event type widens (S8). <code>ledger.ts</code>, <code>gh.ts</code>, <code>report.ts</code> excluded: they consume events unchanged.</td></tr>
         <tr><th scope="row"><code>src/git/change-set.ts</code></th><td>Read by the composer; <code>check</code> adds a second notes ref beside it.</td></tr>
         <tr><th scope="row"><code>src/git/merge.ts</code>, <code>version-only.ts</code></th><td>Excluded: not touched; <code>check</code> never merges.</td></tr>
-        <tr><th scope="row"><code>src/github/**</code></th><td>Excluded: <code>check</code> and the scheduler never post to GitHub.</td></tr>
+        <tr><th scope="row"><code>src/github/**</code></th><td><code>protect.ts</code> read by outline; <code>install</code> calls <code>runProtect</code> as it is. The rest excluded: <code>check</code> and the scheduler never post to GitHub.</td></tr>
         <tr><th scope="row"><code>src/timing/**</code></th><td>Excluded: <code>timing-check</code> runs only <code>git diff</code>.</td></tr>
-        <tr><th scope="row"><code>src/index.ts</code>, <code>package.json</code></th><td>Read by the composer; exports extended by <code>contracts</code>.</td></tr>
+        <tr><th scope="row"><code>src/index.ts</code>, <code>package.json</code></th><td>Read by the composer; exports extended by <code>contracts</code>. chreode's own scripts are not wrapped: it is not installed in its own <code>node_modules</code>.</td></tr>
         <tr><th scope="row"><code>test/**</code></th><td>Not read by the composer. An earlier survey reports that the signoff integration test isolates itself with <code>CHREODE_LOCK_PATH</code>; S7 keeps that variable working.</td></tr>
         <tr><th scope="row"><code>chreode.config.ts</code>, <code>vitest.config.ts</code></th><td>Read by the composer; changed by <code>adoption</code>.</td></tr>
         <tr><th scope="row"><code>.github/workflows/publish.yml</code></th><td>Read by the composer; unchanged, since nothing native is built.</td></tr>
@@ -251,9 +259,10 @@
         <tr><th scope="row">S9</th><td>runner</td><td>model commitment</td><td>Run planned steps through a session, with the rerun rule.</td><td><a href="#sec-if-s9">S9</a></td></tr>
         <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
         <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
-        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's decision for one shell command.</td><td><a href="#sec-if-s12">S12</a></td></tr>
+        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's answers: a decision per command, and session context.</td><td><a href="#sec-if-s12">S12</a></td></tr>
         <tr><th scope="row">S13</th><td>log</td><td>decomposition choice</td><td>Estimates of a unit's size and duration from history.</td><td><a href="#sec-if-s13">S13</a></td></tr>
         <tr><th scope="row">S14</th><td>jobs</td><td>model commitment</td><td>Submit a job, watch it, wait for it, cancel it.</td><td><a href="#sec-if-s14">S14</a></td></tr>
+        <tr><th scope="row">S15</th><td>install</td><td>decomposition choice</td><td>Wrap package scripts, install the hooks, set a repo up.</td><td><a href="#sec-if-s15">S15</a></td></tr>
       </tbody>
     </table>
 
@@ -854,7 +863,15 @@ export interface PolicyFile {
         <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
         <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
-        <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
+        <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+          <ul>
+            <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+            <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+            <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+            <li>The socket path is longer than 100 bytes.</li>
+          </ul>
+        </li>
+        <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
         <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
@@ -875,16 +892,35 @@ export interface PolicyFile {
   | { allow: true }
   | { allow: false; reason: string };
 
-export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;</code></pre>
-      <pre><code data-lang="sh"># .claude/settings.json PreToolUse hook for the Bash tool, in a consumer repo
-npx chreode hook</code></pre>
+export type ScriptAnalysis =
+  | { kind: 'clear' }
+  | { kind: 'mediated'; match: string; simple: boolean }
+  | { kind: 'unanalysable' };
+
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;
+export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;</code></pre>
+      <pre><code data-lang="sh"># the command of every chreode hook in a consumer repo's .claude/settings.json
+npx --no-install chreode hook</code></pre>
       <ul>
-        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints a <code>PreToolUse</code> permission decision as JSON on stdout. It always exits 0.</li>
+        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints its answer as JSON on stdout. It always exits 0.</li>
+        <li>It answers three hook events, told apart by the input's <code>hook_event_name</code>: <code>PreToolUse</code>, <code>SessionStart</code> and <code>SubagentStart</code>. For any other event it prints nothing.</li>
+        <li>For <code>PreToolUse</code> it prints a permission decision, by the rules below.</li>
+        <li>For <code>SessionStart</code> and <code>SubagentStart</code> it prints the text of <code>sessionContext(mediate)</code> as the event's <code>additionalContext</code>, so an agent knows the commands to use before it runs anything. It prints nothing when that text is null.</li>
+        <li><code>sessionContext</code> returns null for an empty <code>mediate</code> list. Otherwise it names each entry's <code>match</code> and <code>use</code>, then <code>chreode run</code>, <code>chreode check</code> and <code>chreode wait</code>. The hook spec gives the text.</li>
+        <li>A subagent gets the text through <code>SubagentStart</code>, because <code>SessionStart</code> is not documented to fire for subagents.</li>
+        <li><code>analyseScript</code> classifies the body of a package script for <code>wrap-scripts</code> (S15). It uses the same parser and the same program-finding rules as <code>decideCommand</code>.</li>
+        <li>It returns <code>mediated</code>, with the entry's <code>match</code>, when <code>decideCommand</code> would deny the body for matching an entry.</li>
+        <li>It returns <code>unanalysable</code> when <code>decideCommand</code> would deny the body for any other reason, and <code>clear</code> when it would allow it.</li>
+        <li>When any simple command in the body matches an entry, the answer is <code>mediated</code>, whatever else the body holds.</li>
+        <li><code>simple</code> is true when the whole body is one simple command with no leading variable assignment and no redirection.</li>
+        <li><code>simple</code> is false when the program follows <code>command</code>, <code>exec</code> or <code>time</code>. Those are shell words, and a wrapped script starts its command without a shell.</li>
         <li>A command is denied when any simple command in it invokes a <code>match</code>: directly, through a package runner such as <code>npx</code>, or behind a wrapper such as <code>timeout</code>. The hook spec lists both sets in full.</li>
         <li>When <code>chreode.config.ts</code> cannot be loaded, the hook allows, so an agent can repair the config.</li>
         <li>The denial reason names the matched command and its <code>use</code> text.</li>
         <li>A command chreode itself would mediate is allowed: anything whose program is <code>chreode</code>, and any <code>npm run</code> script not listed in <code>mediate</code>.</li>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
+        <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
         <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
@@ -1037,7 +1073,115 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
       </ul>
     </section>
-   </section>
+
+    <section id="sec-if-s15">
+      <h3>S15 Repo setup</h3>
+      <pre><code data-lang="ts">export const HOOK_COMMAND = 'npx --no-install chreode hook';
+export const HOOK_EVENTS = ['PreToolUse', 'SessionStart', 'SubagentStart'] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+export const LIFECYCLE_SCRIPTS = [
+  'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
+  'prepack', 'postpack', 'prepublishOnly', 'publish', 'postpublish', 'dependencies'
+] as const;
+
+export interface ScriptChange {
+  name: string;
+  from: string;
+  to: string;
+}
+
+export interface ScriptSkip {
+  name: string;
+  match: string | null;
+  reason: 'compound' | 'lifecycle' | 'unanalysable';
+}
+
+export interface WrapPlan {
+  scripts: Record&lt;string, unknown&gt;;
+  changes: ScriptChange[];
+  skipped: ScriptSkip[];
+}
+
+export function planWrap(
+  scripts: Readonly&lt;Record&lt;string, unknown&gt;&gt;,
+  mediate: readonly MediatedCommand[],
+  analyse: typeof analyseScript
+): WrapPlan;
+
+export interface HookPlan {
+  settings: Record&lt;string, unknown&gt;;
+  added: HookEvent[];
+}
+
+export function planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan;
+
+export interface WrapScriptsFlags {
+  dryRun?: boolean;
+  check?: boolean;
+  config?: string;
+}
+
+export interface HookInstallFlags {
+  dryRun?: boolean;
+}
+
+export interface InstallFlags {
+  dryRun?: boolean;
+  protect?: boolean;
+  repo?: string;
+  config?: string;
+}</code></pre>
+      <pre><code data-lang="json">{
+  "scripts": {
+    "typecheck": "chreode run --label typecheck -- tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "prettier --check . &amp;&amp; eslint ."
+  }
+}</code></pre>
+      <dl>
+        <dt><code>wrap-scripts</code></dt><dd>Rewrites the scripts of the repo's <code>package.json</code> so that a script running a mediated program goes through the queue.</dd>
+        <dt><code>hook install</code></dt><dd>Adds the chreode hooks to the repo's <code>.claude/settings.json</code>.</dd>
+        <dt><code>install</code></dt><dd>Sets a repo up in one command: <code>wrap-scripts</code>, <code>hook install</code>, then <code>protect</code>.</dd>
+      </dl>
+      <ul>
+        <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
+        <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
+        <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
+        <li>A mediated lifecycle script is skipped as <code>lifecycle</code>. npm runs those during install and publish, where chreode may not be installed.</li>
+        <li>A script the parser cannot analyse is skipped as <code>unanalysable</code>.</li>
+        <li>A script that is already wrapped is <code>clear</code>, because its program is <code>chreode</code>.</li>
+        <li>Running <code>wrap-scripts</code> twice changes nothing the second time.</li>
+        <li>A script whose value is not a string is never analysed and never changed.</li>
+        <li>A wrapped script run outside a grant is a job (S14): its command has no stdin and no terminal, and its output is copied by the watcher.</li>
+        <li>A program that is used interactively or in watch mode should therefore not be listed in <code>mediate</code>.</li>
+        <li>A wrapped script run inside a grant, such as a signoff step, runs its command in place and stays in the step's process group, so a step timeout still kills it.</li>
+        <li>A script that only calls other scripts is <code>clear</code>. The scripts it calls are wrapped on their own.</li>
+        <li>A script whose runner has a gate, such as <code>vitest</code>, is wrapped like any other when its program is listed in <code>mediate</code>. The gate inherits the grant of <code>chreode run</code>, so the run is queued once.</li>
+        <li><code>wrap-scripts</code> keeps the file's key order, indentation and final newline.</li>
+        <li>It writes the file only when a script changed.</li>
+        <li>It prints each change, and each skip with its reason.</li>
+        <li><code>--dry-run</code> prints the same and writes nothing.</li>
+        <li><code>--check</code> writes nothing and exits 1 when a script would change, so a repo can make it a signoff step.</li>
+        <li><code>wrap-scripts</code> exits 1 when <code>package.json</code> is missing or does not parse, or when the config cannot be loaded.</li>
+        <li><code>HOOK_COMMAND</code> uses <code>--no-install</code> so that npx never fetches a package of the same name from the registry.</li>
+        <li>In a checkout with no <code>node_modules</code> the hook command fails, which Claude Code treats as a non-blocking error: nothing is refused and no context is added until dependencies are installed.</li>
+        <li><code>hook install</code> adds one entry per event in <code>HOOK_EVENTS</code>, each running <code>HOOK_COMMAND</code>. The <code>PreToolUse</code> entry has the matcher <code>Bash</code>; the other two have none.</li>
+        <li>An event that already has a hook whose command contains <code>chreode hook</code> is left as it is.</li>
+        <li><code>hook install</code> creates the file when it is missing.</li>
+        <li>It keeps everything else in the file.</li>
+        <li>A file that does not parse, or whose <code>hooks</code> have the wrong shape, is left alone, and the command exits 1.</li>
+        <li><code>install</code> runs its three parts in order.</li>
+        <li>A part that fails does not stop the later ones.</li>
+        <li><code>install</code> exits 1 if any part failed.</li>
+        <li><code>--no-protect</code> skips the third part. <code>--dry-run</code> is passed to all three.</li>
+        <li><code>install</code> then reports two things without changing them: each vitest or Playwright config in the repo root that has no gate, and an empty <code>mediate</code> list.</li>
+        <li>None of the three commands commits or stages a file.</li>
+        <li>None of them contacts the scheduler.</li>
+      </ul>
+    </section>
+  </section>
 
   <section id="sec-commands">
     <h2>Commands</h2>
@@ -1051,7 +1195,10 @@ chreode status [--json]
 chreode scheduler report [--since &lt;duration&gt;] [--json]
 chreode scheduler replay --policy &lt;name&gt; [--params &lt;file&gt;] [--since &lt;duration&gt;]
 chreode scheduler stop
-chreode hook</code></pre>
+chreode hook
+chreode hook install [--dry-run]
+chreode wrap-scripts [--dry-run] [--check] [--config &lt;path&gt;]
+chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config &lt;path&gt;]</code></pre>
     <p>A duration is a whole number followed by <code>s</code>, <code>m</code>, <code>h</code> or <code>d</code>.</p>
     <section id="sec-cmd-jobs">
       <h3>Jobs and delivery</h3>
@@ -1107,6 +1254,17 @@ chreode hook</code></pre>
         <li><code>stop</code> sends <code>SIGTERM</code> to a running scheduler.</li>
       </ul>
     </section>
+    <section id="sec-cmd-install">
+      <h3><code>install</code>, <code>wrap-scripts</code> and <code>hook install</code></h3>
+      <p>The partner asked for these so that setting a repo up is one command, and so that agents are told the right commands instead of learning them from a refusal.</p>
+      <ul>
+        <li>An agent learns the commands three ways, in this order: the text <code>chreode hook</code> adds when its session or subagent starts; the scripts of <code>package.json</code>, which already go through the queue; and the refusal, when it types a mediated program anyway.</li>
+        <li><code>wrap-scripts</code> makes the second of these true. Without it, the hook would send an agent from <code>tsc</code> to <code>npm run typecheck</code>, which runs <code>tsc</code> outside the queue.</li>
+        <li>A wrapped script also covers a person at a terminal and any tool that is not Claude Code.</li>
+        <li>S15 holds the rules of all three commands.</li>
+        <li><code>protect</code> changes settings on GitHub. <code>install</code> runs it last, and <code>--no-protect</code> leaves it out.</li>
+      </ul>
+    </section>
   </section>
 
   <section id="sec-policy-v1">
@@ -1146,7 +1304,7 @@ chreode hook</code></pre>
     <h2>Contracts</h2>
     <p>The <code>contracts</code> spec turns the interface table into code. One operator builds it and it lands before anything else.</p>
     <ul>
-      <li><code>src/scheduler/contract/</code> holds every type and constant in S1 to S14, exactly as written above.</li>
+      <li><code>src/scheduler/contract/</code> holds every type and constant in S1 to S15, exactly as written above.</li>
       <li>Each function named in a row exists in the module its owner will fill, with a body that throws <code>not implemented</code>.</li>
       <li><code>src/scheduler/contract/fakes.ts</code> holds an in-memory <code>Session</code>, <code>Probe</code>, <code>LogWriter</code>, <code>History</code>, <code>Policy</code> and job store for other units' tests.</li>
       <li>The CLI command table gains every command in <a href="#sec-commands">Commands</a>, each calling its owner's stub.</li>
@@ -1166,6 +1324,7 @@ chreode hook</code></pre>
       <li><code>schedulerPaths</code>, <code>repoId</code>, <code>variantOf</code>, <code>describeWait</code>, <code>parseDuration</code> and the <code>ENV</code> names are implemented, not stubbed.</li>
       <li><code>repoConfigLoader</code> moves out of <code>src/cli.ts</code> into <code>src/config/repo.ts</code> and is exported, so command modules can load the config.</li>
       <li>The <code>test</code> script builds first, so chreode's own vitest config can import the built gate.</li>
+      <li>chreode's own scripts are not wrapped. Inside its own repo the <code>chreode</code> program exists only after a build, and the build is one of the scripts.</li>
       <li><code>package.json</code> gains the <code>./gate</code> export, and <code>src/index.ts</code> exports the new config types.</li>
     </ul>
   </section>
@@ -1189,6 +1348,7 @@ chreode hook</code></pre>
         <tr><th scope="row">commands</th><td><code>src/check/**</code>, <code>src/run-command/**</code>, <code>src/status/**</code>, <code>src/signoff/command.ts</code>, <code>src/git/check-note.ts</code></td></tr>
         <tr><th scope="row">telemetry</th><td><code>src/reporters/**</code>, <code>src/telemetry/**</code></td></tr>
         <tr><th scope="row">hook</th><td><code>src/hook/**</code></td></tr>
+        <tr><th scope="row">install</th><td><code>src/install/**</code></td></tr>
         <tr><th scope="row">adoption</th><td><code>vitest.config.ts</code>, <code>chreode.config.ts</code>, <code>test/integration/**</code>, <code>test/fixtures/scheduler/**</code>, <code>README.md</code>, <code>docs/scheduler.md</code>, <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code></td></tr>
       </tbody>
     </table>
@@ -1236,7 +1396,9 @@ chreode hook</code></pre>
       <li>Allocating ports or databases. <code>holds</code> keeps colliding units apart; it does not give each its own port.</li>
       <li>Native code, including a native probe.</li>
       <li>More than one machine.</li>
-      <li>Installing the hook into a consumer's <code>.claude/settings.json</code>. The guide gives the snippet.</li>
+      <li>Adding the gate line to a consumer's vitest or Playwright config. <code>install</code> reports a config that lacks it; a person adds it.</li>
+      <li>Rewriting a mediated command inside the hook so that it runs through the queue unasked. The agent's record of what it ran would be wrong, and an approving rewrite skips the user's permission prompt.</li>
+      <li>Wrapping a compound script by splitting it. <code>wrap-scripts</code> names the script and leaves the split to a person.</li>
       <li>Changes to sfhousing, planafoot or uptodate. They adopt the gate, <code>holds</code> and <code>mediate</code> afterwards.</li>
       <li>Writing into an agent session from chreode, by inbox socket, delivery agent or resume. Measured in this session: a subagent's commands inherit the parent session's socket and id and nothing that names the subagent.</li>
       <li>A feed of job events, a requester tag, and any launcher that would relay results into agents.</li>
@@ -1266,6 +1428,9 @@ chreode hook</code></pre>
         <tr><th scope="row">Core spec</th><td>Hard timeout kills the step's process group.</td><td>Unchanged; the clock starts when the step starts, after any wait (S9).</td></tr>
         <tr><th scope="row">Core spec</th><td>Remote or multi-machine execution is a non-goal.</td><td><a href="#sec-out-of-scope">Out of scope</a></td></tr>
         <tr><th scope="row">Partner</th><td>Every agent's test runs are mediated by chreode.</td><td>S7 gate, S12 hook, S10 <code>mediate</code></td></tr>
+        <tr><th scope="row">Partner</th><td>A session is told the commands to use, so it is not redirected after an erroneous run.</td><td>S12 <code>sessionContext</code>, for sessions and subagents</td></tr>
+        <tr><th scope="row">Partner</th><td>Package scripts go through the queue, and <code>chreode wrap-scripts</code> edits <code>package.json</code> to make them.</td><td>S15 <code>planWrap</code>, <a href="#sec-cmd-install">wrap-scripts</a></td></tr>
+        <tr><th scope="row">Partner</th><td><code>chreode install</code> does wrap-scripts, the hook and protect.</td><td>S15, <a href="#sec-cmd-install">install</a></td></tr>
         <tr><th scope="row">Partner</th><td>Full suites in arrival order; small runs where they fit.</td><td>S2 arrival rule, <a href="#sec-policy-v1">fit-fifo</a></td></tr>
         <tr><th scope="row">Partner</th><td>Sensitive to memory and CPU load, including <code>kernel_task</code>.</td><td>S4, <a href="#sec-policy-v1">fit-fifo</a> brakes</td></tr>
         <tr><th scope="row">Partner</th><td>A novel test's load cannot be predicted.</td><td>S13 null estimate, <code>unknownBytes</code></td></tr>
@@ -1290,7 +1455,7 @@ chreode hook</code></pre>
     <h2>Commitment layering</h2>
     <ul>
       <li><strong>Model commitments</strong> come from the partner or issue 17. Changing them needs the partner: S3 (a swappable, pure policy), S4 (the signals read, including <code>kernel_task</code>), S5 (every decision and outcome logged), S7 (direct runs are gated where the runner loads its config), S8 (records from inside suites), S9 (the rerun rule and its flake), S14 (a job outlives the command that submitted it, and a command returns a result or a pending notice).</li>
-      <li><strong>Decomposition choices</strong> are the composer's and may be adjusted during the build: S1, S2, S6, S10, S11, S12, S13, the <code>fit-fifo</code> defaults, and every file path.</li>
+      <li><strong>Decomposition choices</strong> are the composer's and may be adjusted during the build: S1, S2, S6, S10, S11, S12, S13, S15, the <code>fit-fifo</code> defaults, and every file path.</li>
     </ul>
     <p>These parts of the design are the composer's calls, not things the partner asked for by name:</p>
     <ul>
@@ -1310,6 +1475,13 @@ chreode hook</code></pre>
       <li>A very short unit that was never sampled is assumed to peak at 256 MiB.</li>
       <li>Only Ctrl-C at a terminal cancels a job.</li>
       <li>Scheduler tuning lives in a per-machine <code>policy.json</code>, not in the repo config.</li>
+      <li>With <code>CI</code> set and no <code>CHREODE_SCHEDULER_DIR</code>, there is no scheduler and no job, so hosted runners behave as they do today. The partner agreed to this.</li>
+      <li>A wrapped script is a job, so it has no terminal. Programs used interactively are left out of <code>mediate</code>.</li>
+      <li>Installing the hook is its own command, <code>chreode hook install</code>, because <code>chreode hook</code> is what the hook itself runs.</li>
+      <li><code>wrap-scripts</code> wraps only a script that is one plain command. It reports a compound or lifecycle script and leaves it.</li>
+      <li>A <code>mediate</code> entry that names a script is not used by <code>wrap-scripts</code>.</li>
+      <li><code>install</code> carries on past a failed part, never commits, and does not edit runner configs.</li>
+      <li>chreode's own repo wraps none of its scripts and mediates only <code>vitest</code>.</li>
     </ul>
   </section>
 </article>

@@ -1,7 +1,7 @@
 <article>
   <header>
     <h1>Mediation hook</h1>
-    <p>A Claude Code PreToolUse hook that denies configured heavy commands typed directly.</p>
+    <p>The chreode hook command: it tells a starting session which commands to use, and denies configured heavy commands typed directly.</p>
   </header>
 
   <section id="sec-source">
@@ -20,7 +20,10 @@
     <ul>
       <li><code>decideCommand</code>, a pure function over a command string and the repo's <code>mediate</code> list.</li>
       <li><code>hookCommand</code>, the <code>chreode hook</code> entry that reads and writes the hook's JSON.</li>
+      <li><code>sessionContext</code>, the text a starting session or subagent is given.</li>
+      <li><code>analyseScript</code>, which classifies a package script for the <code>install</code> unit.</li>
     </ul>
+    <p><code>chreode hook install</code> is not here. It belongs to the <code>install</code> unit.</p>
     <p>It breaks a habit. It does not try to stop an agent that is working around it.</p>
   </section>
 
@@ -42,7 +45,11 @@ export const hookCommand: CommandFn&lt;Record&lt;string, never&gt;, HookDeps&gt;
   }
 }</code></pre>
     <ul>
-      <li>The input is the hook JSON on stdin. The command is its <code>tool_input.command</code>.</li>
+      <li>The input is the hook JSON on stdin. Its <code>hook_event_name</code> selects what <code>hookCommand</code> does.</li>
+      <li><code>SessionStart</code> and <code>SubagentStart</code> are answered as <a href="#sec-context">Session context</a> describes.</li>
+      <li>For any other event name, <code>hookCommand</code> writes nothing.</li>
+      <li>An input with no event name is treated as <code>PreToolUse</code>. The rest of this section is about that event.</li>
+      <li>The command is the input's <code>tool_input.command</code>.</li>
       <li>To allow, <code>hookCommand</code> writes nothing.</li>
       <li>To deny, it writes the object above with its reason.</li>
       <li>It always returns 0. A non-zero exit would be treated as a non-blocking error and switch the guard off.</li>
@@ -51,6 +58,49 @@ export const hookCommand: CommandFn&lt;Record&lt;string, never&gt;, HookDeps&gt;
       <li>The default <code>loadMediate</code> loads <code>chreode.config.ts</code> through <code>repoConfigLoader</code> and returns its <code>mediate</code> list.</li>
       <li>If the config cannot be loaded, the hook allows: an agent must be able to repair a broken config.</li>
       <li>Any exception after the config loaded results in a denial whose reason says the hook failed, with the error message.</li>
+    </ul>
+  </section>
+
+  <section id="sec-context">
+    <h2>Session context</h2>
+    <pre><code data-lang="text">[chreode] Heavy commands in this repo run through chreode's test queue, so the machine is not overloaded.
+Instead of `tsc`, use: npm run typecheck
+Instead of `vitest`, use: npm run test:unit -- &lt;files&gt;
+For any other heavy command, use: npx chreode run -- &lt;command&gt;
+To run the steps your changes need without pushing, use: npx chreode check
+If a run says its result is pending, it names a `chreode wait &lt;job&gt;` command. Run that to get the result.</code></pre>
+    <pre><code data-lang="json">{
+  "hookSpecificOutput": {
+    "hookEventName": "SubagentStart",
+    "additionalContext": "[chreode] Heavy commands in this repo run through ..."
+  }
+}</code></pre>
+    <ul>
+      <li><code>sessionContext</code> returns null for an empty list.</li>
+      <li>Otherwise it returns the lines above joined with newlines: the first line, one "Instead of" line per entry in list order, then the last three lines.</li>
+      <li>For <code>SessionStart</code> and <code>SubagentStart</code>, <code>hookCommand</code> loads <code>mediate</code> and writes the object above, with the event's own name and the text.</li>
+      <li>It writes nothing when the text is null, when the config cannot be loaded, or when anything throws.</li>
+      <li><code>CHREODE_GRANT</code> has no effect on these two events.</li>
+      <li>The same text is given on every <code>SessionStart</code> source, so it returns after a compaction.</li>
+    </ul>
+  </section>
+
+  <section id="sec-analyse">
+    <h2>Analysing a script</h2>
+    <ol>
+      <li>If <code>mediate</code> is empty, return <code>clear</code>.</li>
+      <li>Decide the body exactly as <code>decideCommand</code> does.</li>
+      <li>If it is allowed, return <code>clear</code>.</li>
+      <li>If any simple command in it matches an entry, return <code>mediated</code> with the <code>match</code> of the first such command in source order. This holds even when another part of the body hides what it runs.</li>
+      <li>Otherwise return <code>unanalysable</code>.</li>
+    </ol>
+    <ul>
+      <li><code>simple</code> is true when the parsed body is a single simple command, with no <code>;</code>, <code>&amp;&amp;</code>, <code>||</code>, pipe, subshell, group or control structure around it.</li>
+      <li>It is false when the command has a leading variable assignment or any redirection.</li>
+      <li>It is false when the match was found inside a command substitution or a shell's <code>-c</code> argument.</li>
+      <li>It is false when the program follows the wrapper <code>command</code>, <code>exec</code> or <code>time</code>.</li>
+      <li>Any other wrapper, or a runner, in front of the program does not make it false. <code>npx tsc</code> and <code>timeout 60 tsc</code> are simple.</li>
+      <li><code>decideCommand</code> and <code>analyseScript</code> share one walk over the parsed command; neither builds on the other's reason text.</li>
     </ul>
   </section>
 
@@ -120,6 +170,10 @@ const MANAGER_COMMANDS = [
       <li>An unparseable command, and one nested past the limit.</li>
       <li>A mediated word that appears only as an argument, such as <code>grep vitest package.json</code>, is allowed.</li>
       <li><code>hookCommand</code>: each allow case, a denial's exact JSON, a config that fails to load, an exception after loading.</li>
+      <li><code>sessionContext</code>: an empty list, one entry, several entries in order.</li>
+      <li><code>hookCommand</code> for <code>SessionStart</code> and <code>SubagentStart</code>: the exact JSON, an empty list, a config that fails to load, and <code>CHREODE_GRANT</code> set.</li>
+      <li><code>analyseScript</code> as a table: a plain mediated command, one behind <code>npx</code>, an already wrapped script, a script that calls another script, each compound form, a leading assignment, a redirection, a match inside a substitution, an unparseable body, an empty list.</li>
+      <li><code>analyseScript</code>: <code>exec tsc</code> and <code>time tsc</code> are mediated and not simple; <code>tsc; eval x</code> is mediated.</li>
     </ul>
   </section>
 
@@ -131,7 +185,7 @@ const MANAGER_COMMANDS = [
         <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's decision for one shell command.</td><td><a href="#sec-if-s12">S12</a></td></tr>
+        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's answers: a decision per command, and session context.</td><td><a href="#sec-if-s12">S12</a></td></tr>
         <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
         <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
       </tbody>
@@ -143,16 +197,35 @@ const MANAGER_COMMANDS = [
   | { allow: true }
   | { allow: false; reason: string };
 
-export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;</code></pre>
-      <pre><code data-lang="sh"># .claude/settings.json PreToolUse hook for the Bash tool, in a consumer repo
-npx chreode hook</code></pre>
+export type ScriptAnalysis =
+  | { kind: 'clear' }
+  | { kind: 'mediated'; match: string; simple: boolean }
+  | { kind: 'unanalysable' };
+
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;
+export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;</code></pre>
+      <pre><code data-lang="sh"># the command of every chreode hook in a consumer repo's .claude/settings.json
+npx --no-install chreode hook</code></pre>
       <ul>
-        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints a <code>PreToolUse</code> permission decision as JSON on stdout. It always exits 0.</li>
+        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints its answer as JSON on stdout. It always exits 0.</li>
+        <li>It answers three hook events, told apart by the input's <code>hook_event_name</code>: <code>PreToolUse</code>, <code>SessionStart</code> and <code>SubagentStart</code>. For any other event it prints nothing.</li>
+        <li>For <code>PreToolUse</code> it prints a permission decision, by the rules below.</li>
+        <li>For <code>SessionStart</code> and <code>SubagentStart</code> it prints the text of <code>sessionContext(mediate)</code> as the event's <code>additionalContext</code>, so an agent knows the commands to use before it runs anything. It prints nothing when that text is null.</li>
+        <li><code>sessionContext</code> returns null for an empty <code>mediate</code> list. Otherwise it names each entry's <code>match</code> and <code>use</code>, then <code>chreode run</code>, <code>chreode check</code> and <code>chreode wait</code>. The hook spec gives the text.</li>
+        <li>A subagent gets the text through <code>SubagentStart</code>, because <code>SessionStart</code> is not documented to fire for subagents.</li>
+        <li><code>analyseScript</code> classifies the body of a package script for <code>wrap-scripts</code> (S15). It uses the same parser and the same program-finding rules as <code>decideCommand</code>.</li>
+        <li>It returns <code>mediated</code>, with the entry's <code>match</code>, when <code>decideCommand</code> would deny the body for matching an entry.</li>
+        <li>It returns <code>unanalysable</code> when <code>decideCommand</code> would deny the body for any other reason, and <code>clear</code> when it would allow it.</li>
+        <li>When any simple command in the body matches an entry, the answer is <code>mediated</code>, whatever else the body holds.</li>
+        <li><code>simple</code> is true when the whole body is one simple command with no leading variable assignment and no redirection.</li>
+        <li><code>simple</code> is false when the program follows <code>command</code>, <code>exec</code> or <code>time</code>. Those are shell words, and a wrapped script starts its command without a shell.</li>
         <li>A command is denied when any simple command in it invokes a <code>match</code>: directly, through a package runner such as <code>npx</code>, or behind a wrapper such as <code>timeout</code>. The hook spec lists both sets in full.</li>
         <li>When <code>chreode.config.ts</code> cannot be loaded, the hook allows, so an agent can repair the config.</li>
         <li>The denial reason names the matched command and its <code>use</code> text.</li>
         <li>A command chreode itself would mediate is allowed: anything whose program is <code>chreode</code>, and any <code>npm run</code> script not listed in <code>mediate</code>.</li>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
+        <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
         <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
