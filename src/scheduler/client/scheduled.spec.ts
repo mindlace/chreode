@@ -253,6 +253,63 @@ describe('scheduled session', () => {
     expect(conn.closedByClient).toBe(true);
   });
 
+  const cancelOf = { type: 'cancel', requestId: 'r1' };
+
+  it('close sends cancel with a first want pending', async () => {
+    const { session, conn } = await open();
+    void session.acquire(0).catch(() => {});
+    await flush();
+    await session.close();
+    expect(conn.received.filter((m) => m.type === 'cancel')).toEqual([cancelOf]);
+    expect(conn.closedByClient).toBe(true);
+  });
+
+  it('close sends cancel with units not yet released', async () => {
+    const { session, conn, grant } = await granted();
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'released', grantId: 'g1', coRan: false });
+    await releasing;
+    await session.close();
+    expect(conn.received.filter((m) => m.type === 'cancel')).toEqual([cancelOf]);
+    expect(conn.closedByClient).toBe(true);
+  });
+
+  it('close sends no cancel once the last unit is released and nothing is pending or held', async () => {
+    const { session, conn, grant } = await granted({}, 1);
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'released', grantId: 'g1', coRan: false });
+    await releasing;
+    await session.close();
+    expect(conn.received.filter((m) => m.type === 'cancel')).toEqual([]);
+    expect(conn.closedByClient).toBe(true);
+  });
+
+  it('close sends cancel while the rerun want of the last unit is pending', async () => {
+    const { session, conn, grant } = await granted({}, 1);
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'released', grantId: 'g1', coRan: false });
+    await releasing;
+    void session.acquire(1, { attempt: 2 }).catch(() => {});
+    await flush();
+    await session.close();
+    expect(conn.received.filter((m) => m.type === 'cancel')).toEqual([cancelOf]);
+    expect(conn.closedByClient).toBe(true);
+  });
+
+  it('close sends cancel while the rerun grant of the last unit is held', async () => {
+    const { session, conn, grant } = await granted({}, 1);
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'released', grantId: 'g1', coRan: false });
+    await releasing;
+    const rerunning = session.acquire(1, { attempt: 2 });
+    await flush();
+    conn.send(grantFor(1, { grantId: 'g2', attempt: 2 }));
+    await rerunning;
+    await session.close();
+    expect(conn.received.filter((m) => m.type === 'cancel')).toEqual([cancelOf]);
+    expect(conn.closedByClient).toBe(true);
+  });
+
   it('close is safe twice', async () => {
     const { session, conn } = await open();
     await session.close();

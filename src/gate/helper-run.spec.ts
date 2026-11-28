@@ -6,8 +6,10 @@ import {
   flush,
   manualClock,
   testDeps,
+  WELCOME,
   type FakeScheduler,
-  type ManualClock
+  type ManualClock,
+  type TestDeps
 } from '../scheduler/client/fake-scheduler.js';
 import { runHelper, type HelperDeps } from './helper-run.js';
 import type { GateRequest } from './protocol.js';
@@ -35,7 +37,7 @@ describe('runHelper', () => {
   let out: string[];
   let err: string[];
   let asked: string[];
-  let deps: HelperDeps;
+  let deps: HelperDeps & Pick<TestDeps, 'logs'>;
   beforeEach(() => {
     sched = fakeScheduler();
     clock = manualClock();
@@ -154,6 +156,26 @@ describe('runHelper', () => {
     expect(out).toEqual([]);
   });
 
+  it('writes the retiring line to stderr once, and nothing to stdout until the grant', async () => {
+    let hellos = 0;
+    sched.respond = (message, conn) => {
+      if (message.type !== 'hello') return;
+      hellos++;
+      conn.send(hellos <= 2 ? { type: 'retiring' } : WELCOME);
+    };
+    const running = runHelper(request, deps);
+    await flush();
+    await clock.advance(4_000);
+    expect(hellos).toBe(3);
+    expect(err).toEqual(['[chreode] waiting for an older scheduler to finish its work']);
+    expect(out).toEqual([]);
+    expect(deps.logs).toEqual([]);
+    sched.last().send(grant);
+    expect(await running).toBe(0);
+    expect(out).toEqual(['{"grantId":"g1","telemetryPath":"/tmp/s/telemetry/g1.jsonl"}']);
+    expect(err).toEqual(['[chreode] waiting for an older scheduler to finish its work']);
+  });
+
   it('exits timedOut when the scheduler is still retiring after an hour', async () => {
     sched.respond = (message, conn) => {
       if (message.type === 'hello') conn.send({ type: 'retiring' });
@@ -162,6 +184,9 @@ describe('runHelper', () => {
     await flush();
     await clock.advance(3_600_000);
     expect(await running).toBe(3);
-    expect([out, err]).toEqual([[], []]);
+    expect([out, err]).toEqual([
+      [],
+      ['[chreode] waiting for an older scheduler to finish its work']
+    ]);
   });
 });

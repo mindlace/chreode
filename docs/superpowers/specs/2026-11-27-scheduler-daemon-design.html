@@ -246,6 +246,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>Stopping logs <code>scheduler-stop</code>, closes every connection, closes the server, removes the socket file, closes the log and releases the leadership lock, in that order. The first two are the core's part; the shell does the other four.</li>
       <li>The shell awaits <code>Core.stopped</code> from the moment it has a core. When it resolves, the shell does its four parts and <code>startDaemon</code> resolves 0. This is the one path by which a running scheduler exits, whichever reason stopped it.</li>
       <li>When the shell closes the server it destroys every client socket that is still open. A client that never closes its end therefore cannot keep the scheduler's process alive after it has stopped.</li>
+      <li>In step 7 the shell calls <code>loadHistory</code> and hands what it returns to <code>ready</code>, with no guard around the call and no history of its own to put in its place. The log unit's <code>loadHistory</code> does not throw (S13): a log it cannot read gives an empty history, which still observes, so the scheduler starts and its estimates form from the current run.</li>
+      <li>A <code>loadHistory</code> that throws all the same, as an injected one can, is a throw in step 7 like one from <code>ready</code>, and fails the start as the next rule says.</li>
       <li>If step 5, 6 or 7 throws, the shell closes the server, removes the socket file, closes the log if it was opened, releases the leadership lock, prints one <code>[chreode]</code> line with the error's message, and <code>startDaemon</code> resolves 1.</li>
     </ul>
   </section>
@@ -281,6 +283,7 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>One test of the shell with a real socket in a temporary <code>CHREODE_SCHEDULER_DIR</code> and fakes for the five owner modules: connect, <code>hello</code>, <code>status</code>, stop.</li>
       <li>A shell behaviour that exists only once the server listens has a real-socket test of its own, under the same conditions: <code>startDaemon</code> called in the test's process, a temporary <code>CHREODE_SCHEDULER_DIR</code>, fakes for the five owner modules, no timed wait and no raised limit.</li>
       <li>There are two such tests: a client socket that stays open after the core stops is destroyed and <code>startDaemon</code> still resolves; a start-up step that throws after the server listens leaves no socket file and no held lock, prints one line and resolves 1.</li>
+      <li>The start-up step that throws is tried two ways: a <code>loadHistory</code> that throws, and a <code>ready</code> that throws. Each is a failed start.</li>
       <li>Everything that can be tested against the core is tested there, not through a socket.</li>
     </ul>
   </section>
@@ -722,6 +725,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
         <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
         <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
         <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+        <li><code>loadHistory</code> never throws. A log directory or file it cannot read, and a line that does not hold a complete record, add nothing to the history. Its callers put no guard around it.</li>
         <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
       </ul>
     </section>

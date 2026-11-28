@@ -413,6 +413,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
         <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
         <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
         <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+        <li><code>loadHistory</code> never throws. A log directory or file it cannot read, and a line that does not hold a complete record, add nothing to the history. Its callers put no guard around it.</li>
         <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
       </ul>
     </section>

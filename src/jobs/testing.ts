@@ -151,11 +151,18 @@ export interface Harness {
   ids: string[];
   spawned: { id: string; spec: JobSpec; outputFd: number; pid: number }[];
   alive: Set<number>;
+  /** The start time the default startOf gives for each pid; a pid not here gives null. */
+  starts: Map<number, number>;
+  /** The pid of each call of the default startOf, in order. */
+  startCalls: number[];
   killed: { pid: number; signal: NodeJS.Signals }[];
   lock: { paths: string[]; held: boolean };
   sigterm: { fire(): void; listeners(): number };
-  /** Writes a job directory with this record, an empty output.log and, when given, runner.pid. */
-  put(over: Partial<JobRecord> & { id: string }, pidFile?: string): JobRecord;
+  /**
+   * Writes a job directory with this record, an empty output.log and, when given, runner.pid
+   * and runner.start.
+   */
+  put(over: Partial<JobRecord> & { id: string }, pidFile?: string, startFile?: string): JobRecord;
   /** Appends bytes to the job's output.log. */
   append(id: string, data: string | Buffer): void;
 }
@@ -196,6 +203,8 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
   const ids: string[] = [];
   const spawned: Harness['spawned'] = [];
   const alive = new Set<number>();
+  const starts = new Map<number, number>();
+  const startCalls: number[] = [];
   const killed: Harness['killed'] = [];
   const lock: Harness['lock'] = { paths: [], held: false };
   const listeners = new Set<() => void>();
@@ -230,6 +239,10 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
       }
     }),
     pidAlive: (pid) => alive.has(pid),
+    startOf: (pid) => {
+      startCalls.push(pid);
+      return starts.get(pid) ?? null;
+    },
     kill: (pid, signal) => {
       killed.push({ pid, signal });
       if (signal === 'SIGKILL') alive.delete(pid);
@@ -261,6 +274,8 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
     ids,
     spawned,
     alive,
+    starts,
+    startCalls,
     killed,
     lock,
     sigterm: {
@@ -269,7 +284,7 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
       },
       listeners: () => listeners.size
     },
-    put(o, pidFile) {
+    put(o, pidFile, startFile) {
       const rec = record(o);
       const dir = dirOf(rec.id);
       mem.dirs.add(dir);
@@ -277,6 +292,9 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
       mem.files.set(path.join(dir, 'job.json'), Buffer.from(JSON.stringify(rec)));
       mem.files.set(path.join(dir, 'output.log'), Buffer.alloc(0));
       if (pidFile !== undefined) mem.files.set(path.join(dir, 'runner.pid'), Buffer.from(pidFile));
+      if (startFile !== undefined) {
+        mem.files.set(path.join(dir, 'runner.start'), Buffer.from(startFile));
+      }
       return rec;
     },
     append(id, data) {
