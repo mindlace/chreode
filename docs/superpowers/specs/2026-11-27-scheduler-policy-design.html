@@ -39,6 +39,10 @@
     <ul>
       <li><code>defaults</code> holds exactly these eight names and values.</li>
       <li>The policy is the one place a default is applied: a parameter missing from <code>input.params</code> takes its default.</li>
+      <li>A parameter that is present with a value that is not a finite number takes its default too. <code>null</code>, a string, a boolean, <code>NaN</code> and an infinity are all such values.</li>
+      <li><code>policy.json</code> is written by hand and nothing checks its values before they reach the policy, so the policy never computes with one that is not a number.</li>
+      <li>A finite number is used as given, whatever its size or sign. A limit that should never be reached is written as a large number.</li>
+      <li>A name in <code>input.params</code> that is not one of the eight is ignored.</li>
       <li>The policy's <code>name</code> is <code>fit-fifo</code> and its <code>version</code> is 1.</li>
     </ul>
   </section>
@@ -123,6 +127,7 @@
       <li>Live size above the estimate reduces the room.</li>
       <li><code>maxRunning</code> 0 derives from the cores; a set value overrides it.</li>
       <li>An empty <code>params</code> object gives the same decisions as the defaults passed explicitly.</li>
+      <li>A parameter given as <code>null</code>, as a string, as <code>NaN</code> and as an infinity takes its default each time, and a finite number beside it is still used as given.</li>
       <li>Purity: calling <code>decide</code> twice with the same input gives deeply equal results, and the input is not mutated.</li>
     </ul>
   </section>
