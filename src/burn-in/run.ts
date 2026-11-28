@@ -1,6 +1,9 @@
 import { statSync } from 'node:fs';
 import type { ResolvedBurnIn } from '../config/types.js';
-import { defaultExec, defaultRun, type Exec, type Run } from '../run/exec.js';
+import { defaultExec, runShell, type Exec } from '../run/exec.js';
+import { withGrant } from '../run/granted.js';
+import { openSession } from '../scheduler/client/index.js';
+import { repoId, type RequestSpec, type Session } from '../scheduler/contract/index.js';
 import {
   BurnInError,
   burnInCandidates,
@@ -12,7 +15,11 @@ import {
 export interface BurnInDeps {
   exec: Exec;
   /** Inherited stdio: the test runners' own output streams through. */
-  run: Run;
+  runShell: typeof runShell;
+  openSession: (request: Pick<RequestSpec, 'origin' | 'units'>) => Promise<Session>;
+  repo: () => string;
+  cwd: () => string;
+  now: () => number;
   mtime: (path: string) => number | null;
   log: (m: string) => void;
 }
@@ -30,14 +37,18 @@ function mtimeOf(path: string): number | null {
  * first failure exits 1. All of chreode's own output goes to stdout: this runs inside a
  * policed signoff step.
  */
-export function runBurnIn(
+export async function runBurnIn(
   config: ResolvedBurnIn | null,
   range: { base: string; head: string },
   overrides: Partial<BurnInDeps> = {}
-): number {
+): Promise<number> {
   const d: BurnInDeps = {
     exec: defaultExec,
-    run: (command) => defaultRun(command),
+    runShell,
+    openSession,
+    repo: () => repoId(defaultExec),
+    cwd: () => process.cwd(),
+    now: Date.now,
     mtime: mtimeOf,
     log: (m) => console.log(m),
     ...overrides
@@ -73,19 +84,42 @@ export function runBurnIn(
     d.log(`[chreode] burn-in: over the ${config.maxFiles}-file cap, NOT burned in:`);
     for (const file of plan.skipped) d.log(`  ${file}`);
   }
-  for (const c of commands) {
-    d.log(`[chreode] burn-in (${c.runner}): ${c.command}`);
-    try {
-      d.run(c.command);
-    } catch {
-      d.log(
-        `\n[chreode] burn-in FAILED (${c.runner}): ${c.files.join(' ')}\n` +
-          `[chreode] command: ${c.command}\n` +
-          `[chreode] A test that flakes at birth flakes forever: fix it before it lands.`
-      );
-      return 1;
-    }
+  const ran = await withGrant(
+    {
+      origin: 'burn-in',
+      unit: {
+        key: { repo: d.repo(), label: 'burn-in', variant: '' },
+        cwd: d.cwd(),
+        command: commands.map((c) => c.command).join(' && '),
+        holds: []
+      }
+    },
+    process.env,
+    async (run) => {
+      for (const c of commands) {
+        d.log(`[chreode] burn-in (${c.runner}): ${c.command}`);
+        try {
+          await run(c.command);
+        } catch {
+          d.log(
+            `\n[chreode] burn-in FAILED (${c.runner}): ${c.files.join(' ')}\n` +
+              `[chreode] command: ${c.command}\n` +
+              `[chreode] A test that flakes at birth flakes forever: fix it before it lands.`
+          );
+          return 1;
+        }
+      }
+      d.log('[chreode] burn-in: every changed test file survived');
+      return 0;
+    },
+    d
+  );
+  if (ran.kind === 'refused') {
+    d.log(
+      `[chreode] burn-in: ${ran.error instanceof Error ? ran.error.message : String(ran.error)}`
+    );
+    return 1;
   }
-  d.log('[chreode] burn-in: every changed test file survived');
-  return 0;
+  if (ran.kind === 'rejected') throw ran.error;
+  return ran.value;
 }

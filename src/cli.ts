@@ -256,23 +256,31 @@ export function buildProgram(
 
 const RUN_FORM = 'chreode run [options] -- <command...>';
 
+const HELP = ['--help', '-h'];
+
 /**
- * Whether the words after `run` hold a `--` with only `run`'s own options before it. Commander
- * drops the `--`, so this is checked on the raw words, walking them as commander reads options.
+ * How `main` takes the words after `run`, checked on the raw words because commander drops the
+ * `--`. `help`: a `--help` or `-h` before the first `--` (anywhere, with no `--`), even where an
+ * option's value should be; `main` then gives the program `run --help`. `ok`: only `run`'s own
+ * options before the first `--`, each value-taking one with its value before it, and at least one
+ * word after it. `form`: anything else.
  */
-function runHasSeparator(run: Command, words: string[]): boolean {
+function runWords(run: Command, words: string[]): 'help' | 'ok' | 'form' {
+  const sep = words.indexOf('--');
+  const before = sep === -1 ? words : words.slice(0, sep);
+  if (before.some((w) => HELP.includes(w))) return 'help';
+  if (sep === -1 || sep === words.length - 1) return 'form';
   const options = run.createHelp().visibleOptions(run);
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]!;
-    if (word === '--') return true;
+  for (let i = 0; i < before.length; i++) {
+    const word = before[i]!;
     const eq = word.startsWith('--') ? word.indexOf('=') : -1;
     const flag = eq === -1 ? word : word.slice(0, eq);
     const option = options.find((o) => o.long === flag || o.short === flag);
-    if (!option) return false;
-    if (eq !== -1 && !option.required) return false;
-    if (eq === -1 && option.required) i++;
+    if (!option) return 'form';
+    if (eq !== -1 && !option.required) return 'form';
+    if (eq === -1 && option.required && ++i >= before.length) return 'form';
   }
-  return false;
+  return 'ok';
 }
 
 export async function main(
@@ -317,12 +325,15 @@ export async function main(
   );
   const words = argv.slice(2);
   const run = program.commands.find((c) => c.name() === 'run')!;
-  if (words[0] === 'run' && !runHasSeparator(run, words.slice(1))) {
+  const verdict = words[0] === 'run' ? runWords(run, words.slice(1)) : 'ok';
+  if (verdict === 'form') {
     console.error(`[chreode] usage: ${RUN_FORM}`);
     return 1;
   }
+  // A help word wins even where an option's value should be, so the parser gets `run --help` alone.
+  const parsed = verdict === 'help' ? [...argv.slice(0, 2), 'run', '--help'] : argv;
   try {
-    await program.parseAsync(argv);
+    await program.parseAsync(parsed);
   } catch (err) {
     console.error(`[chreode] ${err instanceof Error ? err.message : String(err)}`);
     return 1;

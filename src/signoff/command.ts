@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { repoConfigLoader } from '../config/repo.js';
 import type { ResolvedConfig } from '../config/types.js';
 import { watchToEnd } from '../jobs/commands.js';
@@ -77,7 +78,12 @@ const SIGNOFF_ENV_FLAGS: ReadonlyArray<readonly [string, string]> = [
   ['CHREODE_ALLOW_STDERR', '--allow-stderr']
 ];
 
-export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv): string[] {
+export function jobArgv(
+  kind: JobKind,
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string
+): string[] {
   const dashes = argv.indexOf('--');
   const head = dashes === -1 ? argv : argv.slice(0, dashes);
   const tail = dashes === -1 ? [] : argv.slice(dashes);
@@ -90,6 +96,14 @@ export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.Proc
       continue;
     }
     if (arg.startsWith('--wait=')) continue;
+    if (kind !== 'run' && arg === '--config' && i + 1 < head.length) {
+      kept.push(arg, path.resolve(cwd, head[++i]));
+      continue;
+    }
+    if (kind !== 'run' && arg.startsWith('--config=')) {
+      kept.push(`--config=${path.resolve(cwd, arg.slice('--config='.length))}`);
+      continue;
+    }
     kept.push(arg);
   }
   if (kind === 'signoff') {
@@ -101,7 +115,7 @@ export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.Proc
 }
 
 const say = (deps: CommandDeps, line: string): void => {
-  deps.io.stderr.write(`${line.startsWith('[chreode] ') ? line : `[chreode] ${line}`}\n`);
+  deps.io.stderr.write(`[chreode] ${line}\n`);
 };
 
 export async function submitAndWatch(
@@ -124,7 +138,7 @@ export async function submitAndWatch(
     const spec: JobSpec = {
       kind,
       cwd: kind === 'run' ? deps.cwd() : deps.exec('git', ['rev-parse', '--show-toplevel']).trim(),
-      argv: jobArgv(kind, deps.argv, deps.env),
+      argv: jobArgv(kind, deps.argv, deps.env, deps.cwd()),
       head: kind === 'run' ? null : deps.exec('git', ['rev-parse', 'HEAD']).trim(),
       env: deps.env
     };

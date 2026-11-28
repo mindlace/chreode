@@ -1,0 +1,1339 @@
+<article>
+  <header>
+    <h1>Scheduler client and gate Implementation Plan</h1>
+    <p>Sessions, grants, starting the scheduler, serial fallback, the synchronous gate and scheduler stop.</p>
+    <aside data-kind="note"><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Replace the serial stand-in with the real S6 client (<code>openSession</code>, <code>queryStatus</code>), add <code>scheduler stop</code>, and build the real S7 <code>gate</code> with its helper process.</p>
+    <p><strong>Architecture:</strong> One function, <code>connectScheduler</code>, performs the connect, start, hello and retiring steps; sessions, <code>queryStatus</code> and the gate's helper all go through it. A scheduled session is a small state machine over a <code>Channel</code>, and it hands over to a serial session when the scheduler is lost twice. Every timer, socket, process and lock is a field of <code>ClientDeps</code>, and tests drive them with a fake scheduler and a manual clock that live in this unit.</p>
+    <p><strong>Tech Stack:</strong> TypeScript, Node 22.12 or later, ESM (<code>.js</code> import suffixes), vitest. No new dependency.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-client-design.html</code>, read from the package worktree <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>. The design is <code>docs/superpowers/design/2026-11-27-2145-test-scheduler.html</code> there.</p>
+    <aside data-kind="warning"><strong>Write set</strong> This unit writes <code>src/scheduler/client/**</code> and <code>src/gate/**</code> only. A change needed in any other file is reported, not made.</aside>
+    <aside data-kind="note"><strong>What contracts left here</strong> The <code>contracts</code> unit created <code>src/scheduler/client/index.ts</code> (a working serial or inherited <code>openSession</code>, and stubs for <code>queryStatus</code> and <code>stopCommand</code>) and <code>src/gate/index.ts</code> (a stub <code>gate</code>). It may also have left a spec file beside each. Read them before editing. Types come from <code>src/scheduler/contract/</code>: <code>units.ts</code>, <code>protocol.ts</code>, <code>session.ts</code>, <code>wait.ts</code>, <code>env.ts</code>, <code>paths.ts</code>, <code>commands.ts</code>.</aside>
+    <table id="tbl-files">
+      <caption>Files of this unit</caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Holds</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>src/scheduler/client/transport.ts</code></th><td><code>Transport</code>, <code>Channel</code>, the socket transport and its line framing.</td><td>1</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/timing.ts</code></th><td><code>within</code>, the one way this unit applies a time limit, and <code>aborted</code>.</td><td>1</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/spawn.ts</code></th><td>The default <code>spawnScheduler</code>.</td><td>2</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/deps.ts</code></th><td><code>ClientDeps</code> and <code>resolveDeps</code>.</td><td>2</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/fake-scheduler.ts</code></th><td>Test support: the fake scheduler, the manual clock, <code>testDeps</code>.</td><td>3</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/connect.ts</code></th><td><code>connectScheduler</code>: opening steps 3 to 5.</td><td>3</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/serial.ts</code></th><td>The serial-fallback and inherited sessions.</td><td>4</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/scheduled.ts</code></th><td>The scheduled session.</td><td>5, 6</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/index.ts</code></th><td><code>openSession</code> and re-exports.</td><td>5, 7</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/stop.ts</code></th><td><code>stopCommand</code>.</td><td>7</td></tr>
+        <tr><th scope="row"><code>src/scheduler/client/query.ts</code></th><td><code>queryStatus</code>.</td><td>7</td></tr>
+        <tr><th scope="row"><code>src/gate/protocol.ts</code></th><td><code>GateRequest</code>, <code>GateGrant</code>, <code>GATE_EXIT</code>.</td><td>8</td></tr>
+        <tr><th scope="row"><code>src/gate/run.ts</code></th><td><code>runGate</code>, the six steps with everything injected.</td><td>8</td></tr>
+        <tr><th scope="row"><code>src/gate/index.ts</code></th><td><code>gate</code>, the public export.</td><td>8</td></tr>
+        <tr><th scope="row"><code>src/gate/helper-run.ts</code></th><td><code>runHelper</code>.</td><td>9</td></tr>
+        <tr><th scope="row"><code>src/gate/helper.ts</code></th><td>The helper's process entry point.</td><td>9</td></tr>
+      </tbody>
+    </table>
+    <p>Every source file has its spec file beside it, named <code>&lt;file&gt;.spec.ts</code>. Message texts this plan fixes are exact; a test asserts each one as written here.</p>
+    <p>Every task ends with the same three checks before its commit, and they are not repeated in each task's steps:</p>
+    <pre><code data-lang="sh">npm run typecheck
+npx eslint src/scheduler/client src/gate
+npx prettier --check src/scheduler/client src/gate</code></pre>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>The interface rows of this unit and the design's global constraints, copied from the spec word for word. Every task's requirements include them.</p>
+    <section id="sec-interfaces">
+      <h3>Interface table</h3>
+      <table id="tbl-interfaces">
+        <caption>Interface table</caption>
+        <thead>
+          <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">S6</th><td>client</td><td>decomposition choice</td><td>Open a session, acquire a grant, release it.</td><td><a href="#sec-if-s6">S6</a></td></tr>
+          <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
+          <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+          <tr><th scope="row">S2</th><td>daemon</td><td>decomposition choice</td><td>Messages between a client and the scheduler over a socket.</td><td><a href="#sec-if-s2">S2</a></td></tr>
+          <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
+        </tbody>
+      </table>
+  
+      <section id="sec-if-s6">
+        <h4>S6 Client session</h4>
+        <pre><code data-lang="ts">export type SessionMode = 'scheduled' | 'inherited' | 'serial-fallback';
+  
+  export interface Grant {
+    id: string;
+    env: Record&lt;string, string&gt;;
+    started(rootPid: number, pgid: number | null): void;
+    release(outcome: UnitOutcome): Promise&lt;{ coRan: boolean }&gt;;
+  }
+  
+  export interface Session {
+    mode: SessionMode;
+    acquire(unitIndex: number, opts?: { attempt?: 1 | 2; exclusive?: boolean; maxWaitMs?: number }): Promise&lt;Grant&gt;;
+    close(): Promise&lt;void&gt;;
+  }
+  
+  export interface SessionDeps {
+    env: NodeJS.ProcessEnv;
+    log: (m: string) => void;
+    onWait: (text: string | null) => void;
+    maxWaitMs: number;
+    signal: AbortSignal | null;
+  }
+  
+  export function describeWait(reason: WaitReason): string;
+  
+  export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;SessionDeps&gt;): Promise&lt;Session&gt;;
+  export function queryStatus(deps?: Partial&lt;SessionDeps&gt;): Promise&lt;SchedulerStatus | null&gt;;
+  
+  export class SchedulerWaitTimeout extends Error {}
+  export class SchedulerCancelled extends Error {}</code></pre>
+        <dl>
+          <dt><code>Grant.env</code></dt><dd>The variables the unit's process must be started with: <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> (S7).</dd>
+          <dt><code>inherited</code></dt><dd><code>CHREODE_GRANT</code> was already set, so this process is inside a grant. Every <code>acquire</code> resolves at once and nothing is sent to the scheduler.</dd>
+          <dt><code>serial-fallback</code></dt><dd>The scheduler could not be reached or started. The session holds the machine lock from its first <code>acquire</code> until <code>close</code>.</dd>
+          <dt><code>queryStatus</code></dt><dd>Null when no scheduler is running. It never starts one.</dd>
+          <dt><code>onWait</code></dt><dd>Called with the wait reason in words each time it changes, and with null when the unit is granted.</dd>
+          <dt><code>describeWait</code></dt><dd>The one place a wait reason becomes a sentence. It is implemented by <code>contracts</code>, with the wording below.</dd>
+          <dt><code>signal</code></dt><dd>When it aborts, a pending <code>acquire</code> rejects with <code>SchedulerCancelled</code> and the session closes.</dd>
+          <dt><code>maxWaitMs</code> on <code>acquire</code></dt><dd>A limit for this one wait, in place of the session's.</dd>
+        </dl>
+        <pre><code data-lang="text">ahead      waiting behind N other unit(s)
+  no-room    waiting for memory: needs X GB, Y GB free
+  ceiling    waiting: N units already running (limit M)
+  holds      waiting for RESOURCE, held by LABEL in REPO
+  exclusive  self:  waiting for N running unit(s) to finish, to run alone
+  exclusive  other: waiting while another unit runs alone
+  brake      waiting for the machine to recover (SIGNALS)
+  settling   waiting for the machine to settle</code></pre>
+        <ul>
+          <li><code>openSession</code> never rejects because the scheduler is unavailable; it returns a <code>serial-fallback</code> session and logs one line saying so.</li>
+          <li>When <code>schedulerPaths(env).schedulerEnabled</code> is false, <code>openSession</code> returns a <code>serial-fallback</code> session without trying the scheduler and without logging.</li>
+          <li><code>openSession</code> sets the request's <code>jobId</code> from <code>CHREODE_JOB</code> in its environment, or null. No caller sets it.</li>
+          <li>Gigabytes in a wait sentence have one decimal place and are powers of 1000.</li>
+          <li>The default <code>log</code> writes to stdout.</li>
+          <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
+          <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
+          <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+          <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
+          <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+          <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s7">
+        <h4>S7 Gate and environment</h4>
+        <pre><code data-lang="ts">// exported from '@mindlace/chreode/gate'
+  export interface GateOptions {
+    label: string;
+    holds?: string[];
+  }
+  
+  export function gate(options: GateOptions): void;
+  
+  export const ENV = {
+    grant: 'CHREODE_GRANT',
+    telemetry: 'CHREODE_TELEMETRY',
+    schedulerDir: 'CHREODE_SCHEDULER_DIR',
+    lockPath: 'CHREODE_LOCK_PATH',
+    noScheduler: 'CHREODE_NO_SCHEDULER',
+    job: 'CHREODE_JOB'
+  } as const;</code></pre>
+        <pre><code data-lang="ts">// vitest.config.ts or playwright.config.ts in a consumer repo
+  import { gate } from '@mindlace/chreode/gate';
+  
+  gate({ label: 'unit' });
+  
+  export default defineConfig({ /* ... */ });</code></pre>
+        <dl>
+          <dt><code>gate</code></dt><dd>Blocks the calling process until the scheduler grants it a unit, then returns.</dd>
+          <dt><code>CHREODE_GRANT</code></dt><dd>The id of the grant this process runs inside. Its presence means "do not ask again".</dd>
+          <dt><code>CHREODE_TELEMETRY</code></dt><dd>The file the reporters append telemetry records to.</dd>
+          <dt><code>CHREODE_LOCK_PATH</code></dt><dd>The machine lock's path. Set without <code>CHREODE_SCHEDULER_DIR</code>, it also means "no scheduler", so a test that isolates itself with this one variable stays isolated.</dd>
+          <dt><code>CHREODE_SCHEDULER_DIR</code></dt><dd>Moves the socket, the log and the leadership lock under one directory. It exists for test isolation.</dd>
+          <dt><code>CHREODE_JOB</code></dt><dd>The id of the job this process works for. A job runner sets it; a session copies it into its request.</dd>
+          <dt><code>CHREODE_NO_SCHEDULER</code></dt><dd>When <code>1</code>, sessions go straight to serial fallback and the gate returns at once.</dd>
+        </dl>
+        <ul>
+          <li><code>gate</code> is synchronous. It runs a helper process that enqueues one <code>direct</code> unit with <code>holderPid</code> set to the caller's pid, waits for the grant, prints it and exits.</li>
+          <li>When <code>CHREODE_GRANT</code> is already set, <code>gate</code> returns at once. This covers runner worker processes, configs evaluated twice, and runs started by a granted step.</li>
+          <li>After a grant, <code>gate</code> sets <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> in <code>process.env</code>, so child processes inherit them.</li>
+          <li>The grant ends when the calling process exits. Nothing has to release it.</li>
+          <li>The unit's <code>variant</code> comes from <code>process.argv</code> after the runner's own path.</li>
+          <li>While waiting, the helper writes the wait reason to stderr.</li>
+          <li>If the scheduler cannot be reached or started, <code>gate</code> writes one warning to stderr and returns. A direct run is never blocked by a broken scheduler.</li>
+          <li>The gate does not inspect arguments to decide whether to gate. Every invocation that loads the config is gated.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s1">
+        <h4>S1 Units and requests</h4>
+        <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+  
+  export interface UnitKey {
+    repo: string;
+    label: string;
+    variant: string;
+  }
+  
+  export interface UnitSpec {
+    key: UnitKey;
+    cwd: string;
+    command: string;
+    holds: string[];
+  }
+  
+  export interface RequestSpec {
+    requestId: string;
+    origin: Origin;
+    jobId: string | null;
+    units: UnitSpec[];
+  }
+  
+  export function repoId(exec: Exec): string;
+  export function variantOf(argv: readonly string[]): string;</code></pre>
+        <dl>
+          <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+          <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+          <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+          <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+          <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+          <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+        </dl>
+        <ul>
+          <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+          <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+          <li>A request has at least one unit.</li>
+          <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s2">
+        <h4>S2 Wire protocol</h4>
+        <pre><code data-lang="ts">export const PROTOCOL = 1;
+  
+  export type ClientMessage =
+    | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+    | { type: 'enqueue'; request: RequestSpec }
+    | { type: 'want'; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; holderPid: number | null }
+    | { type: 'started'; grantId: string; rootPid: number; pgid: number | null }
+    | { type: 'release'; grantId: string; outcome: UnitOutcome }
+    | { type: 'cancel'; requestId: string }
+    | { type: 'status' };
+  
+  export type SchedulerMessage =
+    | { type: 'welcome'; protocol: number; chreodeVersion: string; schedulerPid: number }
+    | { type: 'retiring' }
+    | { type: 'queued'; requestId: string; ahead: number; reason: WaitReason }
+    | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; telemetryPath: string }
+    | { type: 'released'; grantId: string; coRan: boolean }
+    | { type: 'status'; status: SchedulerStatus }
+    | { type: 'error'; code: 'bad-message' | 'unknown-request' | 'unknown-grant' | 'protocol'; message: string };
+  
+  export interface UnitOutcome {
+    state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+    exitCode: number | null;
+    durationMs: number;
+  }
+  
+  export type WaitReason =
+    | { kind: 'ahead'; units: number }
+    | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+    | { kind: 'ceiling'; running: number; max: number }
+    | { kind: 'holds'; resource: string; heldBy: UnitKey }
+    | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
+    | { kind: 'brake'; signals: string[] }
+    | { kind: 'settling'; ms: number };
+  
+  export interface SchedulerStatus {
+    schedulerPid: number;
+    chreodeVersion: string;
+    policy: string;
+    braked: string[];
+    sample: MachineSample | null;
+    running: { grantId: string; unit: UnitSpec; origin: Origin; jobId: string | null; grantedAt: number; footprintBytes: number | null }[];
+    waiting: { requestId: string; unit: UnitSpec; origin: Origin; jobId: string | null; enqueuedAt: number; reason: WaitReason }[];
+  }</code></pre>
+        <dl>
+          <dt><code>want</code></dt><dd>The client is ready to run unit <code>unitIndex</code> of its request.</dd>
+          <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
+          <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
+          <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
+          <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
+          <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
+          <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
+          <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
+        </dl>
+        <ul>
+          <li>The transport is a Unix domain socket carrying one JSON object per line.</li>
+          <li>The first message on a connection is <code>hello</code>, answered by <code>welcome</code> or <code>retiring</code>.</li>
+          <li>A scheduler whose <code>PROTOCOL</code> is lower than the client's answers <code>retiring</code> and follows the retirement rules in S11.</li>
+          <li>A scheduler accepts every client protocol from 1 up to its own.</li>
+          <li>A request's place in arrival order is fixed when <code>enqueue</code> arrives.</li>
+          <li>A client sends <code>want</code> for one unit of a request at a time, in ascending order of index, and only after the previous unit's <code>released</code>.</li>
+          <li>The first <code>want</code> of a request may name any index. A client that enqueues its request again after losing its connection carries on where it was.</li>
+          <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
+          <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
+          <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+          <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
+          <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
+          <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
+          <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
+          <li>A malformed message is answered with <code>error</code> and the connection stays open.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s11">
+        <h4>S11 Paths, leadership and lifecycle</h4>
+        <pre><code data-lang="ts">export interface SchedulerPaths {
+    dir: string;
+    socket: string;
+    logDir: string;
+    telemetryDir: string;
+    jobsDir: string;
+    policyFile: string;
+    daemonLog: string;
+    leaderLock: string;
+    schedulerEnabled: boolean;
+  }
+  
+  export function schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths;
+  
+  export const IDLE_EXIT_MS = 60_000;
+  export const HOLDER_CHECK_MS = 2_000;
+  export const STALL_MS = 30_000;
+  
+  export interface PolicyFile {
+    policy?: string;
+    params?: Record&lt;string, number&gt;;
+  }</code></pre>
+        <table id="tbl-paths">
+          <caption>Default paths</caption>
+          <thead>
+            <tr><th scope="col">Field</th><th scope="col">Default</th><th scope="col">With <code>CHREODE_SCHEDULER_DIR</code></th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code>dir</code></th><td><code>~/.chreode/scheduler</code></td><td>the directory given</td></tr>
+            <tr><th scope="row"><code>socket</code></th><td><code>&lt;dir&gt;/sock</code></td><td><code>&lt;dir&gt;/sock</code></td></tr>
+            <tr><th scope="row"><code>logDir</code></th><td><code>&lt;dir&gt;/log</code></td><td><code>&lt;dir&gt;/log</code></td></tr>
+            <tr><th scope="row"><code>telemetryDir</code></th><td><code>&lt;dir&gt;/telemetry</code></td><td><code>&lt;dir&gt;/telemetry</code></td></tr>
+            <tr><th scope="row"><code>jobsDir</code></th><td><code>&lt;dir&gt;/jobs</code></td><td><code>&lt;dir&gt;/jobs</code></td></tr>
+            <tr><th scope="row"><code>policyFile</code></th><td><code>&lt;dir&gt;/policy.json</code></td><td><code>&lt;dir&gt;/policy.json</code></td></tr>
+            <tr><th scope="row"><code>daemonLog</code></th><td><code>&lt;dir&gt;/daemon.log</code></td><td><code>&lt;dir&gt;/daemon.log</code></td></tr>
+            <tr><th scope="row"><code>leaderLock</code></th><td><code>$TMPDIR/chreode-signoff.lock</code></td><td><code>&lt;dir&gt;/leader.lock</code></td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
+          <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
+          <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
+          <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+            <ul>
+              <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+              <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+              <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+              <li>The socket path is longer than 100 bytes.</li>
+            </ul>
+          </li>
+          <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
+          <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+          <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
+          <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
+          <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
+          <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
+          <li>The scheduler exits when it has had no connection, no request and no grant for <code>IDLE_EXIT_MS</code>.</li>
+          <li>A retiring scheduler refuses every new <code>hello</code> with <code>retiring</code>, serves the requests and grants it has, and exits when they are gone. A client answered <code>retiring</code> retries every two seconds and starts its own scheduler when the socket is gone.</li>
+          <li>On <code>SIGTERM</code> or <code>SIGINT</code> the scheduler stops admitting, closes its connections and exits. Running units are not touched; their sessions carry on without it.</li>
+          <li>The scheduler reads <code>policyFile</code> once at start. A missing file means policy <code>fit-fifo</code> with its defaults. A file that does not parse is reported in <code>daemonLog</code> and ignored.</li>
+          <li>When nothing has been running and something has been waiting for <code>STALL_MS</code> without an admission, the scheduler admits the first waiting unit itself and logs <code>forced</code>.</li>
+          <li>The scheduler listens on its socket before it loads history, and makes no admission until history is loaded.</li>
+        </ul>
+      </section>
+    </section>
+    <section id="sec-design-constraints">
+      <h3>The design's global constraints</h3>
+      <ul>
+        <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+        <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+        <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+        <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+        <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+        <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+        <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+        <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+        <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+        <li>The scheduler enforces these invariants whatever the policy returns:
+          <ul>
+            <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+            <li>Two units with a common <code>holds</code> entry never run together.</li>
+            <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+            <li>One request has at most one grant at a time.</li>
+            <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+            <li>The empty-machine rule in S11 keeps the queue moving.</li>
+          </ul>
+        </li>
+        <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+        <li>The scheduler never kills, signals or slows a unit.</li>
+        <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+        <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li>A JSON line that reaches the client in pieces, split anywhere, including inside a multi-byte character of a unit label: the message arrives whole and once. Pinned in Task 1.</li>
+      <li>A socket file left behind by a dead scheduler (connection refused) and a missing socket file: both mean "nothing listens", so the client starts a scheduler; a <code>spawnScheduler</code> that throws is "unavailable", never a rejection of <code>openSession</code>. Pinned in Tasks 1 and 3.</li>
+      <li><code>close</code> while an <code>acquire</code> is pending, <code>close</code> twice, and <code>release</code> or <code>started</code> after <code>close</code>: nothing hangs and nothing throws; the pending <code>acquire</code> rejects with <code>SchedulerCancelled</code> and the client's own close is not treated as losing the scheduler. Pinned in Task 5.</li>
+      <li>A message for another request, unit or grant (a late answer after a re-enqueue, a <code>released</code> for an older grant): it is ignored and the wait goes on. Pinned in Tasks 5 and 6.</li>
+      <li>A gate helper that dies from a signal, prints something that is not a <code>GateGrant</code>, or exits 0 with nothing: the gate warns once and returns; the direct run is not blocked and nothing throws. Pinned in Task 8.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Socket transport and time limits</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/client/transport.ts</code>, <code>src/scheduler/client/transport.spec.ts</code></li>
+      <li>Create: <code>src/scheduler/client/timing.ts</code>, <code>src/scheduler/client/timing.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>ClientMessage</code>, <code>SchedulerMessage</code> from <code>../contract/protocol.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// transport.ts
+export interface Transport {
+  connect(socketPath: string): Promise&lt;Channel&gt;;
+}
+export interface Channel {
+  send(message: ClientMessage): void;
+  onMessage(fn: (message: SchedulerMessage) => void): void;
+  onClose(fn: () => void): void;
+  close(): void;
+}
+export interface SocketLike {
+  write(data: string): unknown;
+  end(): unknown;
+  on(event: 'data', fn: (chunk: Buffer) => void): unknown;
+  on(event: 'close', fn: () => void): unknown;
+  on(event: 'error', fn: (err: Error) => void): unknown;
+  on(event: 'connect', fn: () => void): unknown;
+}
+export function socketTransport(open?: (socketPath: string) => SocketLike): Transport;
+
+// timing.ts
+export const TIMED_OUT: unique symbol;
+export const SLICE_MS = 250;
+export function within&lt;T&gt;(
+  work: Promise&lt;T&gt;,
+  ms: number,
+  clock: { now: () => number; sleep: (ms: number) => Promise&lt;void&gt; }
+): Promise&lt;T | typeof TIMED_OUT&gt;;
+export function aborted(signal: AbortSignal | null): Promise&lt;void&gt;;</code></pre>
+      </li>
+      <li><code>onMessage</code> and <code>onClose</code> add a listener; several may be registered. <code>onClose</code> listeners run once, whether the peer closed, the socket failed, or <code>close()</code> was called.</li>
+      <li>The default <code>open</code> is <code>net.createConnection(socketPath)</code>.</li>
+      <li><code>within</code> resolves with the work's value, rejects with its rejection, or resolves with <code>TIMED_OUT</code> once <code>clock.now()</code> has moved <code>ms</code> past its value at the call. It sleeps in slices of at most <code>SLICE_MS</code> and starts no further sleep after the work settles, so the real timer never holds a process open more than 250 ms after the work is done.</li>
+      <li><code>aborted</code> resolves when the signal aborts, at once if it already has, and never for null.</li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write the failing transport tests, with a fake socket built on <code>EventEmitter</code> that records what is written
+        <pre><code data-lang="ts">it('resolves with a channel on connect');
+it.each(['ECONNREFUSED', 'ENOENT'])('rejects when nothing listens (%s)', async (code) => {
+  // the socket emits 'error' with that code before 'connect'
+  await expect(connecting).rejects.toThrow();
+});
+it('sends one JSON object per line', () => {
+  channel.send({ type: 'status' });
+  expect(socket.written).toEqual(['{"type":"status"}\n']);
+});
+it('delivers whole messages however the bytes are split', () => {
+  const bytes = Buffer.from(
+    '{"type":"error","code":"protocol","message":"café ✓"}\n{"type":"retiring"}\n'
+  );
+  for (let cut = 1; cut &lt; bytes.length; cut++) {
+    // new channel; emit bytes.subarray(0, cut) then bytes.subarray(cut)
+    expect(seen).toEqual([
+      { type: 'error', code: 'protocol', message: 'café ✓' },
+      { type: 'retiring' }
+    ]);
+  }
+});
+it('drops a line that is not JSON and keeps reading');
+it('runs close listeners once when the socket errors and then closes');
+it('close() ends the socket and runs close listeners once');</code></pre>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Write the failing timing tests, with an inline clock whose <code>sleep</code> adds to <code>t</code> and records each <code>ms</code>
+        <pre><code data-lang="ts">it("gives the work's value when it settles first");
+it('passes a rejection through');
+it('gives TIMED_OUT when now() reaches the limit', async () => {
+  expect(await within(new Promise(() => {}), 5_000, clock)).toBe(TIMED_OUT);
+  expect(t).toBe(5_000);
+  expect(Math.max(...slept)).toBeLessThanOrEqual(250);
+});
+it('starts no sleep after the work has settled'); // work resolves during the first sleep: slept.length is 1
+it('aborted resolves at once for an aborted signal, later for a live one');</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/transport.spec.ts src/scheduler/client/timing.spec.ts</code></pre>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Implement <code>transport.ts</code>. Decode with <code>StringDecoder</code> so a character split across chunks survives; buffer up to each newline.</li>
+      <li id="t1-s5"><input type="checkbox"> Implement <code>timing.ts</code></li>
+      <li id="t1-s6"><input type="checkbox"> Run the tests again and see them pass</li>
+      <li id="t1-s7"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client/transport.ts src/scheduler/client/transport.spec.ts src/scheduler/client/timing.ts src/scheduler/client/timing.spec.ts
+git commit -m "feat(client): socket transport and time limits"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Client dependencies and starting the scheduler</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/client/spawn.ts</code>, <code>src/scheduler/client/spawn.spec.ts</code></li>
+      <li>Create: <code>src/scheduler/client/deps.ts</code>, <code>src/scheduler/client/deps.spec.ts</code></li>
+      <li>Modify: <code>src/scheduler/client/index.ts</code> (re-export only)</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>Transport</code>, <code>socketTransport</code> (Task 1); <code>SessionDeps</code>, <code>SchedulerPaths</code>, <code>ENV</code> from the contract; <code>MachineLock</code>, <code>fileLock</code>, <code>LOCK_MAX_WAIT_MS</code> from <code>src/lock/machine-lock.ts</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// deps.ts
+export interface ClientDeps extends SessionDeps {
+  transport: Transport;
+  spawnScheduler: (paths: SchedulerPaths, env: NodeJS.ProcessEnv) => void;
+  lock: (path: string) => MachineLock;
+  now: () => number;
+  sleep: (ms: number) => Promise&lt;void&gt;;
+  newId: () => string;
+  pid: number;
+  chreodeVersion: string;
+}
+export function resolveDeps(over?: Partial&lt;ClientDeps&gt;): ClientDeps;
+
+// spawn.ts
+export interface SpawnIo {
+  mkdir(dir: string): void;
+  openAppend(file: string): number;
+  spawn(
+    file: string,
+    args: string[],
+    options: { detached: true; cwd: string; env: NodeJS.ProcessEnv; stdio: ['ignore', number, number] }
+  ): { unref(): void };
+  close(fd: number): void;
+  execPath: string;
+  entry: string;
+}
+export function startScheduler(paths: SchedulerPaths, env: NodeJS.ProcessEnv, io?: Partial&lt;SpawnIo&gt;): void;</code></pre>
+      </li>
+      <li><code>index.ts</code> re-exports <code>ClientDeps</code>, <code>Transport</code> and <code>Channel</code>. If the contracts stub declares any of them itself, move that declaration here and re-export it.</li>
+      <li><code>resolveDeps</code> defaults: <code>env</code> is <code>process.env</code>; <code>log</code> is <code>console.log</code>; <code>onWait</code> does nothing; <code>maxWaitMs</code> is <code>LOCK_MAX_WAIT_MS</code> (3 600 000); <code>signal</code> is null; <code>transport</code> is <code>socketTransport()</code>; <code>spawnScheduler</code> is <code>startScheduler</code>; <code>now</code> is <code>Date.now</code>; <code>sleep</code> is a plain <code>setTimeout</code>; <code>newId</code> is <code>crypto.randomUUID</code>; <code>pid</code> is <code>process.pid</code>.</li>
+      <li>The default <code>lock</code> builds the same lock the contracts stand-in builds for <code>leaderLock</code> today (same label and hint), with the resolved <code>log</code> as its <code>log</code>.</li>
+      <li>The default <code>chreodeVersion</code> is the <code>version</code> of the package's own <code>package.json</code>, three directories above the module. Do not import <code>src/cli.ts</code>.</li>
+      <li>An override whose value is <code>undefined</code> does not erase a default.</li>
+      <li><code>SpawnIo.mkdir</code> is recursive. The default <code>entry</code> is <code>fileURLToPath(new URL('../main.js', import.meta.url))</code>, and the default <code>execPath</code> is <code>process.execPath</code>.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing spawn test, with every <code>SpawnIo</code> field faked and each call recorded in one list
+        <pre><code data-lang="ts">it('makes the directory, opens the log, starts the scheduler detached and lets go', () => {
+  const env = { PATH: '/bin', CHREODE_GRANT: 'g1', CHREODE_TELEMETRY: '/t', CHREODE_JOB: 'j1' };
+  startScheduler(paths, env, io); // openAppend returns 7
+  expect(calls).toEqual([
+    ['mkdir', '/tmp/s'],
+    ['openAppend', '/tmp/s/daemon.log'],
+    ['spawn', '/usr/bin/node', ['/pkg/dist/scheduler/main.js'],
+      { detached: true, cwd: '/tmp/s', env: { PATH: '/bin' }, stdio: ['ignore', 7, 7] }],
+    ['unref'],
+    ['close', 7]
+  ]);
+  expect(env.CHREODE_GRANT).toBe('g1'); // the caller's env is not changed
+});
+it('finds main.js one directory above the client module', () => {
+  // no entry injected; the recorded spawn args end with path.join('scheduler', 'main.js')
+});</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Write the failing <code>resolveDeps</code> tests
+        <pre><code data-lang="ts">it('gives real defaults', () => {
+  const deps = resolveDeps();
+  expect(deps.maxWaitMs).toBe(3_600_000);
+  expect(deps.signal).toBeNull();
+  expect(deps.pid).toBe(process.pid);
+  expect(deps.chreodeVersion).toMatch(/^\d+\.\d+\.\d+/);
+  expect(deps.newId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(deps.newId()).not.toBe(deps.newId());
+});
+it('logs to stdout by default'); // vi.spyOn(console, 'log')
+it('keeps an override', () => expect(resolveDeps({ maxWaitMs: 5 }).maxWaitMs).toBe(5));
+it('ignores an undefined override', () =>
+  expect(resolveDeps({ maxWaitMs: undefined }).maxWaitMs).toBe(3_600_000));</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/spawn.spec.ts src/scheduler/client/deps.spec.ts</code></pre>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> Implement <code>spawn.ts</code>, then <code>deps.ts</code>, then the re-exports in <code>index.ts</code></li>
+      <li id="t2-s5"><input type="checkbox"> Run the tests again and see them pass</li>
+      <li id="t2-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client
+git commit -m "feat(client): client dependencies and scheduler start"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Fake scheduler and the connection steps</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/client/fake-scheduler.ts</code>, <code>src/scheduler/client/fake-scheduler.spec.ts</code></li>
+      <li>Create: <code>src/scheduler/client/connect.ts</code>, <code>src/scheduler/client/connect.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>Transport</code>, <code>Channel</code>, <code>within</code>, <code>TIMED_OUT</code> (Task 1); <code>ClientDeps</code> (Task 2); <code>PROTOCOL</code>, <code>schedulerPaths</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// fake-scheduler.ts (test support; imports nothing from vitest)
+export interface FakeConnection {
+  received: ClientMessage[];
+  closedByClient: boolean;
+  send(message: SchedulerMessage): void; // delivered to the client synchronously
+  drop(): void;                          // the scheduler side closes
+}
+export interface FakeScheduler {
+  transport: Transport;
+  listening: boolean;                    // false: connect rejects
+  connectCalls: string[];                // each socket path asked for
+  connections: FakeConnection[];
+  last(): FakeConnection;                // newest connection; throws when there is none
+  respond: (message: ClientMessage, conn: FakeConnection) => void;
+}
+export const WELCOME: Extract&lt;SchedulerMessage, { type: 'welcome' }&gt;;
+// { type: 'welcome', protocol: 1, chreodeVersion: '0.0.0-test', schedulerPid: 4242 }
+export function fakeScheduler(opts?: { listening?: boolean }): FakeScheduler;
+
+export interface ManualClock {
+  now(): number;
+  sleep(ms: number): Promise&lt;void&gt;;
+  advance(ms: number): Promise&lt;void&gt;;
+}
+export function manualClock(): ManualClock;
+export function flush(): Promise&lt;void&gt;;
+
+export interface TestDeps extends ClientDeps {
+  logs: string[];
+  waits: (string | null)[];
+  spawned: SchedulerPaths[];
+  locks: { path: string; acquired: number; released: number }[];
+}
+export function testDeps(scheduler: FakeScheduler, clock: ManualClock, over?: Partial&lt;ClientDeps&gt;): TestDeps;
+
+// connect.ts
+export const CONNECT_RETRY_MS = 100;
+export const START_LIMIT_MS = 10_000;
+export const HELLO_LIMIT_MS = 5_000;
+export const RETIRING_RETRY_MS = 2_000;
+export type UnavailableKind = 'not-running' | 'no-start' | 'no-hello' | 'retiring';
+export class SchedulerUnavailable extends Error {
+  constructor(public kind: UnavailableKind, why: string);
+}
+export interface Connected {
+  channel: Channel;
+  welcome: Extract&lt;SchedulerMessage, { type: 'welcome' }&gt;;
+}
+export function connectScheduler(deps: ClientDeps, opts: { start: boolean; deadline: number }): Promise&lt;Connected&gt;;</code></pre>
+      </li>
+      <li><code>fakeScheduler</code> listens by default. Its default <code>respond</code> answers <code>hello</code> with <code>WELCOME</code> and nothing else. A test replaces <code>respond</code> to script other answers.</li>
+      <li><code>manualClock</code> starts at 0. <code>advance(ms)</code> moves time forward to each due sleep in turn, including sleeps started during the advance, resolves it, and awaits <code>flush()</code> after each; it ends at exactly the old time plus <code>ms</code> and awaits <code>flush()</code> once more.</li>
+      <li><code>flush()</code> resolves on <code>setImmediate</code>, so every pending microtask has run.</li>
+      <li><code>testDeps</code> gives: <code>env</code> <code>{ CHREODE_SCHEDULER_DIR: '/tmp/s' }</code> (socket <code>/tmp/s/sock</code>, leader lock <code>/tmp/s/leader.lock</code>); <code>log</code> and <code>onWait</code> pushing to <code>logs</code> and <code>waits</code>; <code>maxWaitMs</code> 3 600 000; <code>signal</code> null; the scheduler's <code>transport</code>; a <code>spawnScheduler</code> that only pushes its paths to <code>spawned</code>; a <code>lock</code> that grants at once and counts in <code>locks</code>; the clock's <code>now</code> and <code>sleep</code>; <code>newId</code> giving <code>r1</code>, <code>r2</code>, …; <code>pid</code> 100; <code>chreodeVersion</code> <code>9.9.9</code>. <code>over</code> replaces any of them.</li>
+      <li><code>connectScheduler</code> follows opening steps 3 to 5 of the spec:
+        <ul>
+          <li>Connect to <code>schedulerPaths(deps.env).socket</code>. If that rejects and <code>start</code> is false, throw <code>not-running</code>.</li>
+          <li>If it rejects and <code>start</code> is true, call <code>deps.spawnScheduler(paths, deps.env)</code> once, then try to connect again after every <code>CONNECT_RETRY_MS</code> until <code>START_LIMIT_MS</code> has passed since the start; then throw <code>no-start</code> with the why <code>it did not start within 10 s</code>. A <code>spawnScheduler</code> that throws is <code>no-start</code> with the why <code>it could not be started: &lt;the error's message&gt;</code>.</li>
+          <li>Send <code>{ type: 'hello', protocol: PROTOCOL, chreodeVersion, pid }</code> and wait <code>HELLO_LIMIT_MS</code> for the first message. <code>welcome</code> returns. A timeout, a close, or any message other than <code>welcome</code> and <code>retiring</code> closes the channel and throws <code>no-hello</code> with the why <code>it did not answer within 5 s</code>.</li>
+          <li>On <code>retiring</code> with <code>start</code> false: close the channel and throw <code>retiring</code> at once, with the why <code>it is retiring</code>.</li>
+          <li>On <code>retiring</code> with <code>start</code> true: close the channel, sleep <code>RETIRING_RETRY_MS</code>, and start over from the connect, which starts a scheduler when the socket is gone. If <code>deps.now()</code> has reached <code>opts.deadline</code> after that sleep, throw <code>retiring</code> with the why <code>it was still retiring after the wait limit</code>.</li>
+        </ul>
+      </li>
+      <li>The error's message is its why.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing test-support tests
+        <pre><code data-lang="ts">it('rejects connect when not listening and records the path');
+it('delivers send() to the client and records what the client sends');
+it('drop() runs the client close listeners; client close() sets closedByClient');
+it('advance resolves sleeps in due order, including ones started on the way', async () => {
+  const order: number[] = [];
+  void clock.sleep(300).then(() => order.push(300));
+  void clock.sleep(100).then(() => { order.push(100); void clock.sleep(100).then(() => order.push(200)); });
+  await clock.advance(250);
+  expect(order).toEqual([100, 200]);
+  expect(clock.now()).toBe(250);
+});</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Write the failing connection tests. Each builds <code>sched</code>, <code>clock</code> and <code>deps = testDeps(sched, clock)</code>, and uses the deadline <code>3_600_000</code> unless it says otherwise
+        <pre><code data-lang="ts">it('connects, says hello and returns the welcome', async () => {
+  const { welcome } = await connectScheduler(deps, { start: true, deadline });
+  expect(welcome).toEqual(WELCOME);
+  expect(sched.connectCalls).toEqual(['/tmp/s/sock']);
+  expect(sched.last().received).toEqual([{ type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100 }]);
+  expect(deps.spawned).toHaveLength(0);
+});
+it('starts the scheduler when nothing listens and retries every 100 ms', async () => {
+  sched.listening = false;
+  const connecting = connectScheduler(deps, { start: true, deadline });
+  await flush();
+  expect(deps.spawned.map((p) => p.socket)).toEqual(['/tmp/s/sock']);
+  await clock.advance(100);
+  expect(sched.connectCalls).toHaveLength(2);
+  sched.listening = true;
+  await clock.advance(100);
+  expect((await connecting).welcome).toEqual(WELCOME);
+  expect(deps.spawned).toHaveLength(1);
+});
+it('gives up ten seconds after starting it', async () => {
+  // never listening; advance(10_000)
+  await expect(connecting).rejects.toMatchObject({ kind: 'no-start', message: 'it did not start within 10 s' });
+});
+it('reports a spawnScheduler that throws', async () => {
+  // spawnScheduler throws new Error('EACCES')
+  await expect(connecting).rejects.toMatchObject({ kind: 'no-start', message: 'it could not be started: EACCES' });
+});
+it('does not start a scheduler when start is false'); // kind 'not-running', spawned empty
+it('gives up when hello is not answered in five seconds', async () => {
+  // respond does nothing; advance(5_000)
+  await expect(connecting).rejects.toMatchObject({ kind: 'no-hello', message: 'it did not answer within 5 s' });
+  expect(sched.last().closedByClient).toBe(true);
+});
+it('treats a close before the welcome as no answer'); // drop(); rejects 'no-hello' with no advance
+it('on retiring closes, waits two seconds and connects again', async () => {
+  // first hello answered { type: 'retiring' }, the second with WELCOME
+  await clock.advance(1_999);
+  expect(sched.connections).toHaveLength(1);
+  await clock.advance(1);
+  expect(sched.connections).toHaveLength(2);
+  expect(sched.connections[0].closedByClient).toBe(true);
+});
+it('with start false, a retiring answer ends it at once'); // kind 'retiring', one connection, closed, clock.now() is 0
+it('starts its own scheduler when the retiring one has gone'); // listening false after retiring: spawned has 1
+it('stops the retiring loop at the deadline', async () => {
+  // always retiring; deadline 6_000; advance(6_000)
+  await expect(connecting).rejects.toMatchObject({ kind: 'retiring', message: 'it was still retiring after the wait limit' });
+});</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/fake-scheduler.spec.ts src/scheduler/client/connect.spec.ts</code></pre>
+      </li>
+      <li id="t3-s4"><input type="checkbox"> Implement <code>fake-scheduler.ts</code></li>
+      <li id="t3-s5"><input type="checkbox"> Implement <code>connect.ts</code>. Every limit goes through <code>within</code>; every pause through <code>deps.sleep</code>.</li>
+      <li id="t3-s6"><input type="checkbox"> Run the tests again and see them pass</li>
+      <li id="t3-s7"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client
+git commit -m "feat(client): connect, start and retiring steps with a fake scheduler"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Serial-fallback and inherited sessions</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/client/serial.ts</code>, <code>src/scheduler/client/serial.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>ClientDeps</code> (Task 2); <code>aborted</code> (Task 1); <code>testDeps</code>, <code>fakeScheduler</code>, <code>manualClock</code> (Task 3); <code>Session</code>, <code>Grant</code>, <code>SchedulerCancelled</code>, <code>schedulerPaths</code>, <code>ENV</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export function serialSession(deps: ClientDeps): Session;    // mode 'serial-fallback'
+export function inheritedSession(deps: ClientDeps): Session; // mode 'inherited'</code></pre>
+      </li>
+      <li>In both, an <code>acquire</code> called when <code>deps.signal</code> is aborted rejects with <code>SchedulerCancelled</code> before doing anything else.</li>
+      <li>Serial: the first <code>acquire</code> awaits <code>deps.lock(schedulerPaths(deps.env).leaderLock).acquire()</code>, raced against <code>aborted(deps.signal)</code>. If the abort wins, the <code>acquire</code> rejects with <code>SchedulerCancelled</code>, and when the lock arrives later it is released at once. A rejection from the lock passes through unchanged. Later calls resolve at once.</li>
+      <li>Serial grant: <code>id</code> is <code>serial</code>; <code>env</code> is <code>{ CHREODE_GRANT: 'serial' }</code>; <code>started</code> does nothing; <code>release</code> resolves <code>{ coRan: false }</code>.</li>
+      <li>Serial <code>close</code> releases the lock if it is held. A second <code>close</code> does nothing.</li>
+      <li>Inherited grant: <code>id</code> is the value of <code>CHREODE_GRANT</code> in <code>deps.env</code>; <code>env</code> is <code>{}</code>; <code>started</code> does nothing; <code>release</code> resolves <code>{ coRan: false }</code>. <code>close</code> does nothing. It takes no lock and sends nothing.</li>
+      <li>If the contracts stand-in gives an inherited grant another <code>id</code>, keep the stand-in's and say so in the report.</li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing tests
+        <pre><code data-lang="ts">it('takes the leader lock on the first acquire only', async () => {
+  const session = serialSession(deps);
+  expect(session.mode).toBe('serial-fallback');
+  const grant = await session.acquire(0);
+  await session.acquire(1);
+  expect(deps.locks).toEqual([{ path: '/tmp/s/leader.lock', acquired: 1, released: 0 }]);
+  expect(grant.id).toBe('serial');
+  expect(grant.env).toEqual({ CHREODE_GRANT: 'serial' });
+  grant.started(1, 1);
+  expect(await grant.release(outcome)).toEqual({ coRan: false });
+});
+it('close releases the lock once, and twice is safe'); // released: 1 after two closes
+it('close before any acquire takes and releases nothing'); // deps.locks is []
+it('rejects with SchedulerCancelled when the signal aborts while the lock is awaited', async () => {
+  // lock.acquire() is a deferred promise; abort; then resolve the lock with a counting release
+  await expect(acquiring).rejects.toBeInstanceOf(SchedulerCancelled);
+  expect(lateReleases).toBe(1);
+});
+it('rejects the first acquire when the signal is already aborted, asking for no lock');
+it('passes a lock failure through unchanged');
+it('inherited: resolves at once with an empty env and takes no lock', async () => {
+  const session = inheritedSession(testDeps(sched, clock, { env: { CHREODE_GRANT: 'g7' } }));
+  const grant = await session.acquire(0);
+  expect([session.mode, grant.id, grant.env]).toEqual(['inherited', 'g7', {}]);
+  expect(await grant.release(outcome)).toEqual({ coRan: false });
+  expect(sched.connectCalls).toEqual([]);
+});
+it('inherited: rejects the first acquire when the signal is already aborted');</code></pre>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/serial.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>serial.ts</code>. Do not edit <code>src/lock/machine-lock.ts</code>.</li>
+      <li id="t4-s4"><input type="checkbox"> Run the tests again and see them pass</li>
+      <li id="t4-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client/serial.ts src/scheduler/client/serial.spec.ts
+git commit -m "feat(client): serial-fallback and inherited sessions"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: The scheduled session and <code>openSession</code></h2>
+    <ul>
+      <li>Create: <code>src/scheduler/client/scheduled.ts</code>, <code>src/scheduler/client/scheduled.spec.ts</code></li>
+      <li>Modify: <code>src/scheduler/client/index.ts</code> (replace the stand-in <code>openSession</code>), and its spec file <code>src/scheduler/client/index.spec.ts</code> (create it if contracts left none; keep any case of the stand-in that still holds)</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>connectScheduler</code>, <code>SchedulerUnavailable</code>, <code>Connected</code> (Task 3); <code>serialSession</code>, <code>inheritedSession</code> (Task 4); <code>resolveDeps</code> (Task 2); <code>within</code>, <code>aborted</code> (Task 1); <code>describeWait</code>, <code>SchedulerWaitTimeout</code>, <code>SchedulerCancelled</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// scheduled.ts
+export const RELEASE_LIMIT_MS = 5_000;
+export interface Established {
+  connected: Connected;
+  request: RequestSpec;
+}
+export function establish(
+  request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;,
+  deps: ClientDeps,
+  deadline: number
+): Promise&lt;Established&gt;; // rejects with SchedulerUnavailable
+export function waitLine(label: string, text: string): string; // `[chreode] ${label}: ${text}`
+export function unavailableLine(why: string): string;          // `[chreode] scheduler unavailable (${why}); running serially`
+export function scheduledSession(first: Established, deps: ClientDeps): Session;
+
+// index.ts
+export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;ClientDeps&gt;): Promise&lt;Session&gt;;</code></pre>
+      </li>
+      <li><code>establish</code> calls <code>connectScheduler(deps, { start: true, deadline })</code>, then sends <code>enqueue</code> with <code>requestId: deps.newId()</code>, the origin and units given, and <code>jobId</code> from <code>CHREODE_JOB</code> in <code>deps.env</code>, or null when it is unset or empty.</li>
+      <li><code>openSession</code>, in order: resolve the dependencies; a non-empty <code>CHREODE_GRANT</code> gives <code>inheritedSession</code>; <code>schedulerEnabled</code> false gives <code>serialSession</code> with nothing logged; otherwise <code>establish</code> with the deadline <code>now() + maxWaitMs</code>. If that throws <code>SchedulerUnavailable</code>, log <code>unavailableLine(error.message)</code> once and give <code>serialSession</code>. It never rejects.</li>
+      <li><code>openSession</code> does not look at <code>deps.signal</code>; every session's <code>acquire</code> does, first thing.</li>
+      <li>Scheduled <code>acquire(unitIndex, opts)</code>:
+        <ul>
+          <li>The limit is <code>opts.maxWaitMs</code>, or the session's <code>maxWaitMs</code>, counted from the call.</li>
+          <li>It sends <code>want</code> with <code>attempt</code> (default 1), <code>exclusive</code> (default false) and <code>holderPid: null</code>.</li>
+          <li>A <code>queued</code> for this request calls <code>deps.onWait(describeWait(reason))</code>, and logs <code>waitLine(unit label, that text)</code> unless that line is the last one this session logged. The label is <code>units[unitIndex].key.label</code>.</li>
+          <li>A <code>grant</code> with this request id and unit index calls <code>deps.onWait(null)</code> and resolves. Its <code>env</code> is <code>{ CHREODE_GRANT: grantId, CHREODE_TELEMETRY: telemetryPath }</code>.</li>
+          <li>An <code>error</code> message rejects with <code>new Error(message)</code>. The session stays open.</li>
+          <li>At the limit: send <code>cancel</code>, close the session, reject with <code>SchedulerWaitTimeout</code>.</li>
+          <li>On abort, before or during the wait: send <code>cancel</code>, close the session, reject with <code>SchedulerCancelled</code>.</li>
+          <li>Messages for another request id, unit index or grant id are ignored.</li>
+        </ul>
+      </li>
+      <li><code>Grant.started</code> sends <code>started</code>. <code>Grant.release</code> sends <code>release</code> and resolves with the <code>coRan</code> of the <code>released</code> for its grant id. After <code>RELEASE_LIMIT_MS</code> without one it resolves <code>{ coRan: false }</code> and logs <code>[chreode] the scheduler did not answer the release of &lt;label&gt;</code>.</li>
+      <li><code>close</code>: sends <code>cancel</code> unless the request's last unit (the highest index) has been released; closes the channel; rejects a pending <code>acquire</code> with <code>SchedulerCancelled</code>. A second call does nothing. After <code>close</code>, <code>started</code> does nothing and <code>release</code> resolves <code>{ coRan: false }</code> without sending.</li>
+      <li>In this task a connection that closes without <code>close</code> being called leaves a pending <code>acquire</code> waiting. Task 6 gives that case its behaviour.</li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing <code>openSession</code> tests in <code>index.spec.ts</code>. <code>request</code> has origin <code>signoff</code> and two units labelled <code>unit</code> and <code>e2e</code>
+        <pre><code data-lang="ts">it('returns an inherited session when CHREODE_GRANT is set', async () => {
+  // env { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_GRANT: 'g7' }
+  expect(session.mode).toBe('inherited');
+  expect(sched.connectCalls).toEqual([]);
+});
+it('does not treat an empty CHREODE_GRANT as a grant'); // mode 'scheduled'
+it('goes serial without a word when the scheduler is disabled', async () => {
+  // env { CHREODE_SCHEDULER_DIR: '/tmp/s', CHREODE_NO_SCHEDULER: '1' }
+  expect(session.mode).toBe('serial-fallback');
+  expect([sched.connectCalls, deps.spawned, deps.logs]).toEqual([[], [], []]);
+});
+it('enqueues under a new id and returns a scheduled session', async () => {
+  expect(session.mode).toBe('scheduled');
+  expect(sched.last().received[1]).toEqual({
+    type: 'enqueue',
+    request: { requestId: 'r1', origin: 'signoff', jobId: null, units: request.units }
+  });
+});
+it('takes jobId from CHREODE_JOB'); // 'j-9' gives jobId 'j-9'; '' gives null
+it('falls back with one line when the scheduler does not start', async () => {
+  // never listening; advance(10_000)
+  expect(session.mode).toBe('serial-fallback');
+  expect(deps.logs).toEqual(['[chreode] scheduler unavailable (it did not start within 10 s); running serially']);
+});
+it('falls back with one line when hello is not answered');
+it('falls back when the scheduler is still retiring after maxWaitMs'); // maxWaitMs 6_000
+it('resolves even when the signal is already aborted; the first acquire rejects', async () => {
+  await expect(session.acquire(0)).rejects.toBeInstanceOf(SchedulerCancelled);
+});
+it('gives real defaults for the fields a caller leaves out'); // openSession(request, { env: { CHREODE_GRANT: 'g' } }) resolves</code></pre>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Write the failing session tests in <code>scheduled.spec.ts</code>. Each opens a session through <code>openSession</code> with <code>testDeps</code>; <code>conn</code> is <code>sched.last()</code>; <code>grantFor(i)</code> is <code>{ type: 'grant', grantId: 'g1', requestId: 'r1', unitIndex: i, attempt: 1, telemetryPath: '/tmp/s/telemetry/g1.jsonl' }</code>
+        <pre><code data-lang="ts">it('sends want and resolves on the matching grant', async () => {
+  const acquiring = session.acquire(0);
+  await flush();
+  expect(conn.received.at(-1)).toEqual(
+    { type: 'want', requestId: 'r1', unitIndex: 0, attempt: 1, exclusive: false, holderPid: null });
+  conn.send(grantFor(0));
+  const grant = await acquiring;
+  expect(grant.id).toBe('g1');
+  expect(grant.env).toEqual({ CHREODE_GRANT: 'g1', CHREODE_TELEMETRY: '/tmp/s/telemetry/g1.jsonl' });
+});
+it('passes attempt and exclusive through'); // acquire(1, { attempt: 2, exclusive: true })
+it('ignores a grant for another request or another unit'); // then the right one resolves
+it('reports each queued reason and logs a changed one once', async () => {
+  const ahead = { kind: 'ahead', units: 2 } as const;
+  const ceiling = { kind: 'ceiling', running: 3, max: 3 } as const;
+  // send queued(ahead), queued(ahead), queued(ceiling), then the grant
+  expect(deps.waits).toEqual([describeWait(ahead), describeWait(ahead), describeWait(ceiling), null]);
+  expect(deps.logs).toEqual([
+    `[chreode] unit: ${describeWait(ahead)}`,
+    `[chreode] unit: ${describeWait(ceiling)}`
+  ]);
+});
+it('started sends the process tree', () => {
+  grant.started(500, 500);
+  expect(conn.received.at(-1)).toEqual({ type: 'started', grantId: 'g1', rootPid: 500, pgid: 500 });
+});
+it('release sends the outcome and resolves with coRan', async () => {
+  const releasing = grant.release(outcome);
+  expect(conn.received.at(-1)).toEqual({ type: 'release', grantId: 'g1', outcome });
+  conn.send({ type: 'released', grantId: 'other', coRan: false });
+  conn.send({ type: 'released', grantId: 'g1', coRan: true });
+  expect(await releasing).toEqual({ coRan: true });
+});
+it('release gives coRan false after five silent seconds and says so', async () => {
+  await clock.advance(5_000);
+  expect(await releasing).toEqual({ coRan: false });
+  expect(deps.logs).toContain('[chreode] the scheduler did not answer the release of unit');
+});
+it('rejects with SchedulerWaitTimeout at the session limit', async () => {
+  // maxWaitMs 1_000; acquire; advance(1_000)
+  await expect(acquiring).rejects.toBeInstanceOf(SchedulerWaitTimeout);
+  expect(conn.received.at(-1)).toEqual({ type: 'cancel', requestId: 'r1' });
+  expect(conn.closedByClient).toBe(true);
+});
+it('uses the limit given to acquire in place of the session limit'); // acquire(0, { maxWaitMs: 50 }); advance(50)
+it('rejects with SchedulerCancelled when the signal aborts during the wait'); // cancel sent, closed
+it('rejects the acquire with the text of an error message', async () => {
+  conn.send({ type: 'error', code: 'unknown-request', message: 'no such request' });
+  await expect(acquiring).rejects.toThrow('no such request');
+});
+it('close cancels a request with units left and closes the connection');
+it('close sends no cancel once the last unit has been released');
+it('close is safe twice'); // one cancel in conn.received
+it('close while an acquire is pending rejects it with SchedulerCancelled and connects to nothing new', async () => {
+  await expect(acquiring).rejects.toBeInstanceOf(SchedulerCancelled);
+  expect(sched.connections).toHaveLength(1);
+});
+it('after close, started does nothing and release gives coRan false');</code></pre>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/index.spec.ts src/scheduler/client/scheduled.spec.ts</code></pre>
+      </li>
+      <li id="t5-s4"><input type="checkbox"> Implement <code>scheduled.ts</code></li>
+      <li id="t5-s5"><input type="checkbox"> Replace the stand-in <code>openSession</code> in <code>index.ts</code>. Leave <code>queryStatus</code> and <code>stopCommand</code> as they are.</li>
+      <li id="t5-s6"><input type="checkbox"> Run the whole client directory and see it pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client</code></pre>
+      </li>
+      <li id="t5-s7"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client
+git commit -m "feat(client): scheduled sessions and the real openSession"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: Losing the scheduler</h2>
+    <ul>
+      <li>Modify: <code>src/scheduler/client/scheduled.ts</code></li>
+      <li>Create: <code>src/scheduler/client/lost.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>establish</code>, <code>scheduledSession</code>, <code>unavailableLine</code> (Task 5); <code>serialSession</code> (Task 4).</li>
+      <li>Produces: no new export. <code>Session.mode</code> of a scheduled session reads <code>serial-fallback</code> once it has fallen back.</li>
+      <li>"Lost" means the channel's close listener ran and the session's own <code>close</code> did not cause it.</li>
+      <li>Lost while a want is pending: call <code>establish</code> again (a new connection, the whole request under a new id, the deadline being this <code>acquire</code>'s limit), send the same want with the new request id, and keep waiting. The limit still counts from the original call.</li>
+      <li>That is done once per <code>acquire</code>. A second loss in the same <code>acquire</code>, or an <code>establish</code> that throws <code>SchedulerUnavailable</code>, turns the session into a serial one: log the line below, create <code>serialSession(deps)</code>, and settle the pending <code>acquire</code> with that session's <code>acquire</code>. From then on <code>acquire</code> and <code>close</code> go to the serial session.
+        <ul>
+          <li>Second loss: <code>[chreode] scheduler lost twice; running serially</code></li>
+          <li><code>establish</code> failed: <code>unavailableLine(error.message)</code></li>
+        </ul>
+      </li>
+      <li>Lost while a grant is held: log <code>[chreode] scheduler lost; &lt;label&gt; keeps running</code>. That grant's <code>started</code> then does nothing and its <code>release</code> resolves <code>{ coRan: false }</code> at once, sending nothing. A <code>release</code> already waiting for <code>released</code> resolves <code>{ coRan: false }</code> at once.</li>
+      <li>Lost while idle (no want pending, no grant held): nothing is logged.</li>
+      <li>The next <code>acquire</code> after any loss calls <code>establish</code> first, then sends its want. It has its own single reconnection.</li>
+      <li>A grant belongs to the connection it arrived on. Its <code>started</code> and <code>release</code> never go to a later connection.</li>
+    </ul>
+    <ol>
+      <li id="t6-s1"><input type="checkbox"> Write the failing tests. The request has three units labelled <code>unit</code>, <code>e2e</code> and <code>lint</code>
+        <pre><code data-lang="ts">it('reconnects, enqueues the whole request under a new id and wants the same unit', async () => {
+  const acquiring = session.acquire(1, { attempt: 2, exclusive: true });
+  await flush();
+  sched.connections[0].drop();
+  await flush();
+  expect(sched.connections[1].received).toEqual([
+    { type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100 },
+    { type: 'enqueue', request: { requestId: 'r2', origin: 'signoff', jobId: null, units: request.units } },
+    { type: 'want', requestId: 'r2', unitIndex: 1, attempt: 2, exclusive: true, holderPid: null }
+  ]);
+  sched.connections[1].send({ ...grantFor(1), requestId: 'r1' }); // the old id: ignored
+  sched.connections[1].send({ ...grantFor(1), requestId: 'r2' });
+  expect((await acquiring).id).toBe('g1');
+  expect(session.mode).toBe('scheduled');
+});
+it('falls back to serial on a second loss in the same acquire and carries on there', async () => {
+  // drop connection 0, then connection 1
+  const grant = await acquiring;
+  expect([session.mode, grant.id]).toEqual(['serial-fallback', 'serial']);
+  expect(deps.locks).toEqual([{ path: '/tmp/s/leader.lock', acquired: 1, released: 0 }]);
+  expect(deps.logs).toContain('[chreode] scheduler lost twice; running serially');
+  await session.close();
+  expect(deps.locks[0].released).toBe(1);
+});
+it('falls back when the scheduler cannot be reached again', async () => {
+  // drop, with sched.listening = false; advance(10_000)
+  expect(deps.logs).toContain('[chreode] scheduler unavailable (it did not start within 10 s); running serially');
+  expect((await acquiring).id).toBe('serial');
+});
+it('counts the wait limit from the original call across a reconnection');
+// maxWaitMs 1_000: advance(600), drop, advance(400) rejects with SchedulerWaitTimeout
+it('logs and keeps running when the scheduler is lost while a grant is held', async () => {
+  conn.drop();
+  expect(deps.logs).toEqual(['[chreode] scheduler lost; unit keeps running']);
+  grant.started(1, 1);
+  expect(await grant.release(outcome)).toEqual({ coRan: false });
+  expect(sched.connections).toHaveLength(1);
+});
+it('resolves a release that was waiting when the scheduler is lost'); // no advance needed
+it('logs nothing when the scheduler is lost while idle');
+it('the next acquire after a loss reconnects and has its own one reconnection', async () => {
+  // grant on connection 0, drop, release; acquire(1) uses connection 1 with request r2;
+  // drop connection 1: connection 2 gets request r3 and the want; grant there resolves
+  expect(session.mode).toBe('scheduled');
+});
+it('does not send an old grant\'s release on a new connection');</code></pre>
+      </li>
+      <li id="t6-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/lost.spec.ts</code></pre>
+      </li>
+      <li id="t6-s3"><input type="checkbox"> Implement the loss handling in <code>scheduled.ts</code></li>
+      <li id="t6-s4"><input type="checkbox"> Run the whole client directory and see it pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client</code></pre>
+      </li>
+      <li id="t6-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client
+git commit -m "feat(client): reconnect once, then fall back, when the scheduler is lost"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-7">
+    <h2>Task 7: <code>queryStatus</code> and <code>scheduler stop</code></h2>
+    <p>Delivers row real-S6.</p>
+    <p>Implements the spec's <code>sec-query</code> and <code>sec-stop</code>.</p>
+    <ul>
+      <li>Create: <code>src/scheduler/client/query.ts</code>, <code>src/scheduler/client/query.spec.ts</code></li>
+      <li>Create: <code>src/scheduler/client/stop.ts</code>, <code>src/scheduler/client/stop.spec.ts</code></li>
+      <li>Modify: <code>src/scheduler/client/index.ts</code> (the two stubs become re-exports)</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>connectScheduler</code> (Task 3); <code>resolveDeps</code> (Task 2); <code>within</code> (Task 1); <code>fakeScheduler</code>, <code>manualClock</code>, <code>testDeps</code>, <code>WELCOME</code> (Task 3); <code>CommandFn</code>, <code>SchedulerStatus</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// query.ts
+export const STATUS_LIMIT_MS = 5_000;
+export function queryStatus(deps?: Partial&lt;ClientDeps&gt;): Promise&lt;SchedulerStatus | null&gt;;
+
+// stop.ts
+export const stopCommand: CommandFn&lt;
+  Record&lt;string, never&gt;,
+  ClientDeps &amp; { kill: (pid: number) => void; write: (text: string) => void }
+&gt;;
+
+// index.ts
+export { queryStatus } from './query.js';
+export { stopCommand } from './stop.js';</code></pre>
+      </li>
+      <li><code>queryStatus</code> never rejects and never starts a scheduler. With <code>schedulerEnabled</code> false it resolves null without connecting. Otherwise it calls <code>connectScheduler(deps, { start: false, deadline: deps.now() })</code>, which connects once and ends on one <code>retiring</code> answer; any <code>SchedulerUnavailable</code> gives null. After the welcome it sends <code>{ type: 'status' }</code>, waits <code>STATUS_LIMIT_MS</code> for the next message, closes the channel, and resolves with the status, or null on a timeout, a close, or an <code>error</code> message. It enqueues nothing, never retries, and closes its connection before it resolves, whatever the result. <code>CHREODE_GRANT</code> has no effect on it.</li>
+      <li><code>stopCommand(flags, ctx, deps)</code> calls <code>queryStatus(deps)</code> with the dependencies it was given. Null: write <code>[chreode] no scheduler is running</code>, return 0. Otherwise call <code>kill(status.schedulerPid)</code>, write <code>[chreode] sent SIGTERM to the scheduler (pid &lt;pid&gt;)</code>, return 0.</li>
+      <li>Defaults: <code>kill</code> is <code>process.kill(pid, 'SIGTERM')</code>; <code>write</code> prints the text and a newline on stdout. <code>write</code> receives the line without a newline.</li>
+    </ul>
+    <ol>
+      <li id="t7-s1"><input type="checkbox"> Write the failing <code>queryStatus</code> tests in <code>query.spec.ts</code>
+        <pre><code data-lang="ts">it('gives null and starts nothing when no scheduler listens', async () => {
+  sched.listening = false;
+  expect(await queryStatus(deps)).toBeNull();
+  expect(deps.spawned).toEqual([]);
+});
+it('gives the status and closes', async () => {
+  // respond answers hello with WELCOME and status with { type: 'status', status }
+  expect(await queryStatus(deps)).toEqual(status);
+  expect(sched.last().received.map((m) => m.type)).toEqual(['hello', 'status']);
+  expect(sched.last().closedByClient).toBe(true);
+});
+it('gives null when the scheduler is retiring, without waiting'); // one connection, clock.now() is 0
+it('gives null when hello is not answered in five seconds');
+it('gives null when status is not answered in five seconds');
+it('gives null when the connection closes before the status');
+it('gives null without connecting when the scheduler is disabled'); // CHREODE_NO_SCHEDULER=1: connectCalls is []
+it('gives null when the answer to status is an error message');
+it('answers the same with CHREODE_GRANT set'); // still connects and gives the status
+// every case above that connected also asserts sched.last().closedByClient is true,
+// and that nothing but hello and status was sent</code></pre>
+      </li>
+      <li id="t7-s2"><input type="checkbox"> Write the failing <code>stopCommand</code> tests, with <code>testDeps</code> plus a recording <code>kill</code> and <code>write</code>
+        <pre><code data-lang="ts">it('says so when no scheduler is running', async () => {
+  sched.listening = false;
+  expect(await stopCommand({}, null, { ...deps, kill, write })).toBe(0);
+  expect(written).toEqual(['[chreode] no scheduler is running']);
+  expect(killed).toEqual([]);
+  expect(deps.spawned).toEqual([]);
+});
+it('sends no signal to a retiring scheduler', async () => {
+  // respond answers hello with { type: 'retiring' }
+  expect(await stopCommand({}, null, { ...deps, kill, write })).toBe(0);
+  expect(killed).toEqual([]);
+  expect(written).toEqual(['[chreode] no scheduler is running']);
+});
+it('sends SIGTERM to the scheduler and says so', async () => {
+  // respond answers status with a SchedulerStatus whose schedulerPid is 4242
+  expect(await stopCommand({}, null, { ...deps, kill, write })).toBe(0);
+  expect(killed).toEqual([4242]);
+  expect(written).toEqual(['[chreode] sent SIGTERM to the scheduler (pid 4242)']);
+});</code></pre>
+      </li>
+      <li id="t7-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/scheduler/client/query.spec.ts src/scheduler/client/stop.spec.ts</code></pre>
+      </li>
+      <li id="t7-s4"><input type="checkbox"> Implement <code>query.ts</code> and <code>stop.ts</code>, and replace both stubs in <code>index.ts</code> with the re-exports</li>
+      <li id="t7-s5"><input type="checkbox"> Run the whole suite and see it pass
+        <pre><code data-lang="sh">npm test</code></pre>
+      </li>
+      <li id="t7-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/client
+git commit -m "feat(client): queryStatus and scheduler stop"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-8">
+    <h2>Task 8: The gate</h2>
+    <ul>
+      <li>Create: <code>src/gate/protocol.ts</code>, <code>src/gate/run.ts</code>, <code>src/gate/run.spec.ts</code></li>
+      <li>Modify: <code>src/gate/index.ts</code> (replace the stub), and <code>src/gate/index.spec.ts</code> (create it if contracts left none)</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>GateOptions</code>, <code>ENV</code> from <code>../scheduler/contract/env.js</code>; <code>schedulerPaths</code> from <code>../scheduler/contract/paths.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// protocol.ts
+export interface GateRequest {
+  label: string;
+  holds: string[];
+  holderPid: number;
+  cwd: string;
+  argv: string[];
+}
+export interface GateGrant {
+  grantId: string;
+  telemetryPath: string;
+}
+export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;
+
+// run.ts
+export interface GateDeps {
+  env: NodeJS.ProcessEnv; // read, and written on a grant
+  platform: NodeJS.Platform;
+  argv: string[];         // the whole process.argv
+  pid: number;
+  cwd: string;
+  execPath: string;
+  helperPath: string;
+  spawnSync: (
+    file: string,
+    args: string[],
+    options: { stdio: ['ignore', 'pipe', 'inherit']; encoding: 'utf8' }
+  ) => { status: number | null; stdout: string };
+  warn: (text: string) => void;
+}
+export function runGate(options: GateOptions, deps: GateDeps): void;
+
+// index.ts
+export function gate(options: GateOptions): void;
+export type { GateOptions };</code></pre>
+      </li>
+      <li><code>runGate</code> is the spec's six steps. The request is <code>{ label, holds: options.holds ?? [], holderPid: deps.pid, cwd: deps.cwd, argv: deps.argv.slice(2) }</code>, passed as <code>JSON.stringify</code> in the one argument after <code>helperPath</code>.</li>
+      <li>A grant is recognised only when the status is <code>GATE_EXIT.granted</code> and the last non-empty line of stdout parses as JSON with string <code>grantId</code> and <code>telemetryPath</code>.</li>
+      <li>Status <code>GATE_EXIT.timedOut</code> throws <code>new Error('[chreode] timed out waiting for the scheduler')</code>.</li>
+      <li>Everything else calls <code>warn('[chreode] scheduler unavailable; running without it')</code> once and returns.</li>
+      <li><code>gate</code> calls <code>runGate</code> with <code>process.env</code>, <code>process.platform</code>, <code>process.argv</code>, <code>process.pid</code>, <code>process.cwd()</code>, <code>process.execPath</code>, <code>fileURLToPath(new URL('./helper.js', import.meta.url))</code>, <code>child_process.spawnSync</code>, and a <code>warn</code> that writes the text and a newline to stderr.</li>
+      <li>The files under <code>src/gate/</code> other than the helper's import only Node built-ins, each other, and the two contract modules named above by their own paths, never <code>../scheduler/contract/index.js</code>. Nothing from vitest, Playwright, the config loader or <code>src/scheduler/client/</code>.</li>
+    </ul>
+    <ol>
+      <li id="t8-s1"><input type="checkbox"> Write the failing <code>runGate</code> tests. <code>deps()</code> gives <code>env { CHREODE_SCHEDULER_DIR: '/tmp/s' }</code>, platform <code>darwin</code>, argv <code>['/usr/bin/node', '/x/vitest.mjs', 'run', '--coverage']</code>, pid 321, cwd <code>/repo</code>, execPath <code>/usr/bin/node</code>, helperPath <code>/pkg/dist/gate/helper.js</code>, a recording <code>spawnSync</code> and <code>warn</code>
+        <pre><code data-lang="ts">it('returns at once inside a grant', () => {
+  // env.CHREODE_GRANT = 'g1'
+  expect(spawned).toEqual([]);
+});
+it.each([
+  ['the scheduler is disabled', { env: { CHREODE_NO_SCHEDULER: '1' } }],
+  ['the platform is win32', { platform: 'win32' }]
+])('returns at once when %s', (_name, over) => {
+  expect([spawned, warned]).toEqual([[], []]);
+});
+it('runs the helper with the request as JSON', () => {
+  runGate({ label: 'unit' }, d);
+  const [file, args, options] = spawned[0];
+  expect(file).toBe('/usr/bin/node');
+  expect(args[0]).toBe('/pkg/dist/gate/helper.js');
+  expect(JSON.parse(args[1])).toEqual(
+    { label: 'unit', holds: [], holderPid: 321, cwd: '/repo', argv: ['run', '--coverage'] });
+  expect(args).toHaveLength(2);
+  expect(options).toEqual({ stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
+});
+it('passes holds through'); // { label: 'e2e', holds: ['db'] }
+it('sets the grant in the environment', () => {
+  // status 0, stdout '{"grantId":"g5","telemetryPath":"/t/g5.jsonl"}\n'
+  expect(d.env.CHREODE_GRANT).toBe('g5');
+  expect(d.env.CHREODE_TELEMETRY).toBe('/t/g5.jsonl');
+  expect(warned).toEqual([]);
+});
+it('throws when the helper timed out', () => {
+  // status 3
+  expect(() => runGate({ label: 'unit' }, d)).toThrow('[chreode] timed out waiting for the scheduler');
+});
+it.each([
+  ['exit 2', { status: 2, stdout: '' }],
+  ['exit 1', { status: 1, stdout: '' }],
+  ['killed by a signal', { status: null, stdout: '' }],
+  ['exit 0 with nothing printed', { status: 0, stdout: '' }],
+  ['exit 0 with something that is not JSON', { status: 0, stdout: 'hello\n' }],
+  ['exit 0 with JSON that is not a grant', { status: 0, stdout: '{"grantId":5}\n' }],
+  ['a grant line with a failing status', { status: 2, stdout: '{"grantId":"g","telemetryPath":"/t"}\n' }]
+])('warns once and returns on %s', (_name, result) => {
+  expect(warned).toEqual(['[chreode] scheduler unavailable; running without it']);
+  expect(d.env.CHREODE_GRANT).toBeUndefined();
+});</code></pre>
+      </li>
+      <li id="t8-s2"><input type="checkbox"> Write the failing <code>gate</code> test in <code>index.spec.ts</code>
+        <pre><code data-lang="ts">it('returns at once inside a grant', () => {
+  vi.stubEnv('CHREODE_GRANT', 'g1');
+  expect(gate({ label: 'unit' })).toBeUndefined();
+});</code></pre>
+        <p>No other test calls <code>gate</code> itself: without the stubbed grant it would reach for the machine's real scheduler. Unstub in <code>afterEach</code>.</p>
+      </li>
+      <li id="t8-s3"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/gate</code></pre>
+      </li>
+      <li id="t8-s4"><input type="checkbox"> Implement <code>protocol.ts</code>, <code>run.ts</code> and <code>index.ts</code></li>
+      <li id="t8-s5"><input type="checkbox"> Run the tests again and see them pass</li>
+      <li id="t8-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/gate
+git commit -m "feat(gate): the synchronous gate"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-9">
+    <h2>Task 9: The gate's helper</h2>
+    <p>Delivers row real-S7.</p>
+    <ul>
+      <li>Create: <code>src/gate/helper-run.ts</code>, <code>src/gate/helper-run.spec.ts</code>, <code>src/gate/helper.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>GateRequest</code>, <code>GateGrant</code>, <code>GATE_EXIT</code> (Task 8); <code>connectScheduler</code>, <code>SchedulerUnavailable</code> (Task 3); <code>ClientDeps</code>, <code>resolveDeps</code> (Task 2); <code>within</code> (Task 1); <code>waitLine</code> (Task 5); <code>fakeScheduler</code>, <code>manualClock</code>, <code>testDeps</code>, <code>flush</code> (Task 3); <code>repoId</code>, <code>variantOf</code>, <code>describeWait</code> from the contract.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// helper-run.ts
+export const GATE_WAIT_MS = 3_600_000;
+export interface HelperDeps extends ClientDeps {
+  repoIdIn: (cwd: string) => string;
+  out: (line: string) => void; // stdout
+  err: (line: string) => void; // stderr
+}
+export function runHelper(request: GateRequest, deps?: Partial&lt;HelperDeps&gt;): Promise&lt;number&gt;;</code></pre>
+      </li>
+      <li>Defaults: <code>repoIdIn</code> is <code>repoId</code> with an <code>Exec</code> that runs the program in <code>cwd</code>; <code>out</code> and <code>err</code> write the line and a newline to stdout and stderr; the rest come from <code>resolveDeps</code>.</li>
+      <li><code>runHelper</code> never rejects. It has one deadline, <code>now() + GATE_WAIT_MS</code>, taken at the call.
+        <ul>
+          <li>Connect with <code>connectScheduler(deps, { start: true, deadline })</code>. <code>SchedulerUnavailable</code> of kind <code>retiring</code> returns <code>GATE_EXIT.timedOut</code>; any other kind returns <code>GATE_EXIT.unavailable</code>. Nothing is printed in either case.</li>
+          <li>Send <code>enqueue</code> with <code>requestId: deps.newId()</code>, origin <code>direct</code>, <code>jobId</code> null, and one unit: key <code>{ repo: repoIdIn(request.cwd), label: request.label, variant: variantOf(request.argv) }</code>, <code>cwd: request.cwd</code>, <code>command: request.argv.join(' ')</code>, <code>holds: request.holds</code>.</li>
+          <li>Send <code>want</code> for unit 0 with attempt 1, <code>exclusive</code> false and <code>holderPid: request.holderPid</code>.</li>
+          <li>Each <code>queued</code> for this request writes <code>waitLine(request.label, describeWait(reason))</code> through <code>err</code>, unless it is the same as the last line written.</li>
+          <li>On the grant: write <code>JSON.stringify({ grantId, telemetryPath })</code> through <code>out</code>, close the channel, return <code>GATE_EXIT.granted</code>. It sends no <code>started</code>, no <code>release</code> and no <code>cancel</code>.</li>
+          <li>At the deadline: send <code>cancel</code>, close, return <code>GATE_EXIT.timedOut</code>.</li>
+          <li>If the connection closes, or an <code>error</code> message arrives, before the grant: close, return <code>GATE_EXIT.unavailable</code>.</li>
+        </ul>
+      </li>
+      <li><code>helper.ts</code> is the entry point and has no test of its own: it parses <code>process.argv[2]</code> as a <code>GateRequest</code>, awaits <code>runHelper</code>, and calls <code>process.exit</code> with the result. An argument that is missing or does not parse exits with <code>GATE_EXIT.unavailable</code>. It contains nothing else.</li>
+    </ul>
+    <ol>
+      <li id="t9-s1"><input type="checkbox"> Write the failing tests. <code>request</code> is <code>{ label: 'unit', holds: ['db'], holderPid: 321, cwd: '/repo', argv: ['run', 'a.spec.ts'] }</code>; the dependencies are <code>testDeps</code> plus <code>repoIdIn: () => 'me/repo'</code> and recording <code>out</code> and <code>err</code>
+        <pre><code data-lang="ts">it('enqueues one direct unit and wants it for the holder', async () => {
+  const running = runHelper(request, deps);
+  await flush();
+  expect(conn.received.slice(1)).toEqual([
+    { type: 'enqueue', request: { requestId: 'r1', origin: 'direct', jobId: null, units: [{
+      key: { repo: 'me/repo', label: 'unit', variant: variantOf(['run', 'a.spec.ts']) },
+      cwd: '/repo', command: 'run a.spec.ts', holds: ['db'] }] } },
+    { type: 'want', requestId: 'r1', unitIndex: 0, attempt: 1, exclusive: false, holderPid: 321 }
+  ]);
+});
+it('asks for the repo id in the request\'s directory'); // repoIdIn was called with '/repo'
+it('leaves jobId null even when CHREODE_JOB is set');
+it('prints the grant as one JSON line and exits granted, sending nothing more', async () => {
+  conn.send({ type: 'grant', grantId: 'g1', requestId: 'r1', unitIndex: 0, attempt: 1,
+    telemetryPath: '/tmp/s/telemetry/g1.jsonl' });
+  expect(await running).toBe(0);
+  expect(out).toEqual(['{"grantId":"g1","telemetryPath":"/tmp/s/telemetry/g1.jsonl"}']);
+  expect(conn.received.map((m) => m.type)).toEqual(['hello', 'enqueue', 'want']);
+});
+it('writes each new wait sentence to stderr', async () => {
+  // queued ahead 1, queued ahead 1, then the grant
+  expect(err).toEqual([`[chreode] unit: ${describeWait({ kind: 'ahead', units: 1 })}`]);
+});
+it('exits unavailable and prints nothing when the scheduler cannot be started', async () => {
+  // never listening; advance(10_000)
+  expect(await running).toBe(2);
+  expect([out, err]).toEqual([[], []]);
+});
+it('exits unavailable when the connection closes before the grant'); // 2
+it('exits unavailable on an error message'); // 2
+it('cancels and exits timedOut after an hour without a grant', async () => {
+  await clock.advance(3_600_000);
+  expect(await running).toBe(3);
+  expect(conn.received.at(-1)).toEqual({ type: 'cancel', requestId: 'r1' });
+});
+it('exits timedOut when the scheduler is still retiring after an hour'); // 3</code></pre>
+      </li>
+      <li id="t9-s2"><input type="checkbox"> Run them and see them fail
+        <pre><code data-lang="sh">npx vitest run src/gate/helper-run.spec.ts</code></pre>
+      </li>
+      <li id="t9-s3"><input type="checkbox"> Implement <code>helper-run.ts</code> and <code>helper.ts</code></li>
+      <li id="t9-s4"><input type="checkbox"> Build, and check that the two files the gate and the client start exist where they look for them
+        <pre><code data-lang="sh">npm run build
+git status --short dist</code></pre>
+        <p>Expected: the build succeeds; <code>dist/gate/helper.js</code>, <code>dist/gate/index.js</code> and <code>dist/scheduler/main.js</code> are named in the build's output directory (say in the report how you confirmed it), and <code>dist</code> is not tracked.</p>
+      </li>
+      <li id="t9-s5"><input type="checkbox"> Run the whole suite and see it pass
+        <pre><code data-lang="sh">npm test</code></pre>
+      </li>
+      <li id="t9-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/gate
+git commit -m "feat(gate): the helper process"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>

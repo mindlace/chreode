@@ -2,7 +2,10 @@ import { spawn } from 'node:child_process';
 import type { AllowlistEntry } from '../config/types.js';
 import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { PlannedStep } from '../signoff/plan.js';
+import { forwardToGroup, type SignalSource } from './group.js';
 import { decidePolicedOutcome } from './stderr.js';
+
+export { INTERRUPT_GRACE_MS, type SignalSource } from './group.js';
 
 export interface RunResult {
   /** Exit code, or null when killed by a signal. */
@@ -11,11 +14,6 @@ export interface RunResult {
   interrupted: boolean;
   /** Present only when captureStderr was set. */
   stderr?: string;
-}
-
-export interface SignalSource {
-  on(event: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
-  off(event: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
 }
 
 export interface RunOptions {
@@ -32,9 +30,6 @@ export interface RunOptions {
 /** After exit, how long to wait for a captured stderr pipe to drain. A grandchild that
  *  inherited the pipe can hold it open; this bounds the wait. */
 const STDERR_DRAIN_MS = 2_000;
-
-/** After forwarding SIGINT/SIGTERM, how long a step gets to exit before its group is SIGKILLed. */
-export const INTERRUPT_GRACE_MS = 3_000;
 
 /**
  * Run a shell command with a hard wall-clock timeout. The command runs in its OWN process
@@ -62,45 +57,25 @@ export function runWithTimeout(
     let stderrEnded = !capture || child.stderr === null;
     let exitCode: number | null | undefined;
     let timedOut = false;
-    let interrupted = false;
     let settled = false;
 
-    const killGroup = (signal: NodeJS.Signals) => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, signal);
-      } catch {
-        // Group already gone.
-      }
-    };
-    let graceTimer: NodeJS.Timeout | undefined;
-    const onSignal = () => {
-      if (interrupted) {
-        // A second Ctrl-C means "now".
-        killGroup('SIGKILL');
-        return;
-      }
-      interrupted = true;
-      killGroup('SIGTERM');
-      graceTimer = setTimeout(() => killGroup('SIGKILL'), INTERRUPT_GRACE_MS);
-      graceTimer.unref();
-    };
+    const group = forwardToGroup(child, signals);
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup('SIGKILL');
+      group.killGroup('SIGKILL');
     }, timeoutMs);
-    signals.on('SIGINT', onSignal);
-    signals.on('SIGTERM', onSignal);
 
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(graceTimer);
-      // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren).
-      if (interrupted) killGroup('SIGKILL');
-      signals.off('SIGINT', onSignal);
-      signals.off('SIGTERM', onSignal);
-      resolve({ code, timedOut, interrupted, stderr: capture ? stderrBuf : undefined });
+      group.dispose();
+      resolve({
+        code,
+        timedOut,
+        interrupted: group.interrupted(),
+        stderr: capture ? stderrBuf : undefined
+      });
     };
 
     if (capture && child.stderr) {

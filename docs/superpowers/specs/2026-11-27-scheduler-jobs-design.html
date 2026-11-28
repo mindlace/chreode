@@ -66,11 +66,17 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li>The default <code>startOf</code> runs the command below without a shell, with <code>LC_ALL=C</code> and <code>TZ=UTC</code> laid over the process environment, and reads the one date it prints as UTC.</li>
       <li>The two variables make every process on the machine read the same text for the same process, whatever its own locale and time zone.</li>
       <li>It gives null when the command fails, prints nothing, or prints text that is not a date, and on <code>win32</code> without running anything.</li>
+      <li>The command runs synchronously, so it has a time limit of <code>START_OF_LIMIT_MS</code>. A command that has not ended by then is killed, and the answer is null.</li>
+      <li>The default <code>startOf</code> remembers, for as long as its process lives, that the command could not be started or ran out its time limit. From then on it gives null without running anything.</li>
+      <li>A machine with no usable <code>ps</code> therefore costs a process one failed start or one time limit, not one at every reading of a job.</li>
+      <li>A command that started and ended with a failure, as it does for a pid no process has, is not remembered. The next call runs it again.</li>
     </ul>
     <pre><code data-lang="sh">ps -o lstart= -p &lt;pid&gt;</code></pre>
     <pre><code data-lang="ts">export const QUEUED_LIMIT_MS = 5 * 60_000;
-export const START_SLACK_MS = 5_000;</code></pre>
+export const START_SLACK_MS = 5_000;
+export const START_OF_LIMIT_MS = 2_000;</code></pre>
     <dl>
+      <dt><code>START_OF_LIMIT_MS</code></dt><dd>How long the default <code>startOf</code> lets its command run. The command normally ends in a few milliseconds; the limit is for one that hangs.</dd>
       <dt><code>QUEUED_LIMIT_MS</code></dt><dd>How long a job may read <code>queued</code> before it is lost. A runner writes <code>running</code> as its first act, so a job still <code>queued</code> after this has no runner that will ever do it.</dd>
       <dt><code>START_SLACK_MS</code></dt><dd>How far two readings of one process's start time may differ. <code>ps</code> prints whole seconds, and on some systems works the time out afresh at each call.</dd>
     </dl>
@@ -152,6 +158,7 @@ const split = job.argv.indexOf('--');
 const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-detach', ...job.argv.slice(split)];</code></pre>
     <ol>
       <li>Read the record. If it is missing, print an error and return 1.</li>
+      <li>If the record reads <code>queued</code> and <code>now</code> is more than <code>QUEUED_LIMIT_MS</code> after its <code>createdAt</code>, print the line below and return 1.</li>
       <li>Call <code>startOf</code> with its own pid. Unless the answer is null, write it as decimal text to <code>runner.start</code> in the job directory.</li>
       <li>Write state <code>running</code>, <code>startedAt</code> and its own pid.</li>
       <li>Call <code>main</code> with the arguments above, the process environment, and a context.</li>
@@ -165,11 +172,14 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>The context's <code>signal</code> belongs to an <code>AbortController</code> the runner owns.</li>
       <li>Finishing writes <code>exitCode</code>, <code>finishedAt</code> and a null <code>waitingFor</code>.</li>
       <li>Every record write goes to <code>job.json.tmp</code> and is renamed over <code>job.json</code>.</li>
-      <li>From step 3 on, the runner is the only process that writes <code>job.json</code>.</li>
+      <li>From step 4 on, the runner is the only process that writes <code>job.json</code>.</li>
+      <li>Step 2 is for a runner that took longer than <code>QUEUED_LIMIT_MS</code> to reach its first write, on a machine that was suspended or thrashing. Every reader already reports its job as <code>lost</code>, and another <code>signoff</code> or <code>check</code> may have been submitted in the worktree since.</li>
+      <li>A runner that returns at step 2 writes nothing in the job directory and never calls <code>main</code>. The record stays <code>queued</code>, so the job goes on reading <code>lost</code>.</li>
       <li>The error of a rejecting <code>main</code> can come from any part of chreode, and some of those messages already start with <code>[chreode]</code>. The runner prints such a message as it is, and puts <code>[chreode] </code> before any other.</li>
       <li><code>runner.start</code> is written once, before the record first reads <code>running</code>, and only by the runner. A record that reads <code>running</code> therefore always has its <code>runner.start</code> beside it, where the start time could be read at all.</li>
       <li>If <code>runner.start</code> cannot be written, the runner carries on without it. The job is then told from another process by its pid alone.</li>
     </ul>
+    <pre><code data-lang="text">[chreode] job &lt;id&gt; waited too long for its runner and was given up as lost; not running it</code></pre>
 
     <section id="sec-cancelled">
       <h3>Being cancelled</h3>
@@ -190,6 +200,9 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>A job id is eight hex characters, digits and the lowercase letters <code>a</code> to <code>f</code>. An id of any other form names no job: the store never joins it onto <code>jobsDir</code> and never opens a file for it.</li>
       <li>For such an id <code>readJob</code> gives null, and <code>watchJob</code> and <code>cancelJob</code> reject as for a job that does not exist. <code>listJobs</code> passes over a directory entry whose name is not a job id.</li>
       <li>An id typed at the command line, such as <code>../x</code>, therefore cannot make chreode read a record or signal a pid outside the job store.</li>
+      <li>A job's id is the name of its directory. A <code>job.json</code> whose <code>id</code> field is not that name is not a record: the store reads it as it reads a file that does not parse, and gives no job for it.</li>
+      <li>Every record the store gives out therefore has the id of the directory it was read from, and every path the store builds from a record's id lies inside the job store. That holds for the directory a retention sweep removes.</li>
+      <li>A directory whose record is not one is passed over by <code>listJobs</code>, so no sweep removes it. It stays until it is removed by hand.</li>
       <li><code>watchJob</code> rejects when the job does not exist. The message is <code>no such job: &lt;id&gt;</code>, the same for <code>cancelJob</code>.</li>
       <li>It copies <code>output.log</code> to <code>opts.out</code> from the first byte.</li>
       <li>It then checks every 250 ms for more output and for a change of state.</li>
@@ -218,7 +231,11 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
         <li>Case 3 is a job with no runner at all: a submitter that was killed between writing the record and starting the runner, or a runner that died before its first write and whose pid was taken again. It applies with or without a runner pid.</li>
         <li>A <code>queued</code> job with no runner pid, created less than <code>QUEUED_LIMIT_MS</code> ago, is not lost.</li>
         <li>A <code>runner.start</code> that is missing, empty or not a number holds no time, and a <code>startOf</code> that gives null gives no time. Case 2 then does not apply: a time that cannot be read is not a different time.</li>
-        <li>A lost job stays lost. Its pid, if another process has it, is never signalled, because <code>cancelJob</code> returns a job in a final state unchanged.</li>
+        <li>A lost job stays lost: no runner is left that will write its record. A runner that wakes after case 3 has applied returns without running the job, as <a href="#sec-run">The job runner</a> says.</li>
+        <li>A lost job's pid, if another process has it, is never signalled, because <code>cancelJob</code> returns a job in a final state unchanged.</li>
+        <li>Case 2 trusts <code>startOf</code> to give the same time for one process at every call, within <code>START_SLACK_MS</code>. macOS, the first target, stores a process's start time, so it does.</li>
+        <li>A system whose <code>ps</code> works the start time out from the wall clock at each call does so only while the clock runs evenly. There, a clock set forward or back by more than <code>START_SLACK_MS</code> while a job runs makes the job read <code>lost</code> although its runner lives.</li>
+        <li>This is accepted as rare. The runner is not touched: it finishes the work and writes the final state, and a reading made after that gives the final state, because a record in a final state is given as it is stored.</li>
         <li>A lost job is not active, so it neither refuses nor joins a later <code>signoff</code> or <code>check</code> in its worktree.</li>
         <li>Once the store has both times for a job and pid, it remembers whether they agreed for as long as its process lives, answers case 2 from that, and does not call <code>startOf</code> for that job and pid again. A watcher that reads a live job every 250 ms therefore starts <code>ps</code> once.</li>
         <li>While either time is missing there is nothing to remember, and the store looks again at the next reading.</li>
@@ -335,6 +352,9 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>A lost job in the worktree does not refuse and is not joined by a new <code>signoff</code>; <code>cancelJob</code> on it calls <code>kill</code> for nothing; submitting removes a lost job's directory once it was created more than <code>JOB_RETENTION_MS</code> ago, and leaves a younger one.</li>
       <li>The runner writes <code>runner.start</code> before its first write of <code>job.json</code>; with a <code>startOf</code> that gives null it writes no such file; with a <code>runner.start</code> that cannot be written it still runs the job.</li>
       <li>The default <code>startOf</code>, with nothing injected: for the test's own pid it gives a time not later than now; for a pid that no process has it gives null. This test runs a real <code>ps</code> command.</li>
+      <li>The default <code>startOf</code>, with the function that runs its command replaced: a command that cannot be started, and one that runs out <code>START_OF_LIMIT_MS</code>, each give null, and the next call gives null without running anything; a command that ends with a failure gives null and is run again at the next call; the command is given <code>START_OF_LIMIT_MS</code> as its time limit.</li>
+      <li>A <code>job.json</code> whose <code>id</code> is not its directory's name, <code>../..</code> among the values tried: <code>readJob</code> gives null, <code>listJobs</code> leaves it out, a submission's sweep removes nothing for it although its <code>finishedAt</code> is old, and <code>runJob</code> for that directory returns 1 without calling <code>main</code>.</li>
+      <li>A runner that starts late: with a <code>queued</code> record older than <code>QUEUED_LIMIT_MS</code>, <code>runJob</code> prints the line, returns 1, writes no file and does not call <code>main</code>; with one just inside the limit it runs the job.</li>
       <li>The pid from <code>runner.pid</code> while the record's is null; a runner that died before its first write reads as <code>lost</code>; a missing or unreadable <code>runner.pid</code>.</li>
       <li><code>watchToEnd</code>: each of its steps, both JSON forms, the pending and lost messages, the terminal <code>SIGINT</code>, no handler without a terminal.</li>
       <li>Each command's output and exit code.</li>
@@ -563,7 +583,7 @@ export interface PolicyFile {
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>

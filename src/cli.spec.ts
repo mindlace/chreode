@@ -434,16 +434,36 @@ describe('main', () => {
   describe('run and its --', () => {
     const FORM = 'chreode run [options] -- <command...>';
 
-    /** Runs main, returning its code and every line it printed to stderr. */
-    async function mainErr(...words: string[]): Promise<{ code: number; lines: string[] }> {
+    class Exited extends Error {}
+
+    /**
+     * Runs main, returning its code, every line it printed through console.error, what was
+     * written to stdout, and each code the process was asked to exit with. An exit is trapped
+     * (it throws, so the parse stops there) rather than ending the test process.
+     */
+    async function mainErr(
+      ...words: string[]
+    ): Promise<{ code: number; lines: string[]; out: string; exits: unknown[] }> {
       const lines: string[] = [];
-      const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      const exits: unknown[] = [];
+      let out = '';
+      const err = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
         lines.push(a.map(String).join(' '));
       });
+      const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+        out += String(chunk);
+        return true;
+      });
+      const exit = vi.spyOn(process, 'exit').mockImplementation((c?: unknown) => {
+        exits.push(c);
+        throw new Exited(`exit ${String(c)}`);
+      });
       try {
-        return { code: await main(argv(...words), env), lines };
+        return { code: await main(argv(...words), env), lines, out, exits };
       } finally {
-        spy.mockRestore();
+        exit.mockRestore();
+        write.mockRestore();
+        err.mockRestore();
       }
     }
 
@@ -517,14 +537,47 @@ describe('main', () => {
       ['a stray word before --', ['run', 'vitest', '--', '--json']],
       ['a stray word between options and --', ['run', '--label', 't', 'stray', '--', 'x']],
       ['an option that is not its own before --', ['run', '--bogus', '--', 'x']],
-      ['a value given to a flag that takes none', ['run', '--json=1', '--', 'x']]
+      ['a value given to a flag that takes none', ['run', '--json=1', '--', 'x']],
+      ['nothing after --', ['run', '--']],
+      ['the -- where the value of --label should be', ['run', '--label', '--', 'x']]
     ])('with %s, prints the form, returns 1 and calls no action', async (_case, words) => {
-      const { code, lines } = await mainErr(...words);
+      const { code, lines, out, exits } = await mainErr(...words);
       expect(code).toBe(1);
       expect(lines).toHaveLength(1);
       expect(lines[0]).toMatch(/^\[chreode\] /);
       expect(lines[0]).toContain(FORM);
+      expect([out, exits]).toEqual(['', []]);
       expect(commandCalls).toEqual([]);
+    });
+
+    it('gives run --label a -- x the label a and the command x', async () => {
+      const { code, lines } = await mainErr('run', '--label', 'a', '--', 'x');
+      expect([code, lines]).toEqual([0, []]);
+      expect(commandCalls[0]!.args[0]).toMatchObject({ label: 'a', command: ['x'] });
+    });
+
+    it.each([
+      [['run', '--help']],
+      [['run', '-h']],
+      [['run', '--help', '--', 'x']],
+      [['run', '--label', '--help', '--', 'x']],
+      [['run', '--label', '-h', '--', 'x']],
+      [['run', '--wait', '--help', '--', 'x']],
+      [['run', '--holds', '--help', '--', 'x']],
+      [['run', '--label', '--help']]
+    ])('%j prints no form line and reaches the help of run', async (words) => {
+      const { lines, out, exits } = await mainErr(...words);
+      expect(lines.filter((l) => l.includes(FORM))).toEqual([]);
+      expect(out).toMatch(/^Usage: chreode run /);
+      expect(out).toContain('run a command through the scheduler');
+      expect(exits).toEqual([0]);
+      expect(commandCalls).toEqual([]);
+    });
+
+    it('after --, --help is a word of the command', async () => {
+      const { code, lines, exits } = await mainErr('run', '--', 'x', '--help');
+      expect([code, lines, exits]).toEqual([0, [], []]);
+      expect(commandCalls[0]!.args[0]).toMatchObject({ command: ['x', '--help'] });
     });
   });
 });

@@ -178,7 +178,9 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
       <li>A <code>run</code> with no <code>--</code>, or with a word before the <code>--</code> that is not one of its own options, is an error. <code>main</code> prints a <code>[chreode]</code> line that gives the form below, returns 1 and calls no action.</li>
       <li>The first <code>--</code> always ends the options of <code>run</code>, wherever it stands. An option that takes a value, such as <code>--label</code>, and has the <code>--</code> where its value should be has no value, and that is the same error. <code>chreode run --label -- x</code> prints the form and returns 1.</li>
       <li>A <code>run</code> with nothing after the <code>--</code> has no command, and that is the same error too. <code>main</code> makes these checks itself, before the program parses the arguments, so each of them ends in the one <code>[chreode]</code> line and a returned 1, never in the parser's own message or a process exit.</li>
-      <li><code>--help</code> or <code>-h</code> among the words before the first <code>--</code>, or anywhere when there is no <code>--</code>, is a request for help, not an error. <code>main</code> makes none of the checks above and leaves the arguments to the program, which shows the help of <code>run</code> as it does for every other command.</li>
+      <li><code>--help</code> or <code>-h</code> among the words before the first <code>--</code>, or anywhere when there is no <code>--</code>, is a request for help, not an error. <code>main</code> makes none of the checks above, and the program shows the help of <code>run</code> as it does for every other command.</li>
+      <li>A help word wins wherever it stands among those words, the place of an option's value included. <code>chreode run --label --help -- x</code> and <code>chreode run --label --help</code> both show the help of <code>run</code>; neither calls the action, and neither is the form error.</li>
+      <li>To make that so, <code>main</code> gives the program the words <code>run --help</code> in place of the words of that <code>run</code>. The program's parser therefore never reads a help word as the value of <code>--label</code>, <code>--holds</code> or <code>--wait</code>.</li>
       <li>After a <code>--</code>, <code>--help</code> is a word of the command like any other.</li>
       <li>The arguments of a <code>run</code> that reaches its action therefore always hold a <code>--</code> with at least one word after it, and every option of <code>run</code> stands before it. A job runner splits them at the first <code>--</code> and puts <code>--no-detach</code> before it.</li>
       <li><code>--no-detach</code> is the commander negation that sets <code>detach</code> to false.</li>
@@ -208,7 +210,8 @@ export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;
       <li>The stand-in gets its lock by calling <code>deps.lock</code> with that path. A caller that passes only <code>SessionDeps</code> fields gets the default.</li>
       <li>The default <code>lock</code> is <code>fileLock</code> from <code>src/lock/machine-lock.ts</code> with the label <code>signoff</code>, the hint <code>signoffLock</code> gives, and the session's <code>log</code> as its log. A waiter therefore prints what a signoff waiting for the lock prints today.</li>
       <li>Later <code>acquire</code> calls resolve at once. <code>close</code> is safe to call twice, and releases nothing when no <code>acquire</code> was made.</li>
-      <li>An <code>acquire</code> after <code>close</code> takes the lock again, and the next <code>close</code> releases it. No caller in this package acquires on a closed session.</li>
+      <li>The stand-in does not carry S6's rule for a closed session: its <code>acquire</code> after <code>close</code> takes the lock again, and the next <code>close</code> releases it. No caller in this package acquires on a closed session.</li>
+      <li>The rule arrives with the <code>client</code> unit, whose sessions replace the stand-in and whose tests replace the stand-in's in <code>src/scheduler/client/index.spec.ts</code>.</li>
       <li>A serial grant has the id <code>serial</code> and the environment S6 gives for <code>serial-fallback</code> mode.</li>
       <li>With <code>CHREODE_GRANT</code> set and not empty, the stand-in <code>openSession</code> returns a session of mode <code>inherited</code> that takes no lock.</li>
       <li>An inherited grant has the value of <code>CHREODE_GRANT</code> as its id and an empty environment.</li>
@@ -302,6 +305,7 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li>Every <code>acquire</code> call is recorded in <code>acquired</code>, a rejected one included. An option the caller left out is recorded as <code>attempt</code> 1, <code>exclusive</code> false and a null <code>maxWaitMs</code>.</li>
       <li>A rejected <code>acquire</code> calls no <code>onWait</code> and uses up no grant id: the next grant has the next number.</li>
       <li>A grant's <code>started</code> and <code>release</code> are recorded in <code>started</code> and <code>released</code>. <code>close</code> sets <code>closed</code>.</li>
+      <li>A <code>fakeSession</code> grants an <code>acquire</code> made after <code>close</code> like any other. A test that needs the rejection S6 gives a closed session asks for it with <code>rejectAcquire</code>.</li>
       <li><code>fakeProbe</code> returns its scripted samples in order and repeats the last one.</li>
       <li>With no <code>machine</code> script, or an empty one, <code>machine()</code> returns the idle sample below. With no <code>trees</code> script, or an empty one, <code>trees()</code> returns an empty array.</li>
       <li><code>fakePolicy</code> fills the fields its function leaves out: no admission, no brake, no reasons, a recheck of 5000.</li>
@@ -356,6 +360,7 @@ const idle: MachineSample = {
       <li>CLI, <code>run</code>: a command's own flags after <code>--</code> reach <code>RunFlags.command</code> untouched; with no <code>--</code>, and with a stray word before it, <code>main</code> returns 1, prints the form and calls no action.</li>
       <li>CLI, <code>run</code>: <code>run --</code> with nothing after it, and <code>run --label -- x</code>, each make <code>main</code> return 1, print the form and call no action, without the process exiting; <code>run --label a -- x</code> gives the label <code>a</code> and the command <code>x</code>.</li>
       <li>CLI, <code>run</code>: <code>run --help</code> and <code>run -h</code> with no <code>--</code>, and <code>run --help -- x</code>, print no form line and reach the program's help; <code>run -- x --help</code> calls the action with <code>--help</code> in the command.</li>
+      <li>CLI, <code>run</code>, a help word where an option's value should be: <code>run --label --help -- x</code>, <code>run --label -h -- x</code>, <code>run --wait --help -- x</code>, <code>run --holds --help -- x</code> and <code>run --label --help</code> with no <code>--</code> each reach the program's help, call no action and print no form line.</li>
       <li>The stand-in <code>openSession</code>, with <code>deps.lock</code> injected: the lock is asked for at <code>leaderLock</code>, taken once across several <code>acquire</code> calls and released on <code>close</code>; a second <code>close</code> does nothing; an <code>acquire</code> after <code>close</code> takes the lock again.</li>
       <li>The stand-in's grants: the id and environment in each mode, and no lock taken in <code>inherited</code> mode.</li>
       <li>Each fake behaves as described above.</li>
@@ -729,6 +734,8 @@ settling   waiting for the machine to settle</code></pre>
         <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
       </ul>
     </section>
@@ -1051,7 +1058,7 @@ npx --no-install chreode hook</code></pre>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
         <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
-        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li><code>eval</code> is denied when <code>mediate</code> is not empty. So is a command whose program name is not written out, such as <code>$CMD</code>, wherever it stands, the argument of <code>bash -c</code> or <code>sh -c</code> included. A variable in a program's directory or among its arguments hides nothing.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
       </ul>
     </section>
@@ -1336,7 +1343,7 @@ export interface InstallFlags {
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>

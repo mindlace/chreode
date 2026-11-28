@@ -14,7 +14,8 @@ import {
 import { mergeBaseBranch } from '../git/merge.js';
 import { versionOnlyPaths } from '../git/version-only.js';
 import { repoInfo, type RepoInfo } from '../github/status.js';
-import { defaultExec, defaultRun, type Exec, type Run } from '../run/exec.js';
+import { defaultExec, runShell, type Exec } from '../run/exec.js';
+import { withGrant } from '../run/granted.js';
 import { runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
 import { openSession } from '../scheduler/client/index.js';
 import {
@@ -43,8 +44,8 @@ export interface SignoffOptions {
 
 export interface SignoffDeps {
   exec: Exec;
-  /** Runs afterMerge. Task 6 replaces it with runShell. */
-  run: Run;
+  /** Runs afterMerge under its grant. */
+  runShell: typeof runShell;
   openSession: (request: Pick<RequestSpec, 'origin' | 'units'>) => Promise<Session>;
   runStep: ScheduledRunDeps['runStep'];
   readTelemetry: ScheduledRunDeps['readTelemetry'];
@@ -61,19 +62,24 @@ export interface SignoffDeps {
   error: (m: string) => void;
 }
 
+/** The environment of signoff's children, which can detect the gate (e.g. to quiet
+ *  build-tool stderr) via CHREODE_SIGNOFF=1. */
+function signoffEnv(stepEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { ...process.env, CHREODE_SIGNOFF: '1', ...stepEnv };
+}
+
 function defaultDeps(
   config: ResolvedConfig,
   opts: SignoffOptions,
   stepEnv: NodeJS.ProcessEnv = {},
   ctx?: RunContext
 ): SignoffDeps {
-  // Children can detect the gate (e.g. to quiet build-tool stderr) via CHREODE_SIGNOFF=1.
-  const env = { ...process.env, CHREODE_SIGNOFF: '1', ...stepEnv };
+  const env = signoffEnv(stepEnv);
   let repo: RepoInfo | null = null;
   const getRepo = () => (repo ??= repoInfo(defaultExec));
   return {
     exec: defaultExec,
-    run: (command) => defaultRun(command, env),
+    runShell,
     openSession: (request) =>
       ctx ? openSession(request, { onWait: ctx.onWait, signal: ctx.signal }) : openSession(request),
     runStep: stepRunner({
@@ -175,9 +181,26 @@ export async function runSignoffReport(
     if (config.afterMerge) {
       d.log(`[chreode] afterMerge: ${config.afterMerge}`);
       const before = d.exec('git', ['rev-parse', 'HEAD']).trim();
-      try {
-        d.run(config.afterMerge);
-      } catch {
+      const command = config.afterMerge;
+      const ran = await withGrant(
+        {
+          origin: 'signoff',
+          unit: {
+            key: { repo: d.repo(), label: 'afterMerge', variant: '' },
+            cwd: d.cwd(),
+            command,
+            holds: []
+          }
+        },
+        signoffEnv(),
+        (run) => run(command),
+        d
+      );
+      if (ran.kind === 'refused') {
+        d.error(`[chreode] ${message(ran.error)}`);
+        return { exitCode: 1, steps: [] };
+      }
+      if (ran.kind === 'rejected') {
         d.error('[chreode] afterMerge failed');
         return { exitCode: 1, steps: [] };
       }
@@ -297,7 +320,7 @@ export async function runSignoffReport(
   const allowedStderr = results.filter((r) => r.outcome === 'allowed-stderr').map((r) => r.label);
 
   // 6. Flakes: after the steps, passed or failed, so a flake is charged to the run that saw
-  //    it. Network, not machine load: the lock is already released.
+  //    it. Network, not machine load: the session is already closed.
   let escalated = false;
   if (config.flakes !== null) {
     const outcome = runFlakePhase({
@@ -327,7 +350,10 @@ export async function runSignoffReport(
   }
 
   // 7. Tail
-  if (ctx?.signal.aborted) return { exitCode: 1, steps: results };
+  if (ctx?.signal.aborted) {
+    d.error('[chreode] signoff was cancelled before the push; nothing was pushed or posted');
+    return { exitCode: 1, steps: results };
+  }
   try {
     runTail(
       {
