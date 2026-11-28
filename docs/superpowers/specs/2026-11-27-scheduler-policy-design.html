@@ -58,8 +58,13 @@
     <ul>
       <li>A signal that needs a value which is null is not raised.</li>
       <li><code>swap</code> is not raised without a previous sample.</li>
+      <li>The swap-out rate is the rise in <code>swapOutPages</code> divided by the seconds from <code>previousSample.at</code> to <code>sample.at</code>.</li>
+      <li>When <code>sample.at</code> is not later than <code>previousSample.at</code>, the rate is unknown and <code>swap</code> is not raised, whatever the rise.</li>
+      <li>A counter that fell gives a negative rate, which is not above the limit.</li>
       <li>With no sample at all, no signal is raised.</li>
-      <li><code>braked</code> lists the raised signals in the table's order.</li>
+      <li><code>braked</code> is empty unless the decision ends at step 4 of <a href="#sec-algorithm">Decision</a>, the one step where a raised signal stops admission.</li>
+      <li>There, <code>braked</code> lists the raised signals in the table's order.</li>
+      <li>A decision that ends at step 1, 2 or 3 has an empty <code>braked</code> even while a signal is raised: an empty queue, an empty machine or the settle gap decided that call, not the brake.</li>
     </ul>
   </section>
 
@@ -77,8 +82,8 @@
     <ol>
       <li>If <code>waiting</code> is empty, admit nothing.</li>
       <li>If nothing is running, admit the head. Brakes, room and settling are ignored.</li>
-      <li>If <code>now - lastAdmissionAt</code> is under <code>settleMs</code>, admit nothing. Every waiting unit's reason is <code>settling</code> with the remaining time.</li>
-      <li>If any brake signal is raised, admit nothing. Every waiting unit's reason is <code>brake</code> with the signals.</li>
+      <li>If <code>lastAdmissionAt</code> is not null and <code>now - lastAdmissionAt</code> is under <code>settleMs</code>, admit nothing. Every waiting unit's reason is <code>settling</code> with the remaining time.</li>
+      <li>If any brake signal is raised, admit nothing. Every waiting unit's reason is <code>brake</code> with the signals, and <code>braked</code> holds the same signals.</li>
       <li>If the number of running units is at or above the ceiling, admit nothing. Every waiting unit's reason is <code>ceiling</code> with the number running and the ceiling.</li>
       <li>If needed(head) is at most room, admit the head.</li>
       <li>Otherwise find the earliest defined end among the running units. If none is defined, admit nothing.</li>
@@ -87,7 +92,11 @@
     </ol>
     <ul>
       <li>In steps 6 to 9, a head that was not admitted has the reason <code>no-room</code>, with needed(head) and the room, floored at zero.</li>
-      <li>In steps 6 to 9, every other unit that was not admitted has the reason <code>ahead</code>, with the number of waiting units before it.</li>
+      <li>In step 2 and in steps 6 to 9, every unit other than the head that was not admitted has the reason <code>ahead</code>, with the number of waiting units before it.</li>
+      <li>That number is the unit's index in <code>waiting</code>, so a unit admitted in the same call is counted when it is ahead.</li>
+      <li>Every call that ends at step 2 or later therefore gives a reason for each waiting unit it did not admit, and none for the one it admitted.</li>
+      <li>A null <code>lastAdmissionAt</code> means there is no admission to settle after. Step 3 does not apply, whatever is running, and the decision continues at step 4.</li>
+      <li>The remaining settle time is <code>settleMs - (now - lastAdmissionAt)</code>.</li>
       <li><code>recheckInMs</code> is the remaining settle time in step 3, 2000 in step 4, and 5000 otherwise.</li>
       <li>The policy never returns reasons of kind <code>holds</code> or <code>exclusive</code>. The scheduler gives those.</li>
     </ul>
@@ -105,7 +114,11 @@
     <h2>Tests</h2>
     <ul>
       <li>Each numbered step, with an input built to reach exactly that step.</li>
+      <li>Step 2 with three waiting units: the head is admitted and has no reason, and the other two have <code>ahead</code> with 1 and 2.</li>
+      <li>A null <code>lastAdmissionAt</code> with a unit running: step 3 is passed over, no reason is <code>settling</code>, and the decision is the one steps 4 to 9 give.</li>
       <li>Each brake signal alone, and each with its null or missing-sample case.</li>
+      <li><code>swap</code> with a large rise between two samples that have the same <code>at</code>, and between two whose <code>at</code> goes backwards: not raised in either.</li>
+      <li>With a signal raised, a decision that ends at step 2 admits the head with an empty <code>braked</code>, and one that ends at step 3 gives <code>settling</code> reasons with an empty <code>braked</code>.</li>
       <li>Backfill: a short known unit admitted behind a head that does not fit; refused when it would end after the earliest end; refused when it has no estimate; refused when no running unit has an estimate.</li>
       <li>Live size above the estimate reduces the room.</li>
       <li><code>maxRunning</code> 0 derives from the cores; a set value overrides it.</li>
@@ -308,6 +321,7 @@ export interface SchedulerStatus {
         <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
         <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
         <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
         <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
         <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
         <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
@@ -405,7 +419,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>

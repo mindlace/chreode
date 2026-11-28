@@ -74,7 +74,11 @@ top -l 1 -stats pid,mem,time</code></pre>
         <li><code>cpuMs</code> is the sum of the tree's CPU times from <code>ps</code>.</li>
         <li>A CPU time has the form <code>[[days-]hours:]minutes:seconds[.hundredths]</code>.</li>
         <li>With <code>footprint</code>, the two commands run in parallel, and <code>footprintBytes</code> is the sum of <code>top</code>'s <code>MEM</code> column over the tree's pids.</li>
-        <li>A <code>MEM</code> value is a number, a K, M or G suffix as a power of 1024, and an optional trailing <code>+</code> or <code>-</code>.</li>
+        <li>A <code>MEM</code> value is a number, an optional B, K, M or G suffix, and an optional trailing <code>+</code> or <code>-</code>. B and no suffix mean bytes; K, M and G are powers of 1024.</li>
+        <li>A <code>MEM</code> cell of any other form, such as <code>N/A</code>, is unreadable. Its row counts as 0 bytes and the rest of the tree is summed.</li>
+        <li>A pid of the tree that has no row in <code>top</code>'s table counts as 0 bytes too.</li>
+        <li>When the tree has processes and none of them has a readable <code>MEM</code> cell, <code>footprintBytes</code> is null, so a footprint of zero is never reported for a tree that was not measured.</li>
+        <li>A row's cells are read separately. An unreadable <code>MEM</code> cell does not stop the row's time from being read.</li>
         <li><code>top</code> prints a header before its table. Parsing starts at the line after the one that begins with <code>PID</code>.</li>
         <li>If <code>ps</code> fails, every root is reported with <code>processes</code> 0, <code>rssBytes</code> 0 and null for the rest.</li>
         <li>If <code>top</code> fails, <code>footprintBytes</code> is null and the <code>kernel_task</code> readings are left as they were.</li>
@@ -88,7 +92,10 @@ top -l 1 -stats pid,mem,time</code></pre>
       <ul>
         <li>The <code>top</code> row whose pid is 0 gives <code>kernel_task</code>'s cumulative CPU time.</li>
         <li>The probe stores that time with the time it was read.</li>
+        <li>The row's <code>MEM</code> cell plays no part in the reading. If the row is missing or its time cannot be read, no reading is stored and the stored ones stay as they were.</li>
         <li>When it stores a second reading, it also stores the rate: the rise in CPU milliseconds divided by the milliseconds between the two readings.</li>
+        <li>A rate is worked out only when the new reading was read later than the stored one and its CPU time is not lower. A CPU time that did not rise gives a rate of 0.</li>
+        <li>Otherwise the new reading replaces the stored one and the stored rate stays as it was, null if there was none. The next reading is measured against the new one.</li>
         <li>Every <code>machine()</code> result carries the stored time and the stored rate. They are null until they exist.</li>
         <li>Nothing clears them.</li>
       </ul>
@@ -109,7 +116,9 @@ top -l 1 -stats pid,mem,time</code></pre>
     <ul>
       <li>Each parser is tested against output captured from the target machine, held as strings in the spec files.</li>
       <li>Tree membership: by descent, by process group, both, a process whose parent has exited, a root that has exited.</li>
-      <li>Memory and time parsing: every suffix, the trailing sign, times with days and without hours.</li>
+      <li>Memory and time parsing: every suffix, <code>0B</code>, a bare number, the trailing sign, times with days and without hours.</li>
+      <li>An unreadable <code>MEM</code> cell: its row counts as 0 in a tree with other readable rows; a tree with no readable row has a null <code>footprintBytes</code>; a pid missing from <code>top</code> counts as 0; a pid-0 row with an unreadable <code>MEM</code> cell still gives its reading.</li>
+      <li>A second <code>kernel_task</code> reading read at the same time as the first, read earlier, or with a lower CPU time: the reading is replaced and <code>kernelCores</code> stays as it was. One with the same CPU time read later gives 0.</li>
       <li>Each command failing in turn gives the documented defaults and never throws.</li>
       <li><code>kernelCpuMs</code> and <code>kernelCores</code>: null before any footprint sample, the time alone after one, both after two, and both carried on later <code>machine</code> calls.</li>
       <li>The fallback probe on a non-darwin platform name.</li>
@@ -186,7 +195,7 @@ export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>

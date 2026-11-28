@@ -8,6 +8,7 @@ export type {
   ChreodeConfig,
   FlakesConfig,
   Matcher,
+  MediatedCommand,
   ProtectionConfig,
   RuleConfig,
   StepConfig,
@@ -17,3 +18,6 @@ export type {
   TimingRuleId
 } from './config/types.js';
 export type { FlakeEvent } from './flakes/log.js';
+export type { GateOptions } from './scheduler/contract/env.js';
+export type { StepResult, RunReport } from './scheduler/contract/steps.js';
+export type { JobRecord } from './scheduler/contract/jobs.js';
