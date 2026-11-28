@@ -81,7 +81,7 @@
       <li>A stub's body is one statement that throws <code>new Error('not implemented: &lt;name&gt;')</code>.</li>
       <li>Five of these do not throw. They are described under <a href="#sec-live-stubs">Stand-ins that work</a>.</li>
       <li>Every stub has the full signature its row or the code below gives it, including the optional dependencies parameter.</li>
-      <li>This unit also creates <code>src/signoff/flags.ts</code>, which holds <code>SignoffFlags</code> and <code>resolveSignoffOptions</code>. It is complete as created; no later unit fills it.</li>
+      <li>This unit also creates <code>src/signoff/flags.ts</code>, which holds <code>SignoffFlags</code>, with the job flags, and <code>resolveSignoffOptions</code>. It is complete as created; no later unit fills it.</li>
     </ul>
   </section>
 
@@ -140,7 +140,7 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
       <caption>Commands in <code>src/cli.ts</code> and the function each calls</caption>
       <thead><tr><th scope="col">Command</th><th scope="col">Calls</th><th scope="col">Flags type</th></tr></thead>
       <tbody>
-        <tr><th scope="row"><code>signoff</code> (existing, rerouted)</th><td><code>signoffCommand</code></td><td><code>SignoffFlags</code>, extended with <code>JobFlags</code></td></tr>
+        <tr><th scope="row"><code>signoff</code> (existing, rerouted)</th><td><code>signoffCommand</code></td><td><code>SignoffFlags</code>, which extends <code>JobFlags</code></td></tr>
         <tr><th scope="row"><code>check</code></th><td><code>checkCommand</code></td><td><code>CheckFlags</code></td></tr>
         <tr><th scope="row"><code>run -- &lt;command...&gt;</code></th><td><code>runCommand</code></td><td><code>RunFlags</code></td></tr>
         <tr><th scope="row"><code>wait &lt;job&gt;</code></th><td><code>waitCommand</code></td><td><code>WaitFlags</code></td></tr>
@@ -166,7 +166,9 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
       <li><code>main</code> passes <code>{ env }</code>, its own <code>env</code> argument, as the dependencies of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>. The environment <code>main</code> was called with is therefore the one those commands read, as it is for <code>signoff</code> today.</li>
       <li><code>main</code> passes no other dependency, and none at all to any other command. The rest of the parameter exists for tests.</li>
       <li><code>CommandDeps</code> is declared in <code>src/signoff/command.ts</code> with one field, <code>env: NodeJS.ProcessEnv</code>, and is the dependencies type of the three stubs. The commands unit gives it the rest of its fields.</li>
-      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> move unchanged from <code>src/cli.ts</code> to <code>src/signoff/flags.ts</code>. <code>src/cli.ts</code> exports them again, so nothing that imports them from it changes.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> move from <code>src/cli.ts</code> to <code>src/signoff/flags.ts</code>. <code>src/cli.ts</code> exports them again, so nothing that imports them from it changes.</li>
+      <li>In <code>src/signoff/flags.ts</code>, <code>SignoffFlags</code> is declared <code>extends JobFlags</code>, with <code>JobFlags</code> imported as a type from <code>src/scheduler/contract/commands.ts</code>. Its own members are the ones it has today, so it carries <code>wait</code>, <code>detach</code> and <code>json</code> beside them.</li>
+      <li><code>resolveSignoffOptions</code> keeps its body and its result. It does not read the three job flags.</li>
       <li><code>src/signoff/command.ts</code> imports them from <code>src/signoff/flags.ts</code>, so it and <code>src/cli.ts</code> do not import each other.</li>
       <li><code>--skip</code> and <code>--holds</code> repeat.</li>
       <li><code>--no-detach</code> is the commander negation that sets <code>detach</code> to false.</li>
@@ -862,11 +864,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -1294,7 +1300,7 @@ export interface InstallFlags {
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
