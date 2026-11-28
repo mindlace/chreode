@@ -69,6 +69,8 @@ export interface RunCommandDeps extends CommandDeps {
   repo: () => string;
   spawn: typeof import('node:child_process').spawn;
   onSignal: (fn: (signal: NodeJS.Signals) => void) => () => void;
+  kill: (pid: number, signal: NodeJS.Signals) => void;
+  now: () => number;
 }
 
 // src/status/index.ts
@@ -86,6 +88,7 @@ export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</co
       <li>Each default is the real function from its owner's module, or the process's own stream, environment and arguments.</li>
       <li>The default <code>argv</code> is the process's arguments after the command name.</li>
       <li>The default <code>loadConfig</code> is <code>repoConfigLoader</code>.</li>
+      <li>The default <code>kill</code> is <code>process.kill</code>, where a negative pid names a process group. The default <code>now</code> is <code>Date.now</code>.</li>
       <li><code>describeWait</code> and <code>parseDuration</code> are imported from contracts, where they are implemented.</li>
     </ul>
   </section>
@@ -227,8 +230,14 @@ export function runCheck(
       <li>Its stdin is ignored and its stdout and stderr are inherited.</li>
       <li>Its environment is the process environment plus the grant's.</li>
       <li><code>SIGINT</code> and <code>SIGTERM</code> are forwarded to its process group when it has its own, and to the child alone when it does not.</li>
+      <li>Forwarding goes through <code>deps.kill</code> with the signal that arrived: <code>kill(-pid, signal)</code> for the group, <code>kill(pid, signal)</code> for the child alone. <code>run</code> never calls <code>process.kill</code> or the child's own <code>kill</code> directly.</li>
+      <li>An error thrown by <code>deps.kill</code> is ignored: the process or group is already gone.</li>
+      <li>The <code>deps.onSignal</code> listener is registered once the child has a pid and removed when the child ends.</li>
       <li>The grant is told the child's pid with <code>started(pid, pid)</code>.</li>
       <li>The grant is released as <code>passed</code> for exit code 0, <code>interrupted</code> after a forwarded signal, and <code>failed</code> otherwise.</li>
+      <li>The released outcome's <code>durationMs</code> is <code>deps.now()</code> at the child's end minus <code>deps.now()</code> at its spawn. Time spent waiting for the grant is not in it.</li>
+      <li>The released outcome's <code>exitCode</code> is the child's, or null when a signal killed it.</li>
+      <li>A command that could not be started is released as <code>failed</code> with a null <code>exitCode</code> and a <code>durationMs</code> of 0.</li>
       <li>The exit code is the command's, or 1 when it could not be started or was killed by a signal.</li>
       <li>If <code>acquire</code> rejects, the error's message is written and the exit code is 1.</li>
       <li>It applies no timeout, no stderr policing and no rerun, and its step list is empty.</li>
@@ -239,13 +248,38 @@ export function runCheck(
     <h2><code>status</code></h2>
     <ul>
       <li>It calls <code>queryStatus</code>. With no scheduler it writes "[chreode] no scheduler is running" and returns 0.</li>
-      <li>With <code>--json</code> it writes the <code>SchedulerStatus</code> as JSON.</li>
+      <li>With <code>--json</code> it writes the <code>SchedulerStatus</code> as one line of JSON followed by a newline, the same form as the <code>RunReport</code> of <code>check --json</code>.</li>
       <li>Otherwise it writes three blocks: the scheduler line, the running units, and the waiting units.</li>
       <li>The scheduler line gives the pid, the policy, the load average, the pressure level, swap used, and any raised brake.</li>
       <li>The pressure level is shown as <code>normal</code>, <code>warning</code> or <code>critical</code>.</li>
       <li>A running line gives the repo, the label, the origin, the job id when it has one, how long it has run, its footprint, and its working directory.</li>
       <li>A waiting line gives its position, the repo, the label, the origin, the job id when it has one, how long it has waited, and <code>describeWait</code> of its reason.</li>
       <li>An empty block reads "nothing running" or "nothing waiting".</li>
+      <li>If <code>queryStatus</code> rejects, <code>statusCommand</code> rejects with the same error and writes nothing. The CLI's <code>main</code> prints it as a <code>[chreode]</code> line and exits 1.</li>
+    </ul>
+    <pre><code data-lang="text">scheduler pid 4242, policy fit-fifo, load 3.21, pressure normal, swap 1.2 GB, braked: swap, load
+running:
+  acme/widget test:unit (signoff, job 1a2b3c4d) 3m12s, 2.4 GB, /Users/me/widget
+  acme/widget unit (direct) 45s, unknown, /Users/me/widget-2
+waiting:
+  1. acme/other test:e2e (check, job 5e6f7a8b) 1h05m, waiting for memory: needs 6.0 GB, 3.1 GB free
+
+scheduler pid 4242, policy fit-fifo, no machine sample yet
+nothing running
+nothing waiting</code></pre>
+    <ul>
+      <li>The block above shows two outputs: one with a sample, a brake and units, and one with none of them.</li>
+      <li>When <code>sample</code> is null, "no machine sample yet" stands in place of the load average, the pressure level and swap.</li>
+      <li>The load average has two decimal places.</li>
+      <li>When <code>braked</code> is empty, the scheduler line ends after swap, or after "no machine sample yet". Otherwise it ends with <code>braked:</code> and the signals joined by a comma and a space.</li>
+      <li>A size is in gigabytes with one decimal place, as a power of 1000, the same as in a wait sentence.</li>
+      <li>A null <code>swapUsedBytes</code> or <code>footprintBytes</code> is shown as <code>unknown</code>, so swap reads <code>swap unknown</code>.</li>
+      <li>How long a unit has run is <code>now</code> minus its <code>grantedAt</code>. How long it has waited is <code>now</code> minus its <code>enqueuedAt</code>. A negative time is shown as zero.</li>
+      <li>An elapsed time is shown in its two largest units, in whole numbers, rounded down, the second padded to two digits: <code>45s</code>, <code>3m12s</code>, <code>1h05m</code>, <code>2d03h</code>.</li>
+      <li>A non-empty block has a heading line, <code>running:</code> or <code>waiting:</code>, and one line per unit, indented by two spaces. An empty block is its one "nothing" line, with no heading.</li>
+      <li>The parentheses hold the origin, then a comma and <code>job</code> with the job id when the unit has one.</li>
+      <li>A waiting unit's position counts from 1, in the order of <code>waiting</code>.</li>
+      <li>These lines are a listing, so they carry no <code>[chreode]</code> prefix.</li>
     </ul>
   </section>
 
@@ -262,7 +296,10 @@ export function runCheck(
       <li><code>check</code>, with <code>fakeSession</code> and a fake <code>runScheduledSteps</code>: each precondition, each base source, nothing to check, a passing run that writes the note, a failing run that does not, the two cases that withhold the note, a moved checkout.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
       <li><code>run</code>: the unit it builds, the exit code passed through, a command that cannot start, signal forwarding, a rejected <code>acquire</code>.</li>
-      <li><code>status</code>: no scheduler, JSON, and the text form from a hand-built status.</li>
+      <li><code>run</code>, with <code>spawn</code>, <code>kill</code>, <code>onSignal</code> and <code>now</code> all faked: a forwarded signal reaches <code>kill</code> with the negative pid when the command has its own group and with the pid when it does not; a <code>kill</code> that throws is ignored; the released <code>durationMs</code> comes from the injected clock.</li>
+      <li><code>status</code>: no scheduler, JSON as one line, and the text form from a hand-built status.</li>
+      <li><code>status</code>, text form: a null sample, a null swap, a null footprint, an empty and a non-empty <code>braked</code>, each elapsed-time form, both empty blocks, and a unit with and without a job id.</li>
+      <li><code>status</code> with a <code>queryStatus</code> that rejects: the command rejects with that error and writes nothing.</li>
     </ul>
   </section>
 
@@ -662,6 +699,7 @@ export interface SchedulerStatus {
         <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
         <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
         <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
         <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
         <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
         <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
