@@ -72,6 +72,7 @@ export const stopCommand: CommandFn&lt;Record&lt;string, never&gt;, ClientDeps &
     <ul>
       <li>If step 3 or 4 fails or times out, log one line that says the scheduler is unavailable and why, and return a <code>serial-fallback</code> session.</li>
       <li>The retiring loop of step 5 has no limit of its own. The session's <code>maxWaitMs</code> bounds it; past that, the session falls back as above.</li>
+      <li>An inherited session's grant has the value of <code>CHREODE_GRANT</code> as its id, and its <code>started</code> does nothing.</li>
       <li>The request's <code>jobId</code> is <code>CHREODE_JOB</code> from <code>deps.env</code>, or null.</li>
       <li><code>openSession</code> never rejects. When <code>deps.signal</code> is already aborted, it returns a session whose first <code>acquire</code> rejects with <code>SchedulerCancelled</code>.</li>
     </ul>
@@ -184,11 +185,31 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
     </section>
   </section>
 
+  <section id="sec-query">
+    <h2><code>queryStatus</code></h2>
+    <ol>
+      <li>If <code>schedulerPaths(env).schedulerEnabled</code> is false, resolve null without connecting.</li>
+      <li>Connect once. If nothing listens, resolve null.</li>
+      <li>Send <code>hello</code> and wait up to five seconds for the answer.</li>
+      <li>On <code>welcome</code>, send <code>status</code> and wait up to five seconds for the <code>status</code> answer.</li>
+      <li>Close the connection and resolve with the answer's <code>SchedulerStatus</code>.</li>
+    </ol>
+    <ul>
+      <li>It resolves null when the answer to <code>hello</code> is <code>retiring</code>.</li>
+      <li>It resolves null when either answer does not arrive within its five seconds, when the connection closes first, and when the answer is an <code>error</code> message.</li>
+      <li>It never rejects, never starts a scheduler, never retries and enqueues nothing.</li>
+      <li>It closes its connection before it resolves, whatever the result.</li>
+      <li>Null therefore means "no scheduler that takes new clients". A retiring scheduler reads as none: it refuses every new <code>hello</code> and exits by itself when its requests and grants are gone.</li>
+      <li><code>CHREODE_GRANT</code> has no effect on <code>queryStatus</code>.</li>
+    </ul>
+  </section>
+
   <section id="sec-stop">
     <h2><code>scheduler stop</code></h2>
     <ul>
-      <li>It calls <code>queryStatus</code>. With no scheduler it writes "[chreode] no scheduler is running" and returns 0.</li>
+      <li>It calls <code>queryStatus</code>. On null it writes "[chreode] no scheduler is running" and returns 0.</li>
       <li>Otherwise it sends <code>SIGTERM</code> to <code>schedulerPid</code>, writes that it did, and returns 0.</li>
+      <li>It sends no signal to a retiring scheduler or to one that does not answer: neither gives its pid.</li>
     </ul>
   </section>
 
@@ -204,7 +225,8 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
       <li><code>jobId</code> taken from <code>CHREODE_JOB</code>.</li>
       <li>The gate's six steps, with <code>spawnSync</code> injected.</li>
       <li>The helper, against the fake scheduler: the grant line, each exit code, <code>holderPid</code>, no <code>started</code>.</li>
-      <li><code>stopCommand</code> with and without a scheduler.</li>
+      <li><code>queryStatus</code>, against the fake scheduler: a status answer; null with <code>schedulerEnabled</code> false and nothing connected; null with nothing listening and nothing spawned; null on <code>retiring</code>; null when no answer to <code>hello</code> or to <code>status</code> arrives in five seconds; null when the connection closes first; the connection closed in every case.</li>
+      <li><code>stopCommand</code> with and without a scheduler, and with a retiring one, which gets no signal.</li>
     </ul>
   </section>
 
@@ -525,7 +547,7 @@ export interface PolicyFile {
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>

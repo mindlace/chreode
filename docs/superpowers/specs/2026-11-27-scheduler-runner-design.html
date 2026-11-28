@@ -36,6 +36,17 @@ export interface RunOptions {
   onSpawn?: (pid: number) => void;
 }
 
+export interface StepRunOptions {
+  allowStderr: boolean;
+  allowlist: readonly AllowlistEntry[];
+  env?: NodeJS.ProcessEnv;
+  log?: (m: string) => void;
+  error?: (m: string) => void;
+  writeStderr?: (s: string) => void;
+  runImpl?: (cmd: string, timeoutMs: number, opts: RunOptions) => Promise&lt;RunResult&gt;;
+  now?: () => number;
+}
+
 export function runStepAttempt(
   step: PlannedStep,
   opts: StepRunOptions,
@@ -44,19 +55,29 @@ export function runStepAttempt(
 ): Promise&lt;StepAttempt&gt;;
 
 // src/run/exec.ts
-export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void): Promise&lt;void&gt;;</code></pre>
+export function runShell(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  onSpawn: (pid: number) => void,
+  signals?: SignalSource
+): Promise&lt;void&gt;;</code></pre>
     <ul>
       <li><code>runWithTimeout</code> calls <code>onSpawn</code> with the child's pid right after spawning, when it has one.</li>
       <li><code>runStepAttempt</code> does what <code>runStep</code> does today, but returns a <code>StepAttempt</code> where <code>runStep</code> throws <code>StepFailure</code>.</li>
       <li>It prints the same lines as today for a timeout, an interrupt, a failed exit and unexpected stderr.</li>
       <li>The step's environment is the options' <code>env</code>, then <code>CHREODE_SIGNOFF=1</code>, then the <code>env</code> argument, later entries winning.</li>
       <li><code>durationMs</code> runs from the spawn to the result. Time spent waiting for a grant is not in it.</li>
+      <li><code>runStepAttempt</code> reads the time through <code>opts.now</code>, which defaults to <code>Date.now</code>. It reads it once immediately before it calls <code>runImpl</code> and once when <code>runImpl</code> resolves; <code>durationMs</code> is the difference.</li>
+      <li><code>stepRunner</code> passes no <code>now</code>, so a real step is timed by the default. Only tests pass one.</li>
       <li>The step's timeout starts at the spawn.</li>
       <li>With <code>allowStderr</code>, unexpected stderr gives <code>allowed-stderr</code>; without it, <code>failed-stderr</code>.</li>
       <li><code>stepRunner(opts)</code> returns a function that calls <code>runStepAttempt</code> with those options.</li>
       <li><code>runStep</code>, <code>runSteps</code> and <code>StepFailure</code> are removed, with their tests rewritten against the new functions.</li>
       <li><code>runShell</code> starts a shell command in its own process group with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
       <li><code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does, and rejects on a non-zero exit or a signal.</li>
+      <li><code>signals</code> is where <code>runShell</code> listens for <code>SIGINT</code> and <code>SIGTERM</code>. It is the <code>SignalSource</code> type of <code>src/run/step.ts</code>, imported as a type, and defaults to the process.</li>
+      <li><code>runShell</code> registers its listeners after the spawn and removes them when the command ends.</li>
+      <li>Signoff and burn-in call <code>runShell</code> with three arguments. Only tests pass <code>signals</code>.</li>
       <li><code>defaultRun</code> stays as it is. <code>src/signoff/tail.ts</code> still uses it.</li>
     </ul>
   </section>
@@ -85,7 +106,10 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
     <ul>
       <li>A <code>StepResult</code>'s outcome is the attempt's, with <code>failed-stderr</code> shown as <code>failed</code>.</li>
       <li>The passes are <code>passed</code>, <code>allowed-stderr</code> and <code>passed-on-rerun</code>.</li>
-      <li>If <code>acquire</code> rejects, the step's result is <code>interrupted</code> with a null exit code and a zero duration, the error's message is logged, and the run stops.</li>
+      <li>If a step's first <code>acquire</code> rejects, the step's result is <code>interrupted</code> with a null exit code, a zero duration and a null <code>rerun</code>, the error's message is logged, and the run stops.</li>
+      <li>That result's <code>waitMs</code> is the time from the <code>deps.now()</code> noted before the <code>acquire</code> to its rejection.</li>
+      <li>If <code>deps.runStep</code> throws, the runner releases the grant it ran under as <code>failed</code>, with a null exit code and the time since that attempt began as its duration, and then throws the same error.</li>
+      <li>That holds for the second attempt as for the first. A step whose <code>runStep</code> threw is not rerun, gets no <code>StepResult</code> and no <code>onStep</code> call.</li>
       <li>The function never closes the session. Its caller opened it and closes it.</li>
     </ul>
 
@@ -97,10 +121,15 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <ul>
         <li>The runner logs the first line and acquires the same index with <code>attempt</code> 2, <code>exclusive</code> true and <code>maxWaitMs</code> <code>RERUN_DRAIN_MS</code>.</li>
         <li>If that acquire rejects with <code>SchedulerWaitTimeout</code>, it logs the third line. The result keeps the first attempt's outcome and has a null <code>rerun</code>.</li>
-        <li>Otherwise it runs the step again and releases the second grant.</li>
+        <li>If that acquire rejects with any other error, such as <code>SchedulerCancelled</code>, it logs the error's message. The result again keeps the first attempt's outcome and has a null <code>rerun</code>.</li>
+        <li>The step ran and failed, so its result says so, with its exit code, whatever stopped the rerun.</li>
+        <li>In both cases the result is not a pass and the run stops.</li>
+        <li>When the acquire resolves, the runner runs the step again and releases the second grant.</li>
         <li>The result's <code>exitCode</code> and <code>durationMs</code> are the first attempt's, and <code>rerun</code> holds the second attempt's.</li>
-        <li>The result's <code>waitMs</code> is the sum of both waits.</li>
-        <li>A second attempt that passes makes the outcome <code>passed-on-rerun</code>, logs the second line and records the flake.</li>
+        <li>The result's <code>waitMs</code> is the sum of both waits, a second wait that ended in a rejection included.</li>
+        <li>A second attempt whose outcome is <code>passed</code> makes the result's outcome <code>passed-on-rerun</code>.</li>
+        <li>A second attempt whose outcome is <code>allowed-stderr</code> makes the result's outcome <code>allowed-stderr</code>. The step's label then reaches the tail among the waived labels like any other, and the run is recorded as partial.</li>
+        <li>In both cases <code>rerun.passed</code> is true, the runner logs the second line and records the flake, and the run continues.</li>
         <li>A second attempt that does not pass makes its outcome the result's outcome.</li>
       </ul>
     </section>
@@ -158,11 +187,14 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <li>The default <code>openSession</code> is the client's, given the context's <code>onWait</code> and <code>signal</code> when there is a context.</li>
       <li>The default <code>runStep</code> is <code>stepRunner</code> with the run's <code>--allow-stderr</code>, the config's allowlist, and the environment signoff gives steps today.</li>
       <li>The default <code>readTelemetry</code> is the telemetry unit's.</li>
+      <li>The default <code>repo</code> is <code>repoId</code> with <code>defaultExec</code>. The default <code>cwd</code> is the process's current directory, which the CLI has already made the repository root. The default <code>now</code> is <code>Date.now</code>.</li>
+      <li>The units of every session signoff opens have <code>repo()</code> in their key and <code>cwd()</code> as their <code>cwd</code>.</li>
       <li>An empty plan opens no session.</li>
       <li>The steps run in one session of origin <code>signoff</code>, with units from <code>unitsFor</code>, passed to <code>runScheduledSteps</code>, and closed in a <code>finally</code>.</li>
       <li><code>runScheduledSteps</code> is given an <code>appendFlake</code> that appends to <code>flakeLog</code> when the config has <code>flakes</code>, else null.</li>
       <li>It is given the head as <code>sha</code>, and the context's <code>onStep</code>, or a no-op.</li>
       <li>The steps failed when the last result is not a pass.</li>
+      <li>Signoff keeps each result as <code>onStep</code> reports it. If <code>runScheduledSteps</code> rejects, signoff logs the error as a <code>[chreode]</code> line through <code>error</code>, the steps count as failed, and the report holds the results kept so far.</li>
       <li>The labels whose outcome is <code>allowed-stderr</code> go to the tail as today.</li>
       <li>The flake phase, the checkout check and the tail are unchanged and run after the session is closed.</li>
       <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff returns exit code 1 and runs no tail.</li>
@@ -176,9 +208,13 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <h3><code>afterMerge</code></h3>
       <ul>
         <li>When <code>afterMerge</code> runs, it runs inside a session of its own, of origin <code>signoff</code>, with one unit labelled <code>afterMerge</code>.</li>
+        <li>The unit's variant is empty, its <code>command</code> is the configured <code>afterMerge</code> command, and its <code>holds</code> is empty.</li>
         <li>The command runs through <code>runShell</code>, with the grant's environment added and <code>grant.started(pid, pid)</code> called from <code>onSpawn</code>.</li>
         <li>The grant is released as <code>passed</code> when <code>runShell</code> resolves and <code>failed</code> when it rejects.</li>
-        <li>The session is closed before the plan is made.</li>
+        <li>The released outcome's <code>exitCode</code> is 0 for <code>passed</code> and null for <code>failed</code>. <code>runShell</code> does not report the code it rejected on.</li>
+        <li>The released outcome's <code>durationMs</code> is <code>now()</code> when <code>runShell</code> settles minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
+        <li>If the <code>acquire</code> rejects, the command is not run. Signoff logs the error as a <code>[chreode]</code> line through <code>error</code> and returns exit code 1 with no steps.</li>
+        <li>The session is closed in a <code>finally</code>, before the plan is made.</li>
       </ul>
     </section>
   </section>
@@ -189,29 +225,41 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <li><code>runBurnIn</code> becomes asynchronous and returns a promise of the exit code.</li>
       <li>It opens a session only when there is something to run.</li>
       <li>The session has origin <code>burn-in</code> and one unit labelled <code>burn-in</code>, with the repository root as <code>cwd</code>.</li>
+      <li>The repository root is <code>cwd()</code> from <code>BurnInDeps</code>: the process's current directory, which the CLI has already made the root.</li>
+      <li>The unit's key has <code>repo()</code> and an empty variant, and its <code>holds</code> is empty.</li>
       <li>The unit's <code>command</code> is the runner commands joined by <code> &amp;&amp; </code>.</li>
       <li>It holds one grant across all the commands.</li>
       <li>Each command runs through <code>runShell</code> with the grant's environment added.</li>
       <li>Each command's <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
       <li>The grant is released as <code>passed</code> or <code>failed</code>, and the session closed, in a <code>finally</code>.</li>
+      <li>It is released as <code>passed</code>, with <code>exitCode</code> 0, when every command resolved, and as <code>failed</code>, with a null <code>exitCode</code>, when one rejected.</li>
+      <li>The released outcome's <code>durationMs</code> is <code>now()</code> at the release minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
+      <li>If the <code>acquire</code> rejects, no command is run. Burn-in logs the error's message as a <code>[chreode] burn-in:</code> line through <code>log</code>, closes the session and returns 1.</li>
       <li>Run as a signoff step, the session is inherited and costs nothing.</li>
-      <li><code>BurnInDeps</code> loses <code>run</code> and gains <code>runShell</code>, <code>openSession</code> and <code>repo</code>, injected in tests.</li>
+      <li><code>BurnInDeps</code> loses <code>run</code> and gains <code>runShell</code>, <code>openSession</code>, <code>repo</code>, <code>cwd</code> and <code>now</code>, injected in tests.</li>
+      <li>The defaults are <code>runShell</code> itself, the client's <code>openSession</code>, <code>repoId</code> with <code>defaultExec</code>, the process's current directory and <code>Date.now</code>.</li>
+      <li>A holds list belongs to a configured step. A repo whose burn-in needs a fixed resource runs it as a step and gives that step <code>holds</code>.</li>
     </ul>
   </section>
 
   <section id="sec-tests">
     <h2>Tests</h2>
     <ul>
-      <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, the duration.</li>
-      <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, signal forwarding.</li>
+      <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, and a <code>durationMs</code> taken from an injected <code>now</code>, with a <code>runImpl</code> that resolves at once.</li>
+      <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, and signal forwarding with an injected <code>signals</code>: a signal emitted on it reaches the command's group, and no listener is left on it afterwards.</li>
       <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
       <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
-      <li>A rejected first <code>acquire</code>.</li>
+      <li>A rejected first <code>acquire</code>, with its <code>waitMs</code> from the injected clock.</li>
+      <li>A rerun that ends <code>allowed-stderr</code>: the result's outcome is <code>allowed-stderr</code> with <code>rerun.passed</code> true, the flake is recorded, and signoff gives the label to the tail as waived.</li>
+      <li>A rerun whose <code>acquire</code> rejects with an error other than <code>SchedulerWaitTimeout</code>: the first outcome and exit code kept, a null <code>rerun</code>, the message logged, the run stopped.</li>
+      <li>A <code>runStep</code> that throws, on the first attempt and on the second: the grant released as <code>failed</code> before the error leaves, no <code>onStep</code> for that step.</li>
+      <li>Signoff with a <code>runStep</code> that throws on the second step: exit code 1, one error line, and a report holding the first step's result.</li>
+      <li>A rejected <code>acquire</code> for <code>afterMerge</code> and for burn-in: nothing run, the session closed, exit code 1.</li>
       <li>The order "read telemetry, then release" is asserted.</li>
       <li>Flake events: from failure records, the step-level event, none with a null <code>appendFlake</code>, none when the rerun fails.</li>
       <li>Signoff: the existing <code>run.spec.ts</code> cases, rewritten onto <code>openSession</code>; an empty plan; the session closed when a step throws; an aborted context.</li>
-      <li><code>afterMerge</code>: its own session, <code>started</code>, both release outcomes.</li>
-      <li>Burn-in: one session around all commands; none when there is nothing to run.</li>
+      <li><code>afterMerge</code>: its own session, the unit it builds, <code>started</code>, both release outcomes with their <code>exitCode</code>, and a <code>durationMs</code> taken from the injected clock.</li>
+      <li>Burn-in: one session around all commands; the unit it builds; both release outcomes with their <code>exitCode</code> and a <code>durationMs</code> from the injected clock; none when there is nothing to run.</li>
     </ul>
   </section>
 
@@ -302,11 +350,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -680,7 +732,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
