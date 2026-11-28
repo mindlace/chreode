@@ -47,6 +47,7 @@ export interface JobCommandDeps {
   api: JobsApi;
   io: WatchIo;
   cwd: () => string;
+  root: (dir: string) => string | null;
   now: () => number;
 }
 
@@ -57,6 +58,9 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li>The module-level functions and <code>jobs</code> are <code>createJobs()</code> with real dependencies.</li>
       <li>The default <code>paths</code> is <code>schedulerPaths(process.env)</code>, read at each call, so <code>CHREODE_SCHEDULER_DIR</code> isolates tests.</li>
       <li>The job functions do not consult <code>schedulerEnabled</code>. The commands that submit jobs do, and submit none when it is false.</li>
+      <li><code>root(dir)</code> gives the root of the worktree that holds <code>dir</code>, or null when <code>dir</code> does not exist or is not inside a git checkout.</li>
+      <li>The default <code>root</code> runs <code>git -C &lt;dir&gt; rev-parse --show-toplevel</code> through <code>defaultExec</code> from <code>src/run/exec.ts</code>, and gives null when that fails.</li>
+      <li>The default <code>cwd</code> is the process's current directory.</li>
     </ul>
   </section>
 
@@ -199,7 +203,12 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li><code>waitCommand</code> returns 1 with a message when the job does not exist.</li>
       <li>Otherwise it returns <code>watchToEnd</code> with the limit, or null, and <code>json</code> set to <code>record</code> when <code>--json</code> was given.</li>
       <li><code>cancelCommand</code> writes the job's state after cancelling and returns 0, or 1 when the job does not exist.</li>
-      <li><code>jobsCommand</code> lists active jobs whose cwd is inside the current repository root, or every job with <code>--all</code>.</li>
+      <li><code>jobsCommand</code> lists the active jobs of the current worktree, or every job with <code>--all</code>.</li>
+      <li>The current worktree is <code>root(cwd())</code>. A job belongs to it when <code>root</code> of the job's <code>cwd</code> is the same path.</li>
+      <li>A <code>run</code> job started in a subdirectory therefore belongs to its worktree, and a job of a worktree nested inside another checkout belongs only to the nested one.</li>
+      <li>When <code>root(cwd())</code> is null, the command was typed outside a git checkout, and a job belongs when its <code>cwd</code> equals <code>cwd()</code>.</li>
+      <li>A job whose <code>cwd</code> has no root is listed only with <code>--all</code>.</li>
+      <li><code>--all</code> calls <code>root</code> for nothing.</li>
       <li>It writes one line per job: id, kind, state, age, and <code>waitingFor</code> or the label of the last finished step.</li>
       <li>With <code>--json</code> it writes the list as a JSON array of <code>JobRecord</code>.</li>
       <li>With no jobs it writes "no jobs".</li>
@@ -218,6 +227,7 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>The pid from <code>runner.pid</code> while the record's is null; a runner that died before its first write reads as <code>lost</code>; a missing or unreadable <code>runner.pid</code>.</li>
       <li><code>watchToEnd</code>: each of its steps, both JSON forms, the pending and lost messages, the terminal <code>SIGINT</code>, no handler without a terminal.</li>
       <li>Each command's output and exit code.</li>
+      <li><code>jobsCommand</code>, with <code>root</code> injected: typed in a subdirectory it lists the worktree's <code>signoff</code> job and a <code>run</code> job from another subdirectory; it leaves out a nested worktree's job and a job whose <code>cwd</code> has no root; outside a checkout it matches by <code>cwd</code>; <code>--all</code> lists everything.</li>
       <li>The file system, clock, sleep and process functions are injected.</li>
       <li>One test starts a real detached process in a temporary <code>CHREODE_SCHEDULER_DIR</code>: an injected <code>spawnRunner</code> runs a small fixture script that calls <code>runJob</code> with a trivial <code>main</code>.</li>
     </ul>
