@@ -1247,6 +1247,7 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
       <h3><code>run</code></h3>
       <ul>
         <li>It runs one command as a single unit of origin <code>run</code> and exits with the command's exit code. The command has no stdin.</li>
+        <li>The command follows <code>--</code>, which is required, so the command's own flags are never read as chreode's. A <code>run</code> without it is an error.</li>
         <li>The default label is <code>run:</code> followed by the command's first word.</li>
         <li>It applies no timeout, no stderr policing and no rerun.</li>
       </ul>
