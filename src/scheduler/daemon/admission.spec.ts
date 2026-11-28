@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { fakePolicy, keyOf } from '../contract/fakes.js';
-import type { PolicyInput, SchedulerMessage, UnitEstimate, WaitReason } from '../contract/index.js';
+import {
+  STALL_MS,
+  type PolicyInput,
+  type SchedulerMessage,
+  type UnitEstimate,
+  type WaitReason
+} from '../contract/index.js';
 import { harness } from './testing.js';
 
 type Queued = Extract<SchedulerMessage, { type: 'queued' }>;
@@ -154,8 +160,9 @@ describe('admission step', () => {
 
   it('admits nothing and reports when the policy throws', () => {
     const h = harness({
-      policy: fakePolicy(() => {
-        throw new Error('boom');
+      policy: fakePolicy((i) => {
+        if (i.waiting.length > 0) throw new Error('boom');
+        return {};
       })
     });
     const a = h.client();
@@ -168,7 +175,9 @@ describe('admission step', () => {
   });
 
   it('admits nothing and reports when the policy names an unknown id', () => {
-    const h = harness({ policy: fakePolicy(() => ({ admit: 'nope' })) });
+    const h = harness({
+      policy: fakePolicy((i) => ({ admit: i.waiting.length > 0 ? 'nope' : null }))
+    });
     const a = h.client();
     a.hello();
     a.want(a.enqueue(), 0);
@@ -198,7 +207,7 @@ describe('admission step', () => {
     const b = h.client();
     b.hello();
     a.want(a.enqueue(), 0);
-    expect(seen[0]?.waiting[0]?.estimate).toEqual(estimate);
+    expect(seen.find((i) => i.waiting.length > 0)?.waiting[0]?.estimate).toEqual(estimate);
     b.want(b.enqueue(), 0);
     const last = seen.at(-1);
     expect(last?.running[0]?.estimate).toEqual(estimate);
@@ -275,7 +284,7 @@ describe('admission step', () => {
     let calls = 0;
     const h = harness({
       policy: fakePolicy((i) => {
-        calls += 1;
+        if (i.waiting.length > 0) calls += 1;
         if (calls > 1) throw new Error('later');
         return { reasons: Object.fromEntries(i.waiting.map((w) => [w.id, ceiling])) };
       })
@@ -358,7 +367,7 @@ describe('admission step', () => {
     let calls = 0;
     const h = harness({
       policy: fakePolicy((i) => {
-        calls += 1;
+        if (i.waiting.length > 0) calls += 1;
         return { admit: calls >= 2 ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 700 };
       })
     });
@@ -371,22 +380,128 @@ describe('admission step', () => {
     expect(a.grants()).toHaveLength(1);
   });
 
-  it('does not call the policy for an empty queue', async () => {
-    let calls = 0;
+  it('calls the policy with an empty waiting when no want is pending, and sets no recheck', async () => {
+    const seen: number[] = [];
     const h = harness({
-      policy: fakePolicy(() => {
-        calls += 1;
-        return {};
+      policy: fakePolicy((i) => {
+        seen.push(i.waiting.length);
+        return { recheckInMs: 700 };
       })
     });
     const a = h.client();
     a.hello();
+    // A step with no want pending still asks the policy.
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((n) => n === 0)).toBe(true);
     const ra = a.enqueue();
     a.want(ra, 0);
-    expect(calls).toBe(1);
+    expect(seen.at(-1)).toBe(1);
     a.send({ type: 'cancel', requestId: ra });
+    const calls = seen.length;
+    expect(seen.at(-1)).toBe(0);
+    // Nothing is held and nothing is pending: no tick runs and no recheck is set.
     await h.advance(20_000);
-    expect(calls).toBe(1);
+    expect(seen).toHaveLength(calls);
+  });
+
+  it('does not take or keep a stall note when the policy is called with no candidate', async () => {
+    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 1000 })) });
+    const a = h.client();
+    a.hello();
+    const ra = a.enqueue();
+    a.want(ra, 0);
+    await h.advance(STALL_MS - 1000);
+    a.send({ type: 'cancel', requestId: ra });
+    const rb = a.enqueue();
+    a.want(rb, 0);
+    await h.advance(STALL_MS - 1000);
+    expect(h.records('forced')).toEqual([]);
+  });
+
+  it('treats an admit id returned for an empty waiting as not a candidate', () => {
+    const h = harness({ policy: fakePolicy(() => ({ admit: 'r1:0:1' })) });
+    const a = h.client();
+    a.hello();
+    expect(h.errors.length).toBeGreaterThan(0);
+    expect(h.errors.every((e) => e.includes('not a candidate'))).toBe(true);
+    expect(h.records('decision')).toEqual([]);
+  });
+
+  describe('a brake that holds nothing back', () => {
+    function braking() {
+      const calls: number[] = [];
+      const policy = fakePolicy((i: PolicyInput) => {
+        calls.push(i.waiting.length);
+        return {
+          admit: i.running.length === 0 ? (i.waiting[0]?.id ?? null) : null,
+          braked: i.waiting.length > 0 && i.running.length > 0 ? ['x'] : [],
+          recheckInMs: 700
+        };
+      });
+      return { calls, policy };
+    }
+
+    for (const how of ['cancelled', 'its connection closes'] as const) {
+      it(`ends when the braked want is ${how === 'cancelled' ? 'cancelled' : how}`, async () => {
+        const { calls, policy } = braking();
+        const h = harness({ policy });
+        const a = h.client();
+        a.hello();
+        const b = h.client();
+        b.hello();
+        a.want(a.enqueue(), 0);
+        const rb = b.enqueue();
+        b.want(rb, 0);
+        expect(statusOf(a).braked).toEqual(['x']);
+        // A tick has just run, so the next one is 2000 ms away.
+        await h.advance(2000);
+        const logged = h.records('decision').length;
+        const before = calls.length;
+        if (how === 'cancelled') b.send({ type: 'cancel', requestId: rb });
+        else b.drop();
+        expect(calls.slice(before)).toEqual([0]);
+        const decisions = h.records('decision');
+        expect(decisions).toHaveLength(logged + 1);
+        expect(decisions.at(-1)?.decision.braked).toEqual([]);
+        expect(decisions.at(-1)?.input.waiting).toEqual([]);
+        expect(statusOf(a).braked).toEqual([]);
+        // No recheck is set: only the tick (2000 ms after the last) runs the step again.
+        await h.advance(1999);
+        expect(calls.slice(before)).toEqual([0]);
+        await h.advance(1);
+        expect(calls.slice(before)).toEqual([0, 0]);
+      });
+    }
+
+    it('ends when a rerun want arrives', async () => {
+      const { calls, policy } = braking();
+      const h = harness({ policy });
+      const a = h.client();
+      a.hello();
+      const b = h.client();
+      b.hello();
+      const c = h.client();
+      c.hello();
+      a.want(a.enqueue(), 0);
+      b.want(b.enqueue(), 0);
+      const rc = c.enqueue();
+      expect(statusOf(a).braked).toEqual(['x']);
+      const before = calls.length;
+      c.want(rc, 0, { attempt: 2 });
+      expect(calls.slice(before)).toEqual([0]);
+      expect(h.records('decision').at(-1)?.decision.braked).toEqual([]);
+      expect(h.records('decision').at(-1)?.input.waiting).toEqual([]);
+      expect(statusOf(a).braked).toEqual([]);
+      a.send({
+        type: 'release',
+        grantId: 'g1',
+        outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+      });
+      expect(c.grants().map((g) => g.attempt)).toEqual([2]);
+      expect(statusOf(a).braked).toEqual([]);
+      await h.advance(5000);
+      expect(statusOf(a).braked).toEqual([]);
+    });
   });
 
   it('marks a grant made from an exclusive want as exclusive', () => {

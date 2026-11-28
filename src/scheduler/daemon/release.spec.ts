@@ -43,7 +43,7 @@ describe('ending a grant on release', () => {
     const outcome = { state: 'passed', exitCode: 0, durationMs: 1234 } as const;
     a.send({ type: 'release', grantId: 'g1', outcome });
     expect(a.sent.at(-1)).toEqual({ type: 'released', grantId: 'g1', coRan: false });
-    expect(h.log.records.slice(-2)).toEqual([
+    expect(h.log.records.filter((r) => r.type !== 'decision').slice(-2)).toEqual([
       { v: 1, at: 1_000_000, type: 'telemetry', grantId: 'g1', records: [file] },
       {
         v: 1,
