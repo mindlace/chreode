@@ -69,7 +69,11 @@ export const installCommand: CommandFn&lt;InstallFlags, InstallDeps&gt;;</code><
       <li><code>mediated</code> and not <code>simple</code>: copy it unchanged and add a skip with reason <code>compound</code>.</li>
       <li>Otherwise set the script to <code>chreode run --label &lt;name&gt; -- &lt;body&gt;</code> and add a change.</li>
     </ol>
+    <pre><code data-lang="ts">const PLAIN_WORD = /^[A-Za-z0-9_.:/@+][A-Za-z0-9_.:/@+-]*$/;</code></pre>
     <ul>
+      <li>In step 8, a name that does not match <code>PLAIN_WORD</code> gives <code>chreode run -- &lt;body&gt;</code>, with no <code>--label</code>. The change is recorded and printed like any other.</li>
+      <li>The name is never quoted. npm runs a script through <code>sh</code> on some systems and <code>cmd.exe</code> on others, and no quoting is right for both.</li>
+      <li>The script still runs through the queue, which is what wrapping is for. Its unit has the label <code>run:</code> and the program's name, so its history is shared with other runs of that program.</li>
       <li>The body is copied as it is, with no quoting or trimming.</li>
       <li>The returned <code>scripts</code> object has the same keys in the same order as the input.</li>
     </ul>
@@ -98,9 +102,15 @@ export const installCommand: CommandFn&lt;InstallFlags, InstallDeps&gt;;</code><
     </ol>
     <ul>
       <li>The lines above are templates, in this order: a change, a change under <code>--check</code> or <code>--dry-run</code>, a <code>compound</code> skip, a <code>lifecycle</code> skip, an <code>unanalysable</code> skip, the count, the count under <code>--check</code> or <code>--dry-run</code>, and no change.</li>
+      <li>A <code>package.json</code> whose JSON is not an object, such as an array, a string or <code>null</code>, counts as one that does not parse.</li>
+      <li>So does one whose <code>scripts</code> key is present with a value that is not an object, an array and <code>null</code> included. Only an absent <code>scripts</code> key is an empty object.</li>
+      <li>In both cases step 1 prints why, naming the wrong shape, writes nothing and returns 1, whatever the flags. <code>hook install</code> treats its own file the same way.</li>
       <li><code>&lt;n&gt;</code> is a number followed by <code>script</code> or <code>scripts</code>.</li>
       <li>The file is written as JSON with the indentation the file had: the leading whitespace of its second line, or two spaces when that cannot be read.</li>
-      <li>A final newline is kept when the file had one.</li>
+      <li>It cannot be read when the file has no second line, and when the second line starts with no space or tab. An empty indentation is never used: it would put the whole file on one line.</li>
+      <li>An indentation longer than ten characters is written as its first ten, the most <code>JSON.stringify</code> takes.</li>
+      <li>The file's line endings are kept. When its first line ends with a carriage return and a line feed, every line is written with that ending; otherwise with a line feed alone.</li>
+      <li>A final newline is kept when the file had one, in the file's own line ending.</li>
       <li>Every key outside <code>scripts</code> is written back unchanged and in its place.</li>
     </ul>
   </section>
@@ -167,8 +177,11 @@ export const installCommand: CommandFn&lt;InstallFlags, InstallDeps&gt;;</code><
     <h2>Tests</h2>
     <ul>
       <li><code>planWrap</code> as a table, with a stand-in <code>analyse</code>: each of the eight steps, key order kept, a non-string script, and a second pass over its own output that changes nothing.</li>
+      <li><code>planWrap</code>: names such as <code>test:unit</code> and <code>build.prod</code> keep <code>--label</code>; a name with a space, one with <code>&amp;</code>, one with a quote and one that starts with <code>-</code> are wrapped without it, and a second pass changes none of them.</li>
       <li><code>planHookInstall</code>: an empty object, settings with other hooks and other keys, each event already present, a command that mentions <code>chreode hook</code> behind another runner, and the input left unmutated.</li>
       <li><code>wrapScriptsCommand</code>: tab and four-space indentation kept, final newline kept and absent, <code>--check</code> with and without a change, <code>--dry-run</code>, a missing file, a file that does not parse, a config that does not load.</li>
+      <li><code>wrapScriptsCommand</code>: a one-line file and a file whose second line is not indented are both written with two spaces; a file with carriage-return line endings keeps them on every line, the final one included.</li>
+      <li><code>wrapScriptsCommand</code> with a wrong shape: a <code>package.json</code> that is an array, and one that is <code>null</code>; a <code>scripts</code> value that is an array, a string and <code>null</code>. Each returns 1 and writes nothing. A file with no <code>scripts</code> key returns 0 with nothing to wrap.</li>
       <li><code>hookInstallCommand</code>: a missing file, an existing file, a file that does not parse, a wrong shape, <code>--dry-run</code>.</li>
       <li><code>installCommand</code>: all three parts pass; each part failing alone, with the later parts still run; <code>--no-protect</code>; <code>--dry-run</code> reaching all three; a config with and without a gate; an empty <code>mediate</code>.</li>
       <li>Every test uses an in-memory <code>readFile</code> and <code>writeFile</code>. None touches the real filesystem, <code>gh</code> or the network.</li>
@@ -261,6 +274,8 @@ export interface InstallFlags {
       </dl>
       <ul>
         <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
         <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
         <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
         <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
