@@ -58,7 +58,12 @@ export async function watchToEnd(
     try {
       const first = await Promise.race([api.watchJob(id, watchOpts), interrupted]);
       if (first === null) {
-        await api.cancelJob(id);
+        try {
+          await api.cancelJob(id);
+        } catch (error) {
+          io.stderr.write(`[chreode] ${(error as Error).message}\n`);
+          return 1;
+        }
         return 130;
       }
       job = first;
@@ -153,7 +158,13 @@ export const cancelCommand: CommandFn<{ job: string }, JobCommandDeps> = async (
     io.stderr.write(`[chreode] no such job: ${flags.job}\n`);
     return 1;
   }
-  const record = await api.cancelJob(flags.job);
+  let record: JobRecord;
+  try {
+    record = await api.cancelJob(flags.job);
+  } catch (error) {
+    io.stderr.write(`[chreode] ${(error as Error).message}\n`);
+    return 1;
+  }
   io.stdout.write(`[chreode] job ${record.id} is ${record.state}\n`);
   return 0;
 };

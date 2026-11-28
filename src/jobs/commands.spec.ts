@@ -254,6 +254,26 @@ describe('watchToEnd', () => {
     expect(i.out() + i.err()).toBe('');
   });
 
+  it('at a terminal, a cancel that rejects after SIGINT writes the error line and returns 1', async () => {
+    const message = 'could not signal the runner of job aaaaaaaa (pid 4242): kill EPERM';
+    let watches = 0;
+    const api = stubApi({
+      watchJob: () => {
+        watches++;
+        return new Promise(() => {});
+      },
+      cancelJob: () => Promise.reject(new Error(message))
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    i.sigint();
+    expect(await done).toBe(1);
+    expect(i.err()).toBe(`[chreode] ${message}\n`);
+    expect(i.out()).toBe('');
+    expect(i.handlers()).toBe(0);
+    expect(watches).toBe(1);
+  });
+
   it('at a terminal, removes the handler when the watch ends by itself', async () => {
     const i = io({ stdinIsTerminal: true });
     const seen: number[] = [];
@@ -414,6 +434,19 @@ describe('cancelCommand', () => {
     });
     expect(await cancelCommand({ job: 'aaaaaaaa' }, null, d)).toBe(0);
     expect(d.out()).toBe('[chreode] job aaaaaaaa is cancelled\n');
+  });
+
+  it('writes the error line and returns 1 with no state line when the cancel rejects', async () => {
+    const message = 'could not signal the runner of job aaaaaaaa (pid 4242): kill EPERM';
+    const d = deps({
+      api: stubApi({
+        readJob: () => job({ state: 'running' }),
+        cancelJob: () => Promise.reject(new Error(message))
+      })
+    });
+    expect(await cancelCommand({ job: 'aaaaaaaa' }, null, d)).toBe(1);
+    expect(d.err()).toBe(`[chreode] ${message}\n`);
+    expect(d.out()).toBe('');
   });
 
   it('writes the state it got when the job did not stop in time', async () => {
