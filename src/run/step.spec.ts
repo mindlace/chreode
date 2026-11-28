@@ -5,7 +5,17 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MachineLock } from '../lock/machine-lock.js';
 import type { PlannedStep } from '../signoff/plan.js';
-import { StepFailure, runStep, runSteps, runWithTimeout, type RunResult } from './step.js';
+import {
+  StepFailure,
+  runStep,
+  runStepAttempt,
+  runSteps,
+  runWithTimeout,
+  timeoutMessage,
+  type RunOptions,
+  type RunResult,
+  type StepRunOptions
+} from './step.js';
 
 const quiet = { log: () => {}, error: () => {}, writeStderr: () => {} };
 const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
@@ -227,5 +237,136 @@ describe('runSteps', () => {
       runSteps([step({ label: 'a' }), step({ label: 'b' })], lock(events), run)
     ).rejects.toBeInstanceOf(StepFailure);
     expect(events).toEqual(['acquire', 'a', 'release']);
+  });
+});
+
+describe('runStepAttempt', () => {
+  const policed = step({ policeStderr: true });
+  const web = [{ pattern: /^\[WebServer\]/, reason: 'r' }];
+  const attempt = (s: PlannedStep, r: Partial<RunResult>, o: Partial<StepRunOptions> = {}) =>
+    runStepAttempt(
+      s,
+      { allowStderr: false, allowlist: [], runImpl: async () => result(r), ...quiet, ...o },
+      {},
+      () => {}
+    );
+
+  // name, step, run result, options, outcome, exitCode
+  const cases: [
+    string,
+    PlannedStep,
+    Partial<RunResult>,
+    Partial<StepRunOptions>,
+    string,
+    number | null
+  ][] = [
+    ['a non-policed non-zero exit', step(), { code: 1 }, {}, 'failed', 1],
+    ['a non-policed step that wrote stderr', step(), { stderr: 'noise' }, {}, 'passed', 0],
+    ['a policed non-zero exit', policed, { code: 2, stderr: 'x' }, {}, 'failed', 2],
+    [
+      'a policed clean exit with unexpected stderr',
+      policed,
+      { stderr: 'Error: boom' },
+      {},
+      'failed-stderr',
+      0
+    ],
+    [
+      'unexpected stderr under --allow-stderr',
+      policed,
+      { stderr: 'Error: boom' },
+      { allowStderr: true },
+      'allowed-stderr',
+      0
+    ],
+    ['clean stderr under --allow-stderr', policed, {}, { allowStderr: true }, 'passed', 0],
+    ['allowlisted stderr', policed, { stderr: '[WebServer] up' }, { allowlist: web }, 'passed', 0],
+    [
+      'a timeout, whatever else is true',
+      step(),
+      { code: null, timedOut: true },
+      { allowStderr: true },
+      'timed-out',
+      null
+    ],
+    ['an interrupt', step(), { code: null, interrupted: true }, {}, 'interrupted', null]
+  ];
+  it.each(cases)('%s', async (_name, s, r, o, outcome, exitCode) => {
+    const a = await attempt(s, r, o);
+    expect(a).toMatchObject({ outcome, exitCode });
+    expect(a.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('prints the lines runStep prints', async () => {
+    const errors: string[] = [];
+    const error = (m: string) => void errors.push(m);
+    await attempt(step(), { code: null, timedOut: true }, { error });
+    await attempt(step(), { code: null, interrupted: true }, { error });
+    await attempt(step(), { code: 1 }, { error });
+    await attempt(policed, { stderr: 'Error: boom' }, { error });
+    await attempt(policed, { stderr: 'Error: boom' }, { error, allowStderr: true });
+    expect(errors[0]).toBe(timeoutMessage('test', 10_000));
+    expect(errors[1]).toBe('\n[chreode] INTERRUPTED at: test');
+    expect(errors[2]).toBe('\n[chreode] FAILED at: test (exit 1)');
+    expect(errors[3]).toContain('it exited 0 but wrote unexpected stderr');
+    expect(errors[4]).toContain('allowed by --allow-stderr');
+  });
+
+  it("builds the environment from the options' env, CHREODE_SIGNOFF=1, then the env argument", async () => {
+    let seen: NodeJS.ProcessEnv | undefined;
+    const runImpl = async (_cmd: string, _ms: number, o: RunOptions) => {
+      seen = o.env;
+      return result({});
+    };
+    await runStepAttempt(
+      step(),
+      {
+        allowStderr: false,
+        allowlist: [],
+        env: { FOO: 'bar', A: 'opts', CHREODE_SIGNOFF: '0' },
+        runImpl,
+        ...quiet
+      },
+      { A: 'grant', CHREODE_GRANT: 'g1' },
+      () => {}
+    );
+    expect(seen).toEqual({ FOO: 'bar', A: 'grant', CHREODE_SIGNOFF: '1', CHREODE_GRANT: 'g1' });
+  });
+
+  it('hands its onSpawn to the run, and returns an attempt when it is never called', async () => {
+    const pids: number[] = [];
+    const spawning = async (_cmd: string, _ms: number, o: RunOptions) => {
+      o.onSpawn?.(4242);
+      return result({});
+    };
+    const opts = { allowStderr: false, allowlist: [], ...quiet };
+    await runStepAttempt(step(), { ...opts, runImpl: spawning }, {}, (pid) => void pids.push(pid));
+    const never = await runStepAttempt(
+      step(),
+      { ...opts, runImpl: async () => result({ code: 1 }) },
+      {},
+      (pid) => void pids.push(pid)
+    );
+    expect(pids).toEqual([4242]);
+    expect(never).toMatchObject({ outcome: 'failed', exitCode: 1 });
+  });
+
+  it('takes durationMs from the injected now: one reading before the run, one when it resolves', async () => {
+    const readings = [1000, 1250];
+    let reads = 0;
+    const readsAtRun: number[] = [];
+    const runImpl = async () => {
+      readsAtRun.push(reads);
+      return result({});
+    };
+    const a = await runStepAttempt(
+      step(),
+      { allowStderr: false, allowlist: [], runImpl, now: () => readings[reads++]!, ...quiet },
+      {},
+      () => {}
+    );
+    expect(a.durationMs).toBe(250);
+    expect(readsAtRun).toEqual([1]);
+    expect(reads).toBe(2);
   });
 });
