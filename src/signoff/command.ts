@@ -101,7 +101,7 @@ export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.Proc
 }
 
 const say = (deps: CommandDeps, line: string): void => {
-  deps.io.stderr.write(`${line.startsWith('[chreode] ') ? line : `[chreode] ${line}`}\n`);
+  deps.io.stderr.write(`[chreode] ${line}\n`);
 };
 
 export async function submitAndWatch(
