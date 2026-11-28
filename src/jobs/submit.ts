@@ -53,10 +53,16 @@ function startJob(
   let pid: number;
   try {
     pid = deps.spawnRunner(id, spec, fd);
-  } finally {
-    deps.fs.closeSync(fd);
+    created.pid = pid;
+  } catch (err) {
+    try {
+      deps.fs.closeSync(fd);
+    } catch {
+      // the spawn error is the one reported
+    }
+    throw err;
   }
-  created.pid = pid;
+  deps.fs.closeSync(fd);
   return { ...job, runnerPid: pid };
 }
 

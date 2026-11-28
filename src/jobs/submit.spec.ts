@@ -227,6 +227,40 @@ describe('submitJob failing', () => {
     expect(closed).toHaveLength(1);
   });
 
+  it('kills the runner when closing the output descriptor throws after a good spawn', async () => {
+    const h = harness();
+    h.ids.push('aaaaaaaa');
+    const closeError = new Error('close failed');
+    h.deps.fs = {
+      ...h.deps.fs,
+      closeSync: () => {
+        throw closeError;
+      }
+    };
+    await expect(submitJob(h.deps, spec())).rejects.toBe(closeError);
+    expect(h.killed).toEqual([{ pid: 4001, signal: 'SIGKILL' }]);
+    expect(h.mem.dirs.has('/s/jobs/aaaaaaaa')).toBe(false);
+    expect(h.lock.held).toBe(false);
+  });
+
+  it('carries the spawn error when closing the descriptor throws too', async () => {
+    const h = harness();
+    h.ids.push('aaaaaaaa');
+    h.deps.fs = {
+      ...h.deps.fs,
+      closeSync: () => {
+        throw new Error('close failed');
+      }
+    };
+    h.deps.spawnRunner = () => {
+      throw boom;
+    };
+    await expect(submitJob(h.deps, spec())).rejects.toBe(boom);
+    expect(h.killed).toEqual([]);
+    expect(h.mem.dirs.has('/s/jobs/aaaaaaaa')).toBe(false);
+    expect(h.lock.held).toBe(false);
+  });
+
   it('undoes a runner.pid that cannot be written', async () => {
     const h = harness();
     h.ids.push('aaaaaaaa');
