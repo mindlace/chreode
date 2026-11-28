@@ -348,7 +348,7 @@ npx --no-install chreode hook</code></pre>
         <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
         <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
         <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
-        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li><code>eval</code> is denied when <code>mediate</code> is not empty. So is a command whose program name is not written out, such as <code>$CMD</code>, wherever it stands, the argument of <code>bash -c</code> or <code>sh -c</code> included. A variable in a program's directory or among its arguments hides nothing.</li>
         <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
       </ul>
     </section>
@@ -402,7 +402,9 @@ mediate: [
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>

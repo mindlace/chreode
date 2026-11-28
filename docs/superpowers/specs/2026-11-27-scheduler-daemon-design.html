@@ -69,7 +69,7 @@ export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;Daemo
       <li><code>Core.stopped</code> resolves with that reason when the core's part of stopping is done, whoever called <code>stop</code>. It never rejects.</li>
       <li>The core calls its own <code>stop('retired')</code>. The shell calls <code>stop('idle')</code> and <code>stop('signal')</code>.</li>
       <li><code>startDaemon</code> builds each dependency for real unless <code>overrides</code> supplies it.</li>
-      <li><code>startDaemon</code> resolves with 0 on a clean exit and 1 when it could not take leadership or listen.</li>
+      <li><code>startDaemon</code> resolves with 0 on a clean exit and 1 when it could not take leadership, listen or finish starting.</li>
       <li>The real <code>policy</code>, <code>probe</code>, <code>log</code>, <code>loadHistory</code> and <code>readTelemetry</code> come from their owners' modules. The shell test passes fakes for all five.</li>
     </ul>
   </section>
@@ -100,10 +100,17 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A retiring core answers every later <code>hello</code> with <code>retiring</code> and closes that connection.</li>
       <li><code>enqueue</code> appends the request and logs an <code>enqueue</code> record.</li>
       <li>An <code>enqueue</code> whose request id is already known is answered with <code>error</code> code <code>bad-message</code>.</li>
+      <li>A request belongs to the connection that enqueued it. Only that connection can name it, and every <code>queued</code> and <code>grant</code> for it goes to that connection.</li>
+      <li>To any other connection the request is unknown. A <code>want</code> or a <code>cancel</code> that names it from there is answered as for a request id the core has never seen, and changes nothing.</li>
       <li><code>want</code> for an unknown request is answered with <code>error</code> code <code>unknown-request</code>.</li>
+      <li><code>cancel</code> for an unknown request is answered with <code>error</code> code <code>unknown-request</code>.</li>
+      <li>A <code>want</code> whose <code>attempt</code> is not 1 or 2 is malformed and is answered with <code>error</code> code <code>bad-message</code>.</li>
       <li><code>want</code> is answered with <code>error</code> code <code>bad-message</code> when the request already has a grant or a pending want, or when the index is outside the request.</li>
       <li><code>want</code> may name any index in the request. The core does not check the order of indices.</li>
+      <li>A grant can be named only by the connection it was sent to: the connection of its request. That holds after the request is cancelled, and for a grant with a <code>holderPid</code>.</li>
+      <li>To any other connection the grant is unknown. A <code>started</code> or a <code>release</code> that names it from there is answered as for a grant id the core has never seen, and changes nothing.</li>
       <li><code>started</code> and <code>release</code> for an unknown grant are answered with <code>error</code> code <code>unknown-grant</code>.</li>
+      <li>A <code>holderPid</code> decides how long a grant lives, not who may name it. Once its connection has closed, no connection can name it, and it ends only as <code>exited</code>.</li>
       <li><code>cancel</code> removes the request and its pending want, and logs a <code>cancel</code> record with cause <code>client</code>.</li>
       <li>A grant held by a cancelled request stays until it is released or its connection closes.</li>
       <li>When a connection closes, each of its requests is removed.</li>
@@ -121,18 +128,24 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
     <h2>Admission step</h2>
     <p>Nothing is admitted before <code>ready</code> has been called with the loaded history. Until then the admission step does nothing: it builds no candidates, gives no reason, calls no policy and sends no <code>queued</code>. After <code>ready</code>, the steps run in this order.</p>
     <ol>
-      <li>If a pending want has <code>attempt</code> 2, go to <a href="#sec-rerun">The rerun</a> and skip the rest.</li>
-      <li>Build the candidates: every pending want, in arrival order of its request.</li>
+      <li>If a pending want has <code>attempt</code> 2, follow <a href="#sec-rerun">The rerun</a>. It leaves no candidate; continue at step 7.</li>
+      <li>Otherwise build the candidates: every pending want, in arrival order of its request.</li>
       <li>Remove each candidate that shares a <code>holds</code> entry with a held grant. Its reason is <code>holds</code>, naming the resource and the holder's key.</li>
       <li>If an exclusive grant is held, remove every candidate. Their reason is <code>exclusive</code> with role <code>other</code>.</li>
       <li>If any grant is held, find the first remaining candidate whose want is <code>exclusive</code>. Remove it, with the reason <code>exclusive</code>, role <code>self</code> and the number of held grants.</li>
       <li>Remove every candidate behind that one too. Their reason is <code>exclusive</code> with role <code>other</code>.</li>
-      <li>Call <code>policy.decide</code> with what remains, each unit given its estimate from the history.</li>
+      <li>Call <code>policy.decide</code> with the candidates that remain, which may be none, each unit given its estimate from the history.</li>
       <li>If the policy throws, or names an id that is not a candidate, admit nothing and report it through <code>error</code>.</li>
       <li>Otherwise grant the named unit, if any.</li>
-      <li>Schedule the next step after <code>recheckInMs</code>.</li>
+      <li>If a want is pending, schedule the next step after <code>recheckInMs</code>.</li>
     </ol>
     <ul>
+      <li>The policy is called on every step after <code>ready</code>: also when no want is pending, when a rerun has taken over admission, and when steps 3 to 6 removed every candidate. Its <code>waiting</code> is then empty.</li>
+      <li>The policy's decision therefore always describes the queue as it is now. A brake that holds nothing back does not outlive the wants it held.</li>
+      <li><code>fit-fifo</code> answers an empty <code>waiting</code> with no admission and an empty <code>braked</code>. So when the last candidate goes while a brake is raised, the rule below logs a <code>decision</code> record with an empty <code>braked</code>, which ends the braked interval in the log.</li>
+      <li>The last candidate goes when its request is cancelled, when its connection closes, when a rerun want arrives, or when a step from 3 to 6 removes it.</li>
+      <li>In a <code>status</code> answer, <code>braked</code> is the <code>braked</code> of the latest decision the policy returned. A step whose policy throws, or names an id that is not a candidate, leaves it as it was.</li>
+      <li>With no pending want, no next step is scheduled, so a scheduler with nothing waiting does not wake itself. The next message or tick runs the step.</li>
       <li>The core honours <code>exclusive</code> on a want of either attempt. An exclusive want with <code>attempt</code> 1 keeps its place in arrival order: candidates ahead of it are still admitted, and it reaches the policy only when no grant is held.</li>
       <li>A grant made from an exclusive want is an exclusive grant, whichever step made it, the stall rule included.</li>
       <li>The policy is given <code>deps.params</code> as they are. The policy applies its own defaults.</li>
@@ -152,8 +165,9 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
     <section id="sec-rerun">
       <h3>The rerun</h3>
       <ul>
-        <li>A pending want with <code>attempt</code> 2 is the only candidate while it is pending.</li>
-        <li>It is granted as soon as no grant is held. The policy is not called.</li>
+        <li>While a want with <code>attempt</code> 2 is pending, it alone can be granted, and the core grants it itself.</li>
+        <li>It is granted as soon as no grant is held. The policy does not choose it and never sees it in <code>waiting</code>.</li>
+        <li>No pending want is a candidate for the policy while it is pending. The policy is still called, with an empty <code>waiting</code>, after the core has made the grant if it made one.</li>
         <li>Its own reason while it waits is <code>exclusive</code> with role <code>self</code> and the number of held grants.</li>
         <li>Every other pending want has the reason <code>exclusive</code> with role <code>other</code>.</li>
         <li>Its grant is exclusive, so step 4 of the admission step keeps everything else out while it runs.</li>
@@ -202,7 +216,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>It then logs the <code>release</code> record, with null peaks for a grant that was never sampled.</li>
       <li>It passes the grant's <code>grant</code> and <code>release</code> records to <code>history.observe</code>.</li>
       <li><code>coRan</code> is true when the grant overlapped any other.</li>
-      <li>A <code>release</code> message is answered with <code>released</code>.</li>
+      <li>A <code>release</code> message is answered with <code>released</code>, on the connection that sent it, which is the grant's own.</li>
+      <li>A grant that ends as <code>abandoned</code> or <code>exited</code> sends no <code>released</code>.</li>
     </ul>
   </section>
 
@@ -230,6 +245,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>On <code>SIGTERM</code> or <code>SIGINT</code> the shell calls <code>stop('signal')</code> at once.</li>
       <li>Stopping logs <code>scheduler-stop</code>, closes every connection, closes the server, removes the socket file, closes the log and releases the leadership lock, in that order. The first two are the core's part; the shell does the other four.</li>
       <li>The shell awaits <code>Core.stopped</code> from the moment it has a core. When it resolves, the shell does its four parts and <code>startDaemon</code> resolves 0. This is the one path by which a running scheduler exits, whichever reason stopped it.</li>
+      <li>When the shell closes the server it destroys every client socket that is still open. A client that never closes its end therefore cannot keep the scheduler's process alive after it has stopped.</li>
+      <li>If step 5, 6 or 7 throws, the shell closes the server, removes the socket file, closes the log if it was opened, releases the leadership lock, prints one <code>[chreode]</code> line with the error's message, and <code>startDaemon</code> resolves 1.</li>
     </ul>
   </section>
 
@@ -248,6 +265,10 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li><code>footprintBytes</code> in a <code>status</code> answer: null before a footprint tick, the measured value after one, and the same value after later ticks that took no footprint.</li>
       <li><code>coRan</code> for overlapping and non-overlapping grants; <code>waitMs</code>; both <code>cancel</code> causes.</li>
       <li>Every error answer in <a href="#sec-messages">Handling messages</a>.</li>
+      <li>A <code>want</code> and a <code>cancel</code> that name another connection's request: each is answered <code>unknown-request</code>, the request keeps its pending want, and its own connection is sent nothing.</li>
+      <li>A <code>started</code> and a <code>release</code> that name another connection's grant: each is answered <code>unknown-grant</code>, the grant keeps its tree root and stays held, and its own connection is sent nothing.</li>
+      <li>A holder-pid grant whose connection has closed: a <code>release</code> from another connection is answered <code>unknown-grant</code>, and the grant ends as <code>exited</code> when its holder is gone.</li>
+      <li>A <code>want</code> with <code>attempt</code> 3 is answered <code>bad-message</code> and leaves no pending want.</li>
       <li>Nothing is admitted before <code>ready</code>; wants received earlier are admitted after it.</li>
       <li>A want with no reason yet: before <code>ready</code>, after a policy that throws, and after a policy that leaves it out of <code>reasons</code>. No <code>queued</code> is sent, and <code>status</code> shows <code>ahead</code> with the number of pending wants before it.</li>
       <li>A want that has a reason keeps it, with no second <code>queued</code>, when a later step gives it none.</li>
@@ -255,7 +276,12 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A retiring core with no request and no grant stops at once; one with a request stops when that request's connection closes; a connection with no request does not hold it. In each case <code>stopped</code> resolves with <code>retired</code> and one <code>scheduler-stop</code> record is logged.</li>
       <li><code>stop</code> called twice logs one <code>scheduler-stop</code> record, and <code>stopped</code> resolves with the first reason.</li>
       <li>Decision records are logged on change only.</li>
+      <li>A brake raised with one want pending and a grant held: when that want is cancelled, and when its connection closes, the policy is called with an empty <code>waiting</code>, a <code>decision</code> record with an empty <code>braked</code> is logged, <code>status</code> shows no brake, and no next step is scheduled.</li>
+      <li>A brake raised when a rerun want arrives: the policy is called with an empty <code>waiting</code>, a <code>decision</code> record with an empty <code>braked</code> is logged, and <code>status</code> shows no brake while the rerun waits and runs.</li>
       <li>One test of the shell with a real socket in a temporary <code>CHREODE_SCHEDULER_DIR</code> and fakes for the five owner modules: connect, <code>hello</code>, <code>status</code>, stop.</li>
+      <li>A shell behaviour that exists only once the server listens has a real-socket test of its own, under the same conditions: <code>startDaemon</code> called in the test's process, a temporary <code>CHREODE_SCHEDULER_DIR</code>, fakes for the five owner modules, no timed wait and no raised limit.</li>
+      <li>There are two such tests: a client socket that stays open after the core stops is destroyed and <code>startDaemon</code> still resolves; a start-up step that throws after the server listens leaves no socket file and no held lock, prints one line and resolves 1.</li>
+      <li>Everything that can be tested against the core is tested there, not through a socket.</li>
     </ul>
   </section>
 
@@ -706,7 +732,9 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
