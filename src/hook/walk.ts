@@ -1,5 +1,5 @@
 import { forEachChild, parse } from 'unbash';
-import type { Command, SyntaxNode, Word } from 'unbash';
+import type { Command, SyntaxNode, Word, WordPart } from 'unbash';
 import type { CommandWord } from './program.js';
 
 export const MAX_NESTING = 50;
@@ -76,8 +76,49 @@ function isLiteral(word: Word): boolean {
   });
 }
 
+const baseName = (literal: string): string => literal.slice(literal.lastIndexOf('/') + 1);
+
+/** A run of written text, or null for an expansion, a command substitution or a glob. */
+type Piece = string | null;
+
+function pieces(parts: readonly WordPart[]): Piece[] {
+  return parts.flatMap((part): Piece[] => {
+    switch (part.type) {
+      case 'Literal':
+      case 'SingleQuoted':
+      case 'AnsiCQuoted':
+        return [part.value];
+      case 'DoubleQuoted':
+      case 'LocaleString':
+        return part.parts.map((child) => (child.type === 'Literal' ? child.value : null));
+      default:
+        return [null];
+    }
+  });
+}
+
+/** The part of the word after its last written `/`, or null when that part is not written out. */
+function writtenName(parts: readonly WordPart[]): string | null {
+  let name: string | null = '';
+  for (const piece of pieces(parts)) {
+    if (piece === null) {
+      name = null;
+      continue;
+    }
+    const slash = piece.lastIndexOf('/');
+    if (slash >= 0) name = piece.slice(slash + 1);
+    else if (name !== null) name += piece;
+  }
+  return name;
+}
+
+/** `Word.value` removes quotes and escapes and keeps each expansion's raw text, for every part
+ *  type the parser gives, so a parsed word's text is always recovered. */
 function commandWord(word: Word): CommandWord {
-  return { raw: word.text, literal: isLiteral(word) ? word.value : null };
+  if (isLiteral(word)) {
+    return { raw: word.text, literal: word.value, name: baseName(word.value), text: word.value };
+  }
+  return { raw: word.text, literal: null, name: writtenName(word.parts ?? []), text: word.value };
 }
 
 function simpleCommand(
@@ -89,7 +130,11 @@ function simpleCommand(
   const words = [commandWord(name)];
   for (const arg of command.args) {
     // The parser reports an assignment among the arguments as a plain word or an Assignment.
-    words.push(arg.type === 'Assignment' ? { raw: arg.text, literal: arg.text } : commandWord(arg));
+    words.push(
+      arg.type === 'Assignment'
+        ? { raw: arg.text, literal: arg.text, name: baseName(arg.text), text: arg.text }
+        : commandWord(arg)
+    );
   }
   return {
     words,
