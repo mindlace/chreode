@@ -296,17 +296,4 @@ describe('scheduled session', () => {
     await session.close();
     expect(await releasing).toEqual({ coRan: false });
   });
-
-  it('a connection that closes on its own leaves a pending acquire waiting', async () => {
-    const { session, conn } = await open();
-    let settled = false;
-    void session.acquire(0).then(
-      () => (settled = true),
-      () => (settled = true)
-    );
-    await flush();
-    conn.drop();
-    await flush();
-    expect(settled).toBe(false);
-  });
 });

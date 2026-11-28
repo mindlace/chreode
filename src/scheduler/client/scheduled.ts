@@ -10,6 +10,7 @@ import type { RequestSpec } from '../contract/units.js';
 import { describeWait } from '../contract/wait.js';
 import { connectScheduler, type Connected } from './connect.js';
 import type { ClientDeps } from './deps.js';
+import { serialSession } from './serial.js';
 import { aborted, TIMED_OUT, within } from './timing.js';
 import type { Channel } from './transport.js';
 
@@ -45,18 +46,29 @@ export function unavailableLine(why: string): string {
   return `[chreode] scheduler unavailable (${why}); running serially`;
 }
 
-/** One connection to the scheduler, and whether this session closed it itself. */
+/**
+ * One connection to the scheduler, whether this session closed it itself, and the grants that
+ * arrived on it and have not been released (grant id to unit index).
+ */
 interface Link {
   channel: Channel;
   open: boolean;
   closedByClient: boolean;
+  held: Map<string, number>;
 }
 
-/** The acquire in progress: the unit it wants and the connection its want went out on. */
+/**
+ * The acquire in progress: the unit it wants, the connection its want went out on (null while it
+ * is connecting), the deadline its limit sets, and whether it has used its one reconnection.
+ */
 interface PendingWant {
   unitIndex: number;
-  link: Link;
-  resolve: (grant: Grant) => void;
+  attempt: 1 | 2;
+  exclusive: boolean;
+  deadline: number;
+  link: Link | null;
+  reconnected: boolean;
+  resolve: (outcome: Grant | typeof FELL_BACK) => void;
   reject: (error: Error) => void;
 }
 
@@ -69,25 +81,30 @@ interface PendingRelease {
 type GrantMessage = Extract<SchedulerMessage, { type: 'grant' }>;
 
 const ABORTED: unique symbol = Symbol('aborted');
+const FELL_BACK: unique symbol = Symbol('fell-back');
 
 const cancelled = (): SchedulerCancelled => new SchedulerCancelled('the run was cancelled');
 
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 export function scheduledSession(first: Established, deps: ClientDeps): Session {
-  const request = first.request;
+  let request = first.request;
   const lastIndex = request.units.length - 1;
-  const link = attach(first.connected.channel);
+  let link = attach(first.connected.channel);
   let want: PendingWant | null = null;
+  let serial: Session | null = null;
   const releases = new Map<string, PendingRelease>();
   let lastUnitReleased = false;
   let closed = false;
   let lastLine: string | null = null;
 
   function attach(channel: Channel): Link {
-    const attached: Link = { channel, open: true, closedByClient: false };
+    const attached: Link = { channel, open: true, closedByClient: false, held: new Map() };
     channel.onMessage((message) => receive(attached, message));
-    // A close this session did not cause is connection loss; Task 6 handles it.
     channel.onClose(() => {
       attached.open = false;
+      if (!attached.closedByClient && !closed) lost(attached);
     });
     return attached;
   }
@@ -99,6 +116,71 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
 
   function labelOf(unitIndex: number): string {
     return request.units[unitIndex]?.key.label ?? `unit ${unitIndex}`;
+  }
+
+  /** The scheduler side of `from` went away: this session's own close did not cause it. */
+  function lost(from: Link): void {
+    for (const unitIndex of from.held.values()) {
+      say(`[chreode] scheduler lost; ${labelOf(unitIndex)} keeps running`);
+    }
+    from.held.clear();
+    for (const [grantId, pending] of releases) {
+      if (pending.link !== from) continue;
+      releases.delete(grantId);
+      pending.answer(false);
+    }
+    const pending = want;
+    if (pending === null || pending.link !== from) return;
+    if (pending.reconnected) {
+      fallBack('[chreode] scheduler lost twice; running serially');
+      return;
+    }
+    pending.reconnected = true;
+    pending.link = null;
+    void connectFor(pending);
+  }
+
+  /** Opens a new connection, enqueues the whole request under a new id, and sends the want. */
+  async function connectFor(pending: PendingWant): Promise<void> {
+    let next: Established;
+    try {
+      next = await establish(request, deps, pending.deadline);
+    } catch (error) {
+      if (want === pending) fallBack(unavailableLine(errorText(error)));
+      return;
+    }
+    if (want !== pending) {
+      // The acquire ended (limit, abort or close) while connecting: withdraw the new request.
+      next.connected.channel.send({ type: 'cancel', requestId: next.request.requestId });
+      next.connected.channel.close();
+      return;
+    }
+    request = next.request;
+    lastUnitReleased = false;
+    link = attach(next.connected.channel);
+    sendWant(pending, link);
+  }
+
+  function sendWant(pending: PendingWant, to: Link): void {
+    pending.link = to;
+    to.channel.send({
+      type: 'want',
+      requestId: request.requestId,
+      unitIndex: pending.unitIndex,
+      attempt: pending.attempt,
+      exclusive: pending.exclusive,
+      holderPid: null
+    });
+  }
+
+  /** Turns the session serial and hands the pending acquire over to it. */
+  function fallBack(line: string): void {
+    say(line);
+    serial = serialSession(deps);
+    const pending = want;
+    want = null;
+    deps.onWait(null);
+    pending?.resolve(FELL_BACK);
   }
 
   function receive(from: Link, message: SchedulerMessage): void {
@@ -117,6 +199,7 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
         const taken = want;
         want = null;
         deps.onWait(null);
+        from.held.set(message.grantId, message.unitIndex);
         taken.resolve(grantOf(message, from));
         return;
       }
@@ -145,11 +228,12 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
       id: grantId,
       env: { [ENV.grant]: grantId, [ENV.telemetry]: message.telemetryPath },
       started(rootPid, pgid) {
-        if (closed) return;
+        if (closed || !from.open) return;
         from.channel.send({ type: 'started', grantId, rootPid, pgid });
       },
       release(outcome) {
-        if (closed) return Promise.resolve({ coRan: false });
+        from.held.delete(grantId);
+        if (closed || !from.open) return Promise.resolve({ coRan: false });
         if (unitIndex === lastIndex) lastUnitReleased = true;
         const answered = new Promise<boolean>((answer) => {
           releases.set(grantId, { link: from, answer });
@@ -168,9 +252,11 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
   function shutdown(sendCancel: boolean): void {
     if (closed) return;
     closed = true;
-    if (sendCancel) link.channel.send({ type: 'cancel', requestId: request.requestId });
-    link.closedByClient = true;
-    link.channel.close();
+    if (link.open) {
+      if (sendCancel) link.channel.send({ type: 'cancel', requestId: request.requestId });
+      link.closedByClient = true;
+      link.channel.close();
+    }
     const waiting = want;
     want = null;
     waiting?.reject(cancelled());
@@ -179,25 +265,35 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
   }
 
   return {
-    mode: 'scheduled',
+    get mode() {
+      return serial === null ? 'scheduled' : 'serial-fallback';
+    },
     acquire(unitIndex, opts = {}) {
+      if (serial !== null) return serial.acquire(unitIndex, opts);
       if (deps.signal?.aborted) {
         shutdown(true);
         return Promise.reject(cancelled());
       }
       if (closed) return Promise.reject(cancelled());
       const limit = opts.maxWaitMs ?? deps.maxWaitMs;
-      const granted = new Promise<Grant>((resolve, reject) => {
-        want = { unitIndex, link, resolve, reject };
-      });
-      link.channel.send({
-        type: 'want',
-        requestId: request.requestId,
+      const current: PendingWant = {
         unitIndex,
         attempt: opts.attempt ?? 1,
         exclusive: opts.exclusive ?? false,
-        holderPid: null
+        deadline: deps.now() + limit,
+        link: null,
+        reconnected: false,
+        resolve: () => {},
+        reject: () => {}
+      };
+      const granted = new Promise<Grant | typeof FELL_BACK>((resolve, reject) => {
+        current.resolve = resolve;
+        current.reject = reject;
       });
+      want = current;
+      // After a loss, this acquire connects anew before it wants; that is not its reconnection.
+      if (link.open) sendWant(current, link);
+      else void connectFor(current);
       const ending = Promise.race([
         granted,
         aborted(deps.signal).then((): typeof ABORTED => ABORTED)
@@ -215,12 +311,13 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
           shutdown(true);
           throw cancelled();
         }
+        if (result === FELL_BACK) return (serial as Session).acquire(unitIndex, opts);
         return result;
       });
     },
     close() {
       shutdown(!lastUnitReleased);
-      return Promise.resolve();
+      return serial === null ? Promise.resolve() : serial.close();
     }
   };
 }
