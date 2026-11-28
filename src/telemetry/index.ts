@@ -24,13 +24,15 @@ function isTelemetryRecord(v: unknown): v is TelemetryRecord {
   return type === 'file' || type === 'failure';
 }
 
+/** Never throws and never prints: any read failure yields an empty array. */
 export function readTelemetry(path: string): TelemetryRecord[] {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
+  } catch {
+    // Missing, unreadable or not a file: callers read between a step's end and its grant
+    // release, so this must never throw or print.
+    return [];
   }
   const records: TelemetryRecord[] = [];
   for (const line of text.split('\n')) {

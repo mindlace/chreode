@@ -31,6 +31,8 @@
 export function createProbe(platform?: NodeJS.Platform, deps?: Partial&lt;ProbeDeps&gt;): Probe;</code></pre>
     <ul>
       <li>The default <code>run</code> is <code>execFile</code> with a five-second timeout, rejecting on a non-zero exit.</li>
+      <li>It runs each command with the probe process's environment and <code>LC_ALL</code> set to <code>C</code>, so every number is printed with a point as its decimal mark, whatever locale the scheduler was started in.</li>
+      <li>This covers every command of both probes. The parsers read the <code>C</code> locale's formats only; a number in any other form is a reading that cannot be taken.</li>
       <li><code>createProbe</code> returns the darwin probe when the platform is <code>darwin</code> and the fallback probe otherwise.</li>
       <li>While a call is in flight, a second call of the same method with the same arguments shares its result.</li>
     </ul>
@@ -122,6 +124,7 @@ top -l 1 -stats pid,mem,time</code></pre>
       <li>Each command failing in turn gives the documented defaults and never throws.</li>
       <li><code>kernelCpuMs</code> and <code>kernelCores</code>: null before any footprint sample, the time alone after one, both after two, and both carried on later <code>machine</code> calls.</li>
       <li>The fallback probe on a non-darwin platform name.</li>
+      <li>The default <code>run</code>: the command's environment has <code>LC_ALL</code> set to <code>C</code>, over an inherited <code>LC_ALL</code> of another value, and keeps the other inherited variables.</li>
     </ul>
   </section>
 
@@ -196,6 +199,7 @@ export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
