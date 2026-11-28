@@ -248,6 +248,53 @@ describe('the stall rule', () => {
     expect(h.records('forced').map((f) => f.unitId)).toEqual([`${rb}:0:1`]);
   });
 
+  describe('the recheck after a forced grant', () => {
+    // Ticks fall on multiples of 2000 ms from T0; a 700 ms recheck mostly does not.
+    function offTick(times: number[], after: number): number[] {
+      return times.filter((t) => t > after && (t - T0) % 2000 !== 0);
+    }
+
+    it('sets none when the forced grant leaves no want pending', async () => {
+      const times: number[] = [];
+      const h = harness({
+        policy: fakePolicy(() => {
+          times.push(h.now());
+          return { admit: null, recheckInMs: 700 };
+        })
+      });
+      const a = h.client();
+      a.hello();
+      a.want(a.enqueue(), 0);
+      await h.advance(STALL_MS);
+      await h.advance(700);
+      expect(h.records('forced')).toHaveLength(1);
+      const forcedAt = h.records('forced')[0]!.at;
+      await h.advance(5000);
+      expect(offTick(times, forcedAt)).toEqual([]);
+    });
+
+    it('sets one when another want is still pending', async () => {
+      const times: number[] = [];
+      const h = harness({
+        policy: fakePolicy(() => {
+          times.push(h.now());
+          return { admit: null, recheckInMs: 700 };
+        })
+      });
+      const a = h.client();
+      a.hello();
+      const b = h.client();
+      b.hello();
+      a.want(a.enqueue(), 0);
+      b.want(b.enqueue(), 0);
+      await h.advance(STALL_MS);
+      await h.advance(700);
+      const forcedAt = h.records('forced')[0]!.at;
+      await h.advance(5000);
+      expect(offTick(times, forcedAt).length).toBeGreaterThan(0);
+    });
+  });
+
   it('forces when the policy throws', async () => {
     const h = harness({
       policy: fakePolicy(() => {

@@ -216,5 +216,7 @@ export function admissionStep(ctx: CoreCtx): void {
     });
     makeGrant(ctx, first.request);
     state.stallSince = null;
+    // With no want left pending, no next step is scheduled.
+    if (!state.requests.some((r) => r.want !== null)) cancelRecheck(ctx);
   }
 }
