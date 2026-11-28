@@ -1,28 +1,37 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs';
-import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
 import { runBurnIn } from './burn-in/run.js';
-import { CONFIG_FILE, loadConfig } from './config/load.js';
+import { checkCommand } from './check/index.js';
+import { CONFIG_FILE } from './config/load.js';
+import { repoConfigLoader } from './config/repo.js';
 import { runFlakeReport } from './flakes/report.js';
-import type { ResolvedConfig } from './config/types.js';
 import { parseRepo } from './github/status.js';
 import { runProtect } from './github/protect.js';
-import { defaultExec } from './run/exec.js';
-import { runSignoff, type SignoffOptions } from './signoff/run.js';
+import { hookCommand } from './hook/index.js';
+import { hookInstallCommand, installCommand, wrapScriptsCommand } from './install/index.js';
+import { cancelCommand, jobsCommand, waitCommand } from './jobs/commands.js';
+import { runCommand } from './run-command/index.js';
+import { stopCommand } from './scheduler/client/index.js';
+import type {
+  CheckFlags,
+  HookInstallFlags,
+  InstallFlags,
+  ReplayFlags,
+  ReportFlags,
+  RunContext,
+  RunFlags,
+  WaitFlags,
+  WrapScriptsFlags
+} from './scheduler/contract/index.js';
+import { replayCommand, reportCommand } from './scheduler/log/commands.js';
+import { signoffCommand } from './signoff/command.js';
+import { resolveSignoffOptions, type SignoffFlags } from './signoff/flags.js';
+import { statusCommand } from './status/index.js';
 import { runTimingCheck } from './timing/run.js';
 
-export interface SignoffFlags {
-  full?: boolean;
-  dryRun?: boolean;
-  merge?: boolean;
-  push?: boolean;
-  allowStderr?: boolean;
-  base?: string;
-  skip?: string[];
-  config?: string;
-}
+export { resolveSignoffOptions, type SignoffFlags };
 
 export interface ProtectFlags {
   dryRun?: boolean;
@@ -45,20 +54,6 @@ export interface TimingCheckFlags {
   config?: string;
 }
 
-/** Each flag also has an env form, for harnesses that forbid flags after `--`. */
-export function resolveSignoffOptions(flags: SignoffFlags, env: NodeJS.ProcessEnv): SignoffOptions {
-  const on = (key: string) => env[key] === '1';
-  return {
-    full: flags.full === true || on('CHREODE_FULL'),
-    dryRun: flags.dryRun === true,
-    noMerge: flags.merge === false || on('CHREODE_NO_MERGE'),
-    noPush: flags.push === false || on('CHREODE_NO_PUSH'),
-    allowStderr: flags.allowStderr === true || on('CHREODE_ALLOW_STDERR'),
-    base: flags.base ?? null,
-    skip: flags.skip ?? []
-  };
-}
-
 function readVersion(): string {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     version: string;
@@ -75,6 +70,19 @@ export function buildProgram(
     flakeReport: (flags: FlakeReportFlags) => Promise<number>;
     burnIn: (flags: BurnInFlags) => Promise<number>;
     timingCheck: (flags: TimingCheckFlags) => Promise<number>;
+    check: (flags: CheckFlags) => Promise<number>;
+    run: (flags: RunFlags) => Promise<number>;
+    wait: (flags: WaitFlags) => Promise<number>;
+    cancel: (flags: { job: string }) => Promise<number>;
+    jobs: (flags: { all?: boolean; json?: boolean }) => Promise<number>;
+    status: (flags: { json?: boolean }) => Promise<number>;
+    schedulerReport: (flags: ReportFlags) => Promise<number>;
+    schedulerReplay: (flags: ReplayFlags) => Promise<number>;
+    schedulerStop: (flags: Record<string, never>) => Promise<number>;
+    hook: (flags: Record<string, never>) => Promise<number>;
+    hookInstall: (flags: HookInstallFlags) => Promise<number>;
+    wrapScripts: (flags: WrapScriptsFlags) => Promise<number>;
+    install: (flags: InstallFlags) => Promise<number>;
   },
   setExit: (code: number) => void
 ): Command {
@@ -100,7 +108,117 @@ export function buildProgram(
     .option('--base <ref>', 'diff from this ref instead of the last signoff')
     .option('--skip <label>', 'skip a planned step; repeatable; named in the status', collect, [])
     .option('--config <path>', `config file (default: <repo root>/${CONFIG_FILE})`)
+    .option('--json', 'print the result as JSON')
+    .option('--wait <duration>', 'wait at most this long for the job (e.g. 30s, 10m, 1h)')
+    .option('--no-detach', 'stay attached to the job until it ends')
     .action(async (flags: SignoffFlags) => setExit(await actions.signoff(flags)));
+
+  program
+    .command('check')
+    .description('run the steps the changes need, without merging, pushing or posting a status')
+    .option('--base <ref>', 'diff from this ref instead of the last signoff')
+    .option('--full', 'ignore the incremental base and run every step')
+    .option('--skip <label>', 'skip a planned step; repeatable', collect, [])
+    .option('--allow-stderr', 'downgrade policed stderr to a warning')
+    .option('--json', 'print the result as JSON')
+    .option('--config <path>', `config file (default: <repo root>/${CONFIG_FILE})`)
+    .option('--wait <duration>', 'wait at most this long for the job (e.g. 30s, 10m, 1h)')
+    .option('--no-detach', 'stay attached to the job until it ends')
+    .action(async (flags: CheckFlags) => setExit(await actions.check(flags)));
+
+  program
+    .command('run')
+    .description('run a command through the scheduler')
+    .argument('<command...>', 'the command and its arguments, after --')
+    .option('--label <label>', 'name the run')
+    .option('--holds <resource>', 'hold a resource while running; repeatable', collect, [])
+    .option('--json', 'print the result as JSON')
+    .option('--wait <duration>', 'wait at most this long for the job (e.g. 30s, 10m, 1h)')
+    .option('--no-detach', 'stay attached to the job until it ends')
+    .action(async (command: string[], options: Omit<RunFlags, 'command'>) =>
+      setExit(await actions.run({ ...options, command }))
+    );
+
+  program
+    .command('wait')
+    .description('wait for a job to end')
+    .argument('<job>', 'the job id')
+    .option('--wait <duration>', 'wait at most this long (e.g. 30s, 10m, 1h)')
+    .option('--json', 'print the result as JSON')
+    .action(async (job: string, options: Omit<WaitFlags, 'job'>) =>
+      setExit(await actions.wait({ ...options, job }))
+    );
+
+  program
+    .command('cancel')
+    .description('cancel a job')
+    .argument('<job>', 'the job id')
+    .action(async (job: string, options: Record<string, never>) =>
+      setExit(await actions.cancel({ ...options, job }))
+    );
+
+  program
+    .command('jobs')
+    .description('list jobs')
+    .option('--all', 'include ended jobs')
+    .option('--json', 'print the list as JSON')
+    .action(async (flags: { all?: boolean; json?: boolean }) => setExit(await actions.jobs(flags)));
+
+  program
+    .command('status')
+    .description("show the scheduler's state")
+    .option('--json', 'print the state as JSON')
+    .action(async (flags: { json?: boolean }) => setExit(await actions.status(flags)));
+
+  const scheduler = program.command('scheduler').description('inspect and control the scheduler');
+
+  scheduler
+    .command('report')
+    .description("summarize the scheduler's log")
+    .option('--since <duration>', 'only entries this recent (e.g. 1h, 7d)')
+    .option('--json', 'print the report as JSON')
+    .action(async (flags: ReportFlags) => setExit(await actions.schedulerReport(flags)));
+
+  scheduler
+    .command('replay')
+    .description("replay the scheduler's log under a policy")
+    .requiredOption('--policy <name>', 'the policy to replay under')
+    .option('--params <file>', "the policy's parameters, as a JSON file")
+    .option('--since <duration>', 'only entries this recent (e.g. 1h, 7d)')
+    .action(async (flags: ReplayFlags) => setExit(await actions.schedulerReplay(flags)));
+
+  scheduler
+    .command('stop')
+    .description('stop the scheduler')
+    .action(async () => setExit(await actions.schedulerStop({})));
+
+  const hook = program
+    .command('hook')
+    .description('answer an agent hook, reading its event on stdin')
+    .action(async () => setExit(await actions.hook({})));
+
+  hook
+    .command('install')
+    .description("install chreode's agent hooks")
+    .option('--dry-run', 'print the changes without making them')
+    .action(async (flags: HookInstallFlags) => setExit(await actions.hookInstall(flags)));
+
+  program
+    .command('wrap-scripts')
+    .description('route the package scripts that run mediated commands through chreode')
+    .option('--dry-run', 'print the changes without making them')
+    .option('--check', 'exit 1 if any script needs wrapping')
+    .option('--config <path>', `config file (default: <repo root>/${CONFIG_FILE})`)
+    .action(async (flags: WrapScriptsFlags) => setExit(await actions.wrapScripts(flags)));
+
+  program
+    .command('install')
+    .description('set the repository up: wrap scripts, install hooks, protect the base branch')
+    .option('--dry-run', 'print the changes without making them')
+    .option('--no-protect', 'do not protect the base branch')
+    .option('--repo <owner/name>', 'target repository (default: gh repo view)')
+    .option('--config <path>', `config file (default: <repo root>/${CONFIG_FILE})`)
+    .action(async (flags: InstallFlags) => setExit(await actions.install(flags)));
 
   program
     .command('protect')
@@ -136,25 +254,36 @@ export function buildProgram(
   return program;
 }
 
-/** Steps and git commands run from the repo root, whatever directory chreode was started in.
- *  Returns a loader rather than a config: signoff reloads it after a merge. */
-function repoConfigLoader(configFlag: string | undefined): () => Promise<ResolvedConfig> {
-  const explicit = configFlag ? path.resolve(configFlag) : null;
-  const root = defaultExec('git', ['rev-parse', '--show-toplevel']).trim();
-  process.chdir(root);
-  const file = explicit ?? path.join(root, CONFIG_FILE);
-  return () => loadConfig(file);
+const RUN_FORM = 'chreode run [options] -- <command...>';
+
+/**
+ * Whether the words after `run` hold a `--` with only `run`'s own options before it. Commander
+ * drops the `--`, so this is checked on the raw words, walking them as commander reads options.
+ */
+function runHasSeparator(run: Command, words: string[]): boolean {
+  const options = run.createHelp().visibleOptions(run);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === '--') return true;
+    const eq = word.startsWith('--') ? word.indexOf('=') : -1;
+    const flag = eq === -1 ? word : word.slice(0, eq);
+    const option = options.find((o) => o.long === flag || o.short === flag);
+    if (!option) return false;
+    if (eq !== -1 && !option.required) return false;
+    if (eq === -1 && option.required) i++;
+  }
+  return false;
 }
 
 export async function main(
   argv: string[] = process.argv,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  ctx?: RunContext
 ): Promise<number> {
   let code = 0;
   const program = buildProgram(
     {
-      signoff: async (flags) =>
-        runSignoff(repoConfigLoader(flags.config), resolveSignoffOptions(flags, env)),
+      signoff: async (flags) => signoffCommand(flags, ctx ?? null, { env }),
       protect: async (flags) =>
         runProtect(await repoConfigLoader(flags.config)(), {
           dryRun: flags.dryRun === true,
@@ -167,12 +296,31 @@ export async function main(
           head: flags.head
         }),
       timingCheck: async (flags) =>
-        runTimingCheck(await repoConfigLoader(flags.config)(), flags.head)
+        runTimingCheck(await repoConfigLoader(flags.config)(), flags.head),
+      check: async (flags) => checkCommand(flags, ctx ?? null, { env }),
+      run: async (flags) => runCommand(flags, ctx ?? null, { env }),
+      wait: async (flags) => waitCommand(flags, null),
+      cancel: async (flags) => cancelCommand(flags, null),
+      jobs: async (flags) => jobsCommand(flags, null),
+      status: async (flags) => statusCommand(flags, null),
+      schedulerReport: async (flags) => reportCommand(flags, null),
+      schedulerReplay: async (flags) => replayCommand(flags, null),
+      schedulerStop: async () => stopCommand({}, null),
+      hook: async () => hookCommand({}, null),
+      hookInstall: async (flags) => hookInstallCommand(flags, null),
+      wrapScripts: async (flags) => wrapScriptsCommand(flags, null),
+      install: async (flags) => installCommand(flags, null)
     },
     (c) => {
       code = c;
     }
   );
+  const words = argv.slice(2);
+  const run = program.commands.find((c) => c.name() === 'run')!;
+  if (words[0] === 'run' && !runHasSeparator(run, words.slice(1))) {
+    console.error(`[chreode] usage: ${RUN_FORM}`);
+    return 1;
+  }
   try {
     await program.parseAsync(argv);
   } catch (err) {
