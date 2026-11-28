@@ -1,10 +1,17 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as mod from './index.js';
 import { createJobs, defaultJobsDeps, type JobsDeps } from './index.js';
 import { harness, sink } from './testing.js';
 
+const tempDirs: string[] = [];
+
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('createJobs', () => {
@@ -94,5 +101,29 @@ describe('defaultJobsDeps', () => {
     expect(process.listenerCount('SIGTERM')).toBe(before + 1);
     off();
     expect(process.listenerCount('SIGTERM')).toBe(before);
+  });
+
+  it('exports the submit lock polling constants', () => {
+    expect(mod.SUBMIT_LOCK_POLL_MS).toBe(50);
+    expect(mod.SUBMIT_LOCK_MAX_WAIT_MS).toBe(60_000);
+  });
+
+  it('lock waits without writing a line, and resolves once the holder releases', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chreode-jobs-'));
+    tempDirs.push(dir);
+    const path = join(dir, 'submit');
+    const lock = defaultJobsDeps().lock;
+    const releaseFirst = await lock(path).acquire();
+    const spies = [
+      vi.spyOn(process.stdout, 'write'),
+      vi.spyOn(process.stderr, 'write'),
+      vi.spyOn(console, 'log'),
+      vi.spyOn(console, 'error')
+    ];
+    const second = lock(path).acquire();
+    await releaseFirst();
+    const releaseSecond = await second;
+    await releaseSecond();
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 });

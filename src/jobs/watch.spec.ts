@@ -168,6 +168,50 @@ describe('watchJob', () => {
   });
 });
 
+describe('watchJob with a signal', () => {
+  it('ends at the next check when the signal aborts during a sleep', async () => {
+    const h = harness();
+    h.alive.add(7);
+    h.put({ id: ID, state: 'running', runnerPid: 7 });
+    h.append(ID, 'before\n');
+    const controller = new AbortController();
+    script(h, [
+      () => {
+        controller.abort();
+        h.append(ID, 'after\n');
+      }
+    ]);
+    const out = sink();
+    const job = await watchJob(h.deps, ID, { waitMs: null, out, signal: controller.signal });
+    expect(job.state).toBe('running');
+    expect(out.text()).toBe('before\n');
+    expect(h.clock.t).toBe(1_000_000 + 250);
+  });
+
+  it('resolves without copying anything when the signal is already aborted', async () => {
+    const h = harness();
+    h.alive.add(7);
+    h.put({ id: ID, state: 'running', runnerPid: 7 });
+    h.append(ID, 'in the log\n');
+    const out = sink();
+    const job = await watchJob(h.deps, ID, {
+      waitMs: null,
+      out,
+      signal: AbortSignal.abort()
+    });
+    expect(job.state).toBe('running');
+    expect(out.text()).toBe('');
+    expect(h.clock.t).toBe(1_000_000);
+  });
+
+  it('still rejects for a job that does not exist', async () => {
+    const h = harness();
+    await expect(
+      watchJob(h.deps, ID, { waitMs: null, out: sink(), signal: AbortSignal.abort() })
+    ).rejects.toThrow('no such job: aaaaaaaa');
+  });
+});
+
 describe('cancelJob', () => {
   it('rejects when the job does not exist', async () => {
     const h = harness();

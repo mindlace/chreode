@@ -14,6 +14,18 @@ import { cancelJob as cancelJobWith, watchJob as watchJobWith } from './watch.js
 export type { JobsDeps } from './deps.js';
 export { QUEUED_LIMIT_MS, START_SLACK_MS } from './store.js';
 
+export const SUBMIT_LOCK_POLL_MS = 50;
+export const SUBMIT_LOCK_MAX_WAIT_MS = 60_000;
+
+const lock = (path: string) =>
+  fileLock({
+    label: 'jobs',
+    lockPath: path,
+    pollMs: SUBMIT_LOCK_POLL_MS,
+    maxWaitMs: SUBMIT_LOCK_MAX_WAIT_MS,
+    log: () => {}
+  });
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** When the process with this pid started, from `ps -o lstart=`; null when it cannot be read. */
@@ -46,7 +58,7 @@ export function defaultJobsDeps(): JobsDeps {
     paths: () => schedulerPaths(process.env),
     fs: nodeFs,
     spawnRunner: defaultSpawnRunner,
-    lock: (path) => fileLock({ label: 'jobs', lockPath: path }),
+    lock,
     pidAlive: (pid) => {
       try {
         process.kill(pid, 0);

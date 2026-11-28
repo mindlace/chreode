@@ -39,6 +39,7 @@ export async function watchJob(deps: JobsDeps, id: string, opts: WatchOptions): 
   for (;;) {
     const job = readJob(deps, id);
     if (!job) throw noSuchJob(id);
+    if (opts.signal?.aborted) return job;
     offset = copyOutput(deps, id, offset, opts.out);
     if (isFinal(job.state)) return job;
     if (opts.waitMs !== null && deps.now() >= start + opts.waitMs) return job;
