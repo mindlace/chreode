@@ -109,6 +109,9 @@ child.unref();</code></pre>
       <li><code>Grant.started</code> sends <code>started</code>.</li>
       <li><code>Grant.release</code> sends <code>release</code> and resolves on <code>released</code>.</li>
       <li>If no <code>released</code> arrives within five seconds, <code>release</code> resolves with <code>coRan</code> false and logs that the scheduler did not answer.</li>
+      <li>An <code>error</code> message that arrives while a release is waiting for its <code>released</code> resolves that release with <code>coRan</code> false, and the session logs the message's text.</li>
+      <li>If sending <code>release</code> throws, the connection is lost, and the release resolves as <a href="#sec-lost">Losing the scheduler</a> says.</li>
+      <li><code>release</code> therefore never rejects. A scheduler that fails at the end of a unit costs that unit its rerun alone and nothing else.</li>
       <li>An <code>acquire</code> that has waited its limit sends <code>cancel</code>, closes the session and rejects with <code>SchedulerWaitTimeout</code>.</li>
       <li>When <code>deps.signal</code> aborts during a wait, the session sends <code>cancel</code>, closes and rejects with <code>SchedulerCancelled</code>.</li>
       <li>An <code>error</code> message for a pending want rejects that <code>acquire</code> with the message text.</li>
@@ -223,6 +226,7 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
       <li>Each opening step, including starting the scheduler, the ten-second limit, the five-second <code>welcome</code> limit and the retiring loop.</li>
       <li><code>schedulerEnabled</code> false: a serial session, nothing spawned, nothing logged.</li>
       <li>Scheduled session: grant, the grant's environment, queued texts and their de-duplication, <code>onWait</code>, started, release.</li>
+      <li>A release that cannot be answered: no <code>released</code> in five seconds, an <code>error</code> message in its place, a send that throws, and a connection already lost. Each resolves with <code>coRan</code> false and none rejects.</li>
       <li>The wait limit, per session and per <code>acquire</code>; the abort signal while waiting, in both modes.</li>
       <li>Connection loss while waiting, while holding a grant, and twice.</li>
       <li>Inherited and fallback sessions, including the lock taken once and released on close.</li>
@@ -309,6 +313,7 @@ settling   waiting for the machine to settle</code></pre>
         <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
         <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
         <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
