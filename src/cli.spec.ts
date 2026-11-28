@@ -430,4 +430,101 @@ describe('main', () => {
     await main(argv('status'), env, ctx);
     expect(commandCalls).toEqual([{ name: 'status', args: [{}, null] }]);
   });
+
+  describe('run and its --', () => {
+    const FORM = 'chreode run [options] -- <command...>';
+
+    /** Runs main, returning its code and every line it printed to stderr. */
+    async function mainErr(...words: string[]): Promise<{ code: number; lines: string[] }> {
+      const lines: string[] = [];
+      const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+        lines.push(a.map(String).join(' '));
+      });
+      try {
+        return { code: await main(argv(...words), env), lines };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it("leaves a command's own flags after -- untouched, even ones chreode also takes", async () => {
+      const { code, lines } = await mainErr(
+        'run',
+        '--',
+        'vitest',
+        '--json',
+        '--wait',
+        '5m',
+        '--label',
+        'x',
+        '--no-detach',
+        '--',
+        'y'
+      );
+      expect([code, lines]).toEqual([0, []]);
+      expect(commandCalls).toHaveLength(1);
+      const flags = commandCalls[0]!.args[0] as Record<string, unknown>;
+      expect(flags.command).toEqual([
+        'vitest',
+        '--json',
+        '--wait',
+        '5m',
+        '--label',
+        'x',
+        '--no-detach',
+        '--',
+        'y'
+      ]);
+      expect([flags.json, flags.wait, flags.label, flags.detach]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        true
+      ]);
+    });
+
+    it('takes its own options before --', async () => {
+      const { code, lines } = await mainErr(
+        'run',
+        '--label',
+        't',
+        '--holds',
+        'db',
+        '--holds=port:1',
+        '--json',
+        '--wait=5m',
+        '--no-detach',
+        '--',
+        'tsc',
+        '--json'
+      );
+      expect([code, lines]).toEqual([0, []]);
+      expect(commandCalls[0]!.args[0]).toEqual({
+        label: 't',
+        holds: ['db', 'port:1'],
+        json: true,
+        wait: '5m',
+        detach: false,
+        command: ['tsc', '--json']
+      });
+    });
+
+    it.each<[string, string[]]>([
+      ['no words at all', ['run']],
+      ['a command and no --', ['run', 'vitest']],
+      ['a command whose flags chreode would take', ['run', 'vitest', '--json']],
+      ['options but no --', ['run', '--json', 'vitest']],
+      ['a stray word before --', ['run', 'vitest', '--', '--json']],
+      ['a stray word between options and --', ['run', '--label', 't', 'stray', '--', 'x']],
+      ['an option that is not its own before --', ['run', '--bogus', '--', 'x']],
+      ['a value given to a flag that takes none', ['run', '--json=1', '--', 'x']]
+    ])('with %s, prints the form, returns 1 and calls no action', async (_case, words) => {
+      const { code, lines } = await mainErr(...words);
+      expect(code).toBe(1);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^\[chreode\] /);
+      expect(lines[0]).toContain(FORM);
+      expect(commandCalls).toEqual([]);
+    });
+  });
 });
