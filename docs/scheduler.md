@@ -184,7 +184,7 @@ A step that fails while other work was running, and passes when rerun alone, is 
 [chreode] <label> passed alone: recorded as a flake
 ```
 
-A pass on the rerun makes the step's outcome `passed-on-rerun`, and the run continues. The flake goes to the flake log: one event for each failure the reporters recorded in the first attempt, or, when there was none, one event of kind `load` titled "failed under load, passed alone". If the machine does not empty in time, the step keeps its failure. A step that fails alone, fails on stderr, or is interrupted is never rerun. The ledger, the issues and the escalation are described in [flakes.md](flakes.md).
+A pass on the rerun makes the step's outcome `passed-on-rerun`, and the run continues. When the repo has a `flakes` block in `chreode.config.ts`, the flake goes to the flake log (a load flake needs no retry setting in the runner): one event for each failure the reporters recorded in the first attempt, or, when there was none, one event of kind `load` titled "failed under load, passed alone". If the machine does not empty in time, the step keeps its failure. A step that fails alone, fails on stderr, or is interrupted is never rerun. The ledger, the issues and the escalation are described in [flakes.md](flakes.md).
 
 ## Tuning
 
