@@ -29,10 +29,20 @@ function given(value: string | undefined): string | undefined {
   return value === undefined || value === '' ? undefined : value;
 }
 
+function defaultDir(): string {
+  let home: string;
+  try {
+    home = homedir();
+  } catch {
+    home = '';
+  }
+  return home === '' ? join(tmpdir(), 'chreode-scheduler') : join(home, '.chreode', 'scheduler');
+}
+
 export function schedulerPaths(env: NodeJS.ProcessEnv = process.env): SchedulerPaths {
   const explicitDir = given(env[ENV.schedulerDir]);
   const explicitLock = given(env[ENV.lockPath]);
-  const dir = explicitDir ?? join(homedir(), '.chreode', 'scheduler');
+  const dir = explicitDir ?? defaultDir();
   const socket = join(dir, 'sock');
   const leaderLock =
     explicitLock ??
