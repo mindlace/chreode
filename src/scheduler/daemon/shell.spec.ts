@@ -112,7 +112,10 @@ describe('startDaemon', () => {
       // Only the live idle check is called; each call arms the next one. The clock advances
       // every pass, so the check fires whichever side saw the socket close first.
       clock += IDLE_EXIT_MS;
-      timers.findLast((x) => x.ms === 5000)?.fn();
+      timers
+        .filter((x) => x.ms === 5000)
+        .at(-1)
+        ?.fn();
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
 
