@@ -26,7 +26,10 @@ export interface RequestSpec {
 
 const SCHEME_AND_AUTHORITY = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;
 
-/** The last two parts of a remote URL, read from its end; null when it has fewer than two. */
+/**
+ * The last two parts of a remote URL or local path, read from its end; null when it has fewer
+ * than two. `.` and `..` are never parts.
+ */
 function ownerAndName(url: string): string | null {
   let rest = url
     .trim()
@@ -35,7 +38,7 @@ function ownerAndName(url: string): string | null {
   const authority = SCHEME_AND_AUTHORITY.exec(rest);
   if (authority) rest = rest.slice(authority[0].length);
   else if (!rest.startsWith('/') && rest.includes(':')) rest = rest.slice(rest.indexOf(':') + 1);
-  const parts = rest.split('/').filter(Boolean);
+  const parts = rest.split('/').filter((part) => part !== '' && part !== '.' && part !== '..');
   return parts.length < 2 ? null : parts.slice(-2).join('/');
 }
 

@@ -254,6 +254,27 @@ export function buildProgram(
   return program;
 }
 
+const RUN_FORM = 'chreode run [options] -- <command...>';
+
+/**
+ * Whether the words after `run` hold a `--` with only `run`'s own options before it. Commander
+ * drops the `--`, so this is checked on the raw words, walking them as commander reads options.
+ */
+function runHasSeparator(run: Command, words: string[]): boolean {
+  const options = run.createHelp().visibleOptions(run);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === '--') return true;
+    const eq = word.startsWith('--') ? word.indexOf('=') : -1;
+    const flag = eq === -1 ? word : word.slice(0, eq);
+    const option = options.find((o) => o.long === flag || o.short === flag);
+    if (!option) return false;
+    if (eq !== -1 && !option.required) return false;
+    if (eq === -1 && option.required) i++;
+  }
+  return false;
+}
+
 export async function main(
   argv: string[] = process.argv,
   env: NodeJS.ProcessEnv = process.env,
@@ -294,6 +315,12 @@ export async function main(
       code = c;
     }
   );
+  const words = argv.slice(2);
+  const run = program.commands.find((c) => c.name() === 'run')!;
+  if (words[0] === 'run' && !runHasSeparator(run, words.slice(1))) {
+    console.error(`[chreode] usage: ${RUN_FORM}`);
+    return 1;
+  }
   try {
     await program.parseAsync(argv);
   } catch (err) {
