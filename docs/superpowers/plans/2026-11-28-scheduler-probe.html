@@ -143,7 +143,6 @@ export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
       <li><code>sysctl</code> or <code>vm_stat</code> exits 0 with text the parser does not know (a missing line, a renamed field): each field takes the same default as when the command fails. Tested in Tasks 1 and 3.</li>
       <li><code>top</code> exits 0 with no line beginning <code>PID</code>: treated as <code>top</code> failing, so <code>footprintBytes</code> is null and the <code>kernel_task</code> readings stay as they were. Tested in Tasks 1 and 4.</li>
     </ol>
-    <aside data-kind="question"><strong>Question</strong> probe-1 is open on two inputs: a <code>MEM</code> cell outside the spec's grammar, and a second <code>kernel_task</code> reading that does not rise in time or CPU. No step below writes a test or code for either. <code>parseMem</code> returns null for such a cell; what a sum does with that null, and what the rate does, are added to Tasks 1 to 3 when the spec states them.</aside>
   </section>
 
   <section id="sec-task-1">
@@ -163,7 +162,8 @@ export interface VmStatReading { freeBytes: number | null; compressorBytes: numb
 
 /** `[[days-]hours:]minutes:seconds[.hundredths]` to whole milliseconds; null if not that form. */
 export function parseCpuTime(text: string): number | null;
-/** A number, an optional K, M or G (powers of 1024), an optional trailing + or -, to whole bytes; null otherwise. */
+/** A number, an optional B, K, M or G (B and none are bytes; K, M, G powers of 1024), an optional trailing + or -,
+ *  to whole bytes; null for any other form. */
 export function parseMem(text: string): number | null;
 export function parseSysctl(out: string): SysctlReading;
 export function parseVmStat(out: string): VmStatReading;
@@ -245,6 +245,10 @@ expect(parseCpuTime('1:2:3:4')).toBeNull();
 
 // parseMem
 expect(parseMem('512')).toBe(512);
+expect(parseMem('0B')).toBe(0);
+expect(parseMem('512B')).toBe(512);
+expect(parseMem('N/A')).toBeNull();
+expect(parseMem('5T')).toBeNull();
 expect(parseMem('7777K')).toBe(7_963_648);
 expect(parseMem('345M')).toBe(361_758_720);
 expect(parseMem('2G')).toBe(2_147_483_648);
@@ -286,7 +290,10 @@ expect(top[0]).toEqual({ pid: 98888, memBytes: 7_963_648, cpuMs: 1_030 });
 expect(top[5]).toEqual({ pid: 0, memBytes: 98_566_144, cpuMs: 45_842_000 });
 expect(parseTop('Processes: 1 total\n')).toBeNull();
 expect(parseTop('')).toBeNull();
-expect(parseTop(TOP + '\n\nnot a row\n')).toHaveLength(6);                      // bad lines skipped</code></pre>
+expect(parseTop(TOP + '\n\nnot a row\n')).toHaveLength(6);                      // bad lines skipped
+// cells are read separately:
+expect(parseTop(TOP.replace('94M ', 'N/A '))![5]).toEqual({ pid: 0, memBytes: null, cpuMs: 45_842_000 });
+expect(parseTop(TOP.replace('12:44:02', '--'))![5]).toEqual({ pid: 0, memBytes: 98_566_144, cpuMs: null });</code></pre>
         Write the commented cases as assertions in the same style.
       </li>
       <li id="t1-s2"><input type="checkbox"> Run them and see them fail because <code>./parse.js</code> does not exist.
@@ -326,7 +333,9 @@ export function treeRows(rows: readonly PsRow[], root: TreeRoot): PsRow[];
 
 /** One TreeSample per root, in the order of `roots`.
  *  ps null: processes 0, rssBytes 0, footprintBytes null, cpuMs null.
- *  top null: footprintBytes null. */
+ *  top null: footprintBytes null.
+ *  A tree pid with no top row, or with a null memBytes, counts as 0 bytes.
+ *  A tree that has processes, none with a non-null memBytes in top: footprintBytes null. */
 export function treeSamples(
   roots: readonly TreeRoot[],
   at: number,
@@ -377,7 +386,17 @@ expect(treeSamples([both, gone], 7, null, TOP_ROWS)).toEqual([
   { grantId: 'a', at: 7, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null },
   { grantId: 'b', at: 7, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
 ]);
-expect(treeSamples([], 7, ROWS, TOP_ROWS)).toEqual([]);</code></pre>
+expect(treeSamples([], 7, ROWS, TOP_ROWS)).toEqual([]);
+
+// an unreadable MEM cell counts as 0 while the rest is summed
+const UNREADABLE: TopRow[] = [{ pid: 100, memBytes: 10, cpuMs: 1 }, { pid: 101, memBytes: null, cpuMs: 1 }];
+expect(treeSamples([both], 7, ROWS, UNREADABLE)[0].footprintBytes).toBe(10);
+// a tree with processes and no readable cell was not measured: null, not 0
+expect(treeSamples([child], 7, ROWS, UNREADABLE)[0].footprintBytes).toBeNull();                      // 101 unreadable, 102 absent
+expect(treeSamples([{ grantId: 'd', rootPid: 201, pgid: null }], 7, ROWS, TOP_ROWS)[0].footprintBytes).toBeNull();  // 201 absent
+expect(treeSamples([both], 7, ROWS, [])[0].footprintBytes).toBeNull();
+// a readable 0B is a measurement
+expect(treeSamples([child], 7, ROWS, [{ pid: 101, memBytes: 0, cpuMs: 1 }])[0].footprintBytes).toBe(0);</code></pre>
       </li>
       <li id="t2-s2"><input type="checkbox"> Run them and see them fail because <code>./tree.js</code> does not exist.
         <pre><code data-lang="sh">npx vitest run src/scheduler/probe/tree.spec.ts</code></pre>
@@ -421,8 +440,10 @@ export function shareInFlight&lt;A extends unknown[], R&gt;(
 
 // kernel.ts
 export interface KernelState {
-  /** Both null until stored; cores null until a second reading. */
+  /** Both null until stored; cores null until a rate has been worked out. */
   read(): { kernelCpuMs: number | null; kernelCores: number | null };
+  /** Always replaces the stored reading. A rate is worked out only when `at` is later than the stored
+   *  reading's and `cpuMs` is not lower; otherwise the stored rate stays as it was. */
   store(cpuMs: number, at: number): void;
 }
 export function kernelState(): KernelState;
@@ -453,6 +474,21 @@ expect(k.read()).toEqual({ kernelCpuMs: 45_842_000, kernelCores: null });
 k.store(45_845_000, 3_000);
 expect(k.read()).toEqual({ kernelCpuMs: 45_845_000, kernelCores: 1.5 });
 expect(k.read()).toEqual({ kernelCpuMs: 45_845_000, kernelCores: 1.5 });   // nothing clears them
+k.store(45_845_000, 5_000);                                               // same CPU time, read later
+expect(k.read()).toEqual({ kernelCpuMs: 45_845_000, kernelCores: 0 });
+k.store(45_846_000, 5_000);                                               // read at the same time
+expect(k.read()).toEqual({ kernelCpuMs: 45_846_000, kernelCores: 0 });
+k.store(45_847_000, 4_000);                                               // read earlier
+expect(k.read()).toEqual({ kernelCpuMs: 45_847_000, kernelCores: 0 });
+k.store(45_840_000, 6_000);                                               // lower CPU time
+expect(k.read()).toEqual({ kernelCpuMs: 45_840_000, kernelCores: 0 });
+k.store(45_842_000, 7_000);                                               // measured against the replaced reading
+expect(k.read()).toEqual({ kernelCpuMs: 45_842_000, kernelCores: 2 });
+// in a fresh state, a second reading that does not qualify leaves the rate null:
+const k2 = kernelState();
+k2.store(100, 1_000);
+k2.store(200, 1_000);
+expect(k2.read()).toEqual({ kernelCpuMs: 200, kernelCores: null });
 
 // darwin-machine.spec.ts — a fake run that answers by file name and records (file, args);
 // now: () =&gt; 1_000; os: { loadavg: () =&gt; [9.5, 0, 0], freemem: () =&gt; 123_456 }
@@ -477,7 +513,7 @@ expect(await machine()).toEqual({
         <pre><code data-lang="sh">npx vitest run src/scheduler/probe/deps.spec.ts src/scheduler/probe/kernel.spec.ts src/scheduler/probe/darwin-machine.spec.ts</code></pre>
       </li>
       <li id="t3-s3"><input type="checkbox"> Implement <code>deps.ts</code>. <code>defaultRun</code> calls <code>execFile</code> with a callback, not through <code>promisify</code>, so the mock in the test can answer it. <code>shareInFlight</code> keeps a <code>Map</code> from key to promise and deletes the entry when the promise settles either way.</li>
-      <li id="t3-s4"><input type="checkbox"> Implement <code>kernel.ts</code>. The rate is the rise in CPU milliseconds divided by the milliseconds between the two <code>at</code> values.</li>
+      <li id="t3-s4"><input type="checkbox"> Implement <code>kernel.ts</code>. The rate is the rise in CPU milliseconds divided by the milliseconds between the two <code>at</code> values, worked out only when the new <code>at</code> is later and the new CPU time is not lower. Every <code>store</code> replaces the stored reading.</li>
       <li id="t3-s5"><input type="checkbox"> Implement <code>darwinMachine</code>. Start both commands before awaiting either, and turn each rejection into "no reading". <code>at</code> is <code>deps.now()</code> read after both have settled. A null from a parser takes the same default as the command failing: <code>os.loadavg()[0]</code> for the load, <code>os.freemem()</code> for free bytes.</li>
       <li id="t3-s6"><input type="checkbox"> Run the unit's tests, the typecheck and the linter, and see them pass.
         <pre><code data-lang="sh">npx vitest run src/scheduler/probe &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
@@ -529,6 +565,10 @@ expect(await probe.trees([root], { footprint: false })).toEqual([
 //    t = 3_000, the same call with TOP2:                 kernelCpuMs 45_845_000, kernelCores 1.5
 //    t = 9_000, the same call with top rejecting:        unchanged, on this machine() and the next
 //    a top table with no pid 0 row:                      unchanged
+//    a pid 0 row whose TIME cell is '--':                unchanged
+//    in a fresh probe, t = 1_000, TOP with pid 0's MEM cell 'N/A': kernelCpuMs 45_842_000
+// 8a. TOP with 58958's MEM cell 'N/A': footprintBytes is 40_894_464 (25M + 14M).
+//     TOP with the 58939, 58958 and 58959 rows removed: footprintBytes null, the other fields as in case 1.
 // 9. Sharing: two trees([root], { footprint: true }) calls made before run resolves run ps once and top once;
 //    a third with footprint false runs ps again; two machine() calls run sysctl once and vm_stat once.
 // 10. A second call made with an equal but different roots array is shared too.
