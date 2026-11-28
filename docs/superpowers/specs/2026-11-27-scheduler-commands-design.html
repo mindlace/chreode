@@ -69,6 +69,8 @@ export interface RunCommandDeps extends CommandDeps {
   repo: () => string;
   spawn: typeof import('node:child_process').spawn;
   onSignal: (fn: (signal: NodeJS.Signals) => void) => () => void;
+  kill: (pid: number, signal: NodeJS.Signals) => void;
+  now: () => number;
 }
 
 // src/status/index.ts
@@ -84,8 +86,11 @@ export const runCommand: CommandFn&lt;RunFlags, RunCommandDeps&gt;;
 export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</code></pre>
     <ul>
       <li>Each default is the real function from its owner's module, or the process's own stream, environment and arguments.</li>
+      <li>The CLI's <code>main</code> passes its own <code>env</code> as <code>deps.env</code> to <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>, and nothing else. Every other dependency takes its default there.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> are imported from <code>src/signoff/flags.ts</code>. No module of this unit imports <code>src/cli.ts</code>.</li>
       <li>The default <code>argv</code> is the process's arguments after the command name.</li>
       <li>The default <code>loadConfig</code> is <code>repoConfigLoader</code>.</li>
+      <li>The default <code>kill</code> is <code>process.kill</code>, where a negative pid names a process group. The default <code>now</code> is <code>Date.now</code>.</li>
       <li><code>describeWait</code> and <code>parseDuration</code> are imported from contracts, where they are implemented.</li>
     </ul>
   </section>
@@ -185,8 +190,8 @@ export function runCheck(
       <li>Resolve the base: <code>--base</code> if given, else <code>resolveCheckBase</code>.</li>
       <li>If the base is HEAD and <code>--full</code> is not set, print that there is nothing to check and return exit code 0 with no steps.</li>
       <li>Plan with <code>planSignoff</code>, exactly as signoff does, and print the plan with <code>printPlan</code>.</li>
-      <li>Open one session of origin <code>check</code> with the units from <code>unitsFor</code>, run <code>runScheduledSteps</code>, and close the session in a <code>finally</code>.</li>
-      <li>If the last result is not a pass, return exit code 1.</li>
+      <li>If the plan has steps, open one session of origin <code>check</code> with the units from <code>unitsFor</code>, run <code>runScheduledSteps</code>, and close the session in a <code>finally</code>.</li>
+      <li>If there are results and the last one is not a pass, return exit code 1.</li>
       <li>If the working tree is no longer clean or HEAD moved, print why and return exit code 1.</li>
       <li>If the context's signal has aborted, return exit code 1.</li>
       <li>Write the check note on HEAD, unless a rule below forbids it, and return exit code 0.</li>
@@ -197,6 +202,9 @@ export function runCheck(
       <li><code>check</code> implements these itself. It does not call signoff's <code>checkPreconditions</code>, which refuses the base branch and requires <code>gh</code>.</li>
       <li><code>check</code> implements its own clean-and-unmoved test for step 7; signoff's is private to its module.</li>
       <li>If <code>openSession</code> gives a session whose <code>acquire</code> rejects, the run stops as <code>runScheduledSteps</code> describes and step 6 returns exit code 1.</li>
+      <li>A plan can have no steps although the base is not HEAD: every step was not triggered, failed its <code>if</code>, was superseded or was skipped.</li>
+      <li>With a plan of no steps, <code>check</code> opens no session and does not call <code>runScheduledSteps</code>. The report's step list is empty, and that counts as a pass.</li>
+      <li>Steps 7 to 9 then run as for any passing run, so the note reads <code>no-op</code> and the next <code>check</code> starts from this commit. The rule that withholds the note after <code>--skip</code> still applies.</li>
       <li><code>check</code> may run on the base branch itself.</li>
       <li><code>resolveCheckBase</code> walks <code>git rev-list --topo-order HEAD ^origin/&lt;baseBranch&gt;</code> and returns the first commit that has a note under <code>chreode-check</code> or under <code>chreode</code>.</li>
       <li>With no such commit, it returns the merge base with <code>origin/&lt;baseBranch&gt;</code>.</li>
@@ -227,8 +235,14 @@ export function runCheck(
       <li>Its stdin is ignored and its stdout and stderr are inherited.</li>
       <li>Its environment is the process environment plus the grant's.</li>
       <li><code>SIGINT</code> and <code>SIGTERM</code> are forwarded to its process group when it has its own, and to the child alone when it does not.</li>
+      <li>Forwarding goes through <code>deps.kill</code> with the signal that arrived: <code>kill(-pid, signal)</code> for the group, <code>kill(pid, signal)</code> for the child alone. <code>run</code> never calls <code>process.kill</code> or the child's own <code>kill</code> directly.</li>
+      <li>An error thrown by <code>deps.kill</code> is ignored: the process or group is already gone.</li>
+      <li>The <code>deps.onSignal</code> listener is registered once the child has a pid and removed when the child ends.</li>
       <li>The grant is told the child's pid with <code>started(pid, pid)</code>.</li>
       <li>The grant is released as <code>passed</code> for exit code 0, <code>interrupted</code> after a forwarded signal, and <code>failed</code> otherwise.</li>
+      <li>The released outcome's <code>durationMs</code> is <code>deps.now()</code> at the child's end minus <code>deps.now()</code> at its spawn. Time spent waiting for the grant is not in it.</li>
+      <li>The released outcome's <code>exitCode</code> is the child's, or null when a signal killed it.</li>
+      <li>A command that could not be started is released as <code>failed</code> with a null <code>exitCode</code> and a <code>durationMs</code> of 0.</li>
       <li>The exit code is the command's, or 1 when it could not be started or was killed by a signal.</li>
       <li>If <code>acquire</code> rejects, the error's message is written and the exit code is 1.</li>
       <li>It applies no timeout, no stderr policing and no rerun, and its step list is empty.</li>
@@ -285,8 +299,10 @@ nothing waiting</code></pre>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> with a failing submission does its work inline and returns that work's exit code.</li>
       <li><code>signoffCommand</code> inline, with a fake <code>runSignoffReport</code>.</li>
       <li><code>check</code>, with <code>fakeSession</code> and a fake <code>runScheduledSteps</code>: each precondition, each base source, nothing to check, a passing run that writes the note, a failing run that does not, the two cases that withhold the note, a moved checkout.</li>
+      <li><code>check</code> with a plan of no steps: no session is opened, the exit code is 0 and the note is <code>no-op</code>; when <code>--skip</code> emptied the plan, no note is written.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
       <li><code>run</code>: the unit it builds, the exit code passed through, a command that cannot start, signal forwarding, a rejected <code>acquire</code>.</li>
+      <li><code>run</code>, with <code>spawn</code>, <code>kill</code>, <code>onSignal</code> and <code>now</code> all faked: a forwarded signal reaches <code>kill</code> with the negative pid when the command has its own group and with the pid when it does not; a <code>kill</code> that throws is ignored; the released <code>durationMs</code> comes from the injected clock.</li>
       <li><code>status</code>: no scheduler, JSON as one line, and the text form from a hand-built status.</li>
       <li><code>status</code>, text form: a null sample, a null swap, a null footprint, an empty and a non-empty <code>braked</code>, each elapsed-time form, both empty blocks, and a unit with and without a job id.</li>
       <li><code>status</code> with a <code>queryStatus</code> that rejects: the command rejects with that error and writes nothing.</li>
