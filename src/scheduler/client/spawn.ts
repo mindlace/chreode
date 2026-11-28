@@ -16,7 +16,7 @@ export interface SpawnIo {
       env: NodeJS.ProcessEnv;
       stdio: ['ignore', number, number];
     }
-  ): { unref(): void };
+  ): { on(event: 'error', fn: (err: Error) => void): unknown; unref(): void };
   close(fd: number): void;
   execPath: string;
   entry: string;
@@ -55,6 +55,7 @@ export function startScheduler(
       env: childEnv,
       stdio: ['ignore', fd, fd]
     });
+    child.on('error', () => {});
     child.unref();
   } finally {
     real.close(fd);
