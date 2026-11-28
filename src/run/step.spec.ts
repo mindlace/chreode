@@ -13,6 +13,7 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   command: 'true',
   policeStderr: false,
   timeoutMs: 10_000,
+  holds: [],
   ...over
 });
 const result = (over: Partial<RunResult>): RunResult => ({

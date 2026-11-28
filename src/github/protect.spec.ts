@@ -15,7 +15,8 @@ const base: ResolvedConfig = {
   flakes: null,
   burnIn: null,
   timing: resolveTiming(),
-  versionBumpTriggers: []
+  versionBumpTriggers: [],
+  mediate: []
 };
 
 describe('protectionPayloads', () => {
