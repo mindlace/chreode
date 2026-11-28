@@ -282,6 +282,8 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>After a <code>SIGINT</code> the watch is still running while the job is cancelled, so the job's last output is still copied. The function aborts the signal when the cancel has resolved or rejected, immediately before it returns 130 or 1.</li>
       <li>The watch then ends by itself within one poll, whatever the job's state. This matters when the job stays active after the <code>SIGINT</code>: a cancel that returned it still active, or one that rejected. A watch left running would hold the process open and keep copying the job's output after the command had returned its code.</li>
       <li>The function does not wait for the aborted watch to resolve.</li>
+      <li>A watch it no longer waits for can still reject, for example when the job's directory is removed before its last reading. The function gives that watch a rejection handler that does nothing, so the rejection is never unhandled and changes neither what is written nor the code returned.</li>
+      <li>A watch that rejects before any <code>SIGINT</code> is a different case: the function rejects with the same error, with or without a terminal, after it has removed its handler.</li>
     </ul>
   </section>
 
@@ -324,6 +326,7 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
       <li>Watch with a <code>signal</code>: one aborted during a sleep ends the watch at the next check with the job still active, and output written to the log after the abort is not copied; one already aborted resolves without copying anything.</li>
       <li><code>watchToEnd</code> on a terminal <code>SIGINT</code>: the signal it gave <code>watchJob</code> has aborted by the time it returns, when the cancel returns the job still active and when the cancel rejects; it has not aborted while the cancel is still pending.</li>
+      <li><code>watchToEnd</code> on a terminal <code>SIGINT</code>, with a watch that rejects after the function has returned: the function has returned 130, nothing more is written, and the rejection is handled. With a watch that rejects before any <code>SIGINT</code>, the function rejects with that error and its handler is removed.</li>
       <li>Record writes are atomic: a reader never sees a partial file.</li>
       <li>The submitter writes <code>job.json</code> exactly once, before <code>spawnRunner</code> is called; a runner that finishes inside <code>spawnRunner</code> keeps its final state.</li>
       <li>Lost by start time, with <code>startOf</code> injected: a <code>running</code> job whose pid is alive reads <code>running</code> when the two times agree or differ by less than <code>START_SLACK_MS</code>, and <code>lost</code> when they differ by more; it reads <code>running</code> when <code>runner.start</code> is missing or not a number, and when <code>startOf</code> gives null.</li>
