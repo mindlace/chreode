@@ -16,6 +16,7 @@ import {
   type CoreCtx,
   type CoreDeps,
   type CoreState,
+  type GrantEntry,
   type RequestEntry
 } from './state.js';
 import type { Connection, Core } from './types.js';
@@ -235,6 +236,13 @@ export function createCore(deps: CoreDeps): Core {
     return request;
   }
 
+  /** A grant is known only to the connection of its request. */
+  function findGrant(cs: ConnState, grantId: string): GrantEntry {
+    const grant = state.grants.get(grantId);
+    if (grant === undefined || grant.conn !== cs) fail('unknown-grant', `unknown grant ${grantId}`);
+    return grant;
+  }
+
   function status(): SchedulerStatus {
     const pending = state.requests.filter((r) => r.want !== null);
     return {
@@ -326,15 +334,13 @@ export function createCore(deps: CoreDeps): Core {
         return;
       }
       case 'started': {
-        const grant = state.grants.get(message.grantId);
-        if (grant === undefined) fail('unknown-grant', `unknown grant ${message.grantId}`);
+        const grant = findGrant(cs, message.grantId);
         grant.root = { grantId: grant.grantId, rootPid: message.rootPid, pgid: message.pgid };
         changed();
         return;
       }
       case 'release': {
-        const grant = state.grants.get(message.grantId);
-        if (grant === undefined) fail('unknown-grant', `unknown grant ${message.grantId}`);
+        const grant = findGrant(cs, message.grantId);
         const { coRan } = endGrant(ctx, grant, message.outcome);
         ctx.send(cs, { type: 'released', grantId: grant.grantId, coRan });
         changed();

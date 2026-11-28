@@ -166,6 +166,30 @@ describe('ending a grant on release', () => {
     expect(statusOf(a).running).toEqual([]);
   });
 
+  it("answers a started and a release that name another connection's grant with unknown-grant", () => {
+    const h = harness();
+    const a = h.client();
+    a.hello();
+    const b = h.client();
+    b.hello();
+    const ra = a.enqueue();
+    a.want(ra, 0);
+    const before = a.sent.length;
+    b.send({ type: 'started', grantId: 'g1', rootPid: 4242, pgid: null });
+    b.send({ type: 'release', grantId: 'g1', outcome: passed });
+    expect(b.sent.slice(-2)).toEqual([
+      expect.objectContaining({ type: 'error', code: 'unknown-grant' }),
+      expect.objectContaining({ type: 'error', code: 'unknown-grant' })
+    ]);
+    expect(a.sent).toHaveLength(before);
+    expect(h.records('release')).toEqual([]);
+    expect(h.removed).toEqual([]);
+    expect(statusOf(a).running.map((r) => r.grantId)).toEqual(['g1']);
+    a.send({ type: 'release', grantId: 'g1', outcome: passed });
+    expect(a.sent.at(-1)).toEqual({ type: 'released', grantId: 'g1', coRan: false });
+    // The tree root is private to the core; whether it was kept shows in Task 5's sampling tests.
+  });
+
   it('answers a release for an unknown grant with unknown-grant', () => {
     const h = harness();
     const a = h.client();
@@ -203,6 +227,22 @@ describe('ending the grants of a closed connection', () => {
     const ra = a.enqueue();
     a.want(ra, 0, { holderPid: 777 });
     a.drop();
+    expect(h.records('release')).toEqual([]);
+    expect(statusOf(b).running.map((r) => r.grantId)).toEqual(['g1']);
+  });
+
+  it('does not let another connection release a holder-pid grant whose connection has closed', () => {
+    const h = harness();
+    h.alive.add(777);
+    const a = h.client();
+    a.hello();
+    const b = h.client();
+    b.hello();
+    const ra = a.enqueue();
+    a.want(ra, 0, { holderPid: 777 });
+    a.drop();
+    b.send({ type: 'release', grantId: 'g1', outcome: passed });
+    expect(b.sent.at(-1)).toMatchObject({ type: 'error', code: 'unknown-grant' });
     expect(h.records('release')).toEqual([]);
     expect(statusOf(b).running.map((r) => r.grantId)).toEqual(['g1']);
   });
