@@ -11,9 +11,15 @@ import type {
   StepResult,
   UnitSpec
 } from '../scheduler/contract/index.js';
-import { fakeSession, type FakeSession } from '../scheduler/contract/fakes.js';
+import { fakeSession, memoryJobs, type FakeSession } from '../scheduler/contract/fakes.js';
 import type { PlannedStep } from '../signoff/plan.js';
-import { runCheck, type CheckDeps, type CheckOptions } from './index.js';
+import {
+  checkCommand,
+  runCheck,
+  type CheckCommandDeps,
+  type CheckDeps,
+  type CheckOptions
+} from './index.js';
 
 const CONFIG: ResolvedConfig = {
   baseBranch: 'main',
@@ -446,5 +452,125 @@ describe('runCheck with no steps', () => {
     expect(h.report).toEqual({ exitCode: 0, steps: [] });
     expect(h.opened).toEqual([]);
     expect(h.noted).toEqual([]);
+  });
+});
+
+describe('checkCommand', () => {
+  const load = () => Promise.reject(new Error('unused'));
+  const jobCtx: RunContext = {
+    signal: new AbortController().signal,
+    onWait: () => {},
+    onStep: () => {}
+  };
+
+  function commandSetup(over: Partial<CheckCommandDeps> = {}, env: NodeJS.ProcessEnv = {}) {
+    const rec = { out: '', err: '' };
+    const ran: unknown[][] = [];
+    const seen: Array<string | undefined> = [];
+    const scripted = fakeExec({
+      'git rev-parse --show-toplevel': '/repo\n',
+      'git rev-parse HEAD': 'abc\n'
+    });
+    const deps: CheckCommandDeps = {
+      jobs: memoryJobs(),
+      watchToEnd: () => Promise.resolve(7),
+      io: {
+        stdout: {
+          write: (s: string) => {
+            rec.out += s;
+            return true;
+          }
+        } as NodeJS.WritableStream,
+        stderr: {
+          write: (s: string) => {
+            rec.err += s;
+            return true;
+          }
+        } as NodeJS.WritableStream,
+        stdinIsTerminal: false,
+        onSigint: () => () => {}
+      },
+      exec: scripted.exec,
+      env: { CHREODE_SCHEDULER_DIR: '/tmp/s', ...env },
+      argv: [],
+      cwd: () => '/repo',
+      loadConfig: (flag) => {
+        seen.push(flag);
+        return load;
+      },
+      runCheck: (...args) => {
+        ran.push(args);
+        const report: RunReport = { exitCode: 4, steps: [] };
+        return Promise.resolve(report);
+      },
+      ...over
+    };
+    return { deps, rec, ran, seen };
+  }
+
+  it('runs inline with --no-detach', async () => {
+    const { deps, ran, seen } = commandSetup();
+    const flags = {
+      detach: false,
+      full: true,
+      base: 'v1',
+      skip: ['unit'],
+      allowStderr: true,
+      config: 'c.ts'
+    };
+    expect(await checkCommand(flags, null, deps)).toBe(4);
+    expect(ran[0]).toEqual([
+      load,
+      { full: true, allowStderr: true, base: 'v1', skip: ['unit'] },
+      {},
+      undefined
+    ]);
+    expect(seen).toEqual(['c.ts']);
+  });
+
+  it('defaults its options', async () => {
+    const { deps, ran } = commandSetup();
+    await checkCommand({ detach: false }, null, deps);
+    expect(ran[0][1]).toEqual({ full: false, allowStderr: false, base: null, skip: [] });
+  });
+
+  it("ignores signoff's environment forms", async () => {
+    const { deps, ran } = commandSetup({}, { CHREODE_FULL: '1' });
+    await checkCommand({ detach: false }, null, deps);
+    expect(ran[0][1]).toMatchObject({ full: false });
+  });
+
+  it('reports to its context', async () => {
+    const { deps, ran } = commandSetup();
+    expect(await checkCommand({}, jobCtx, deps)).toBe(4);
+    expect(ran[0][3]).toBe(jobCtx);
+    expect(deps.jobs.listJobs()).toEqual([]);
+  });
+
+  it('prints the report as the last stdout line with --json', async () => {
+    const { deps, rec } = commandSetup();
+    await checkCommand({ detach: false, json: true }, null, deps);
+    expect(rec.out).toBe(JSON.stringify({ exitCode: 4, steps: [] }) + '\n');
+  });
+
+  it('prints no report to a context', async () => {
+    const { deps, rec } = commandSetup();
+    await checkCommand({ detach: false, json: true }, jobCtx, deps);
+    expect(rec.out).toBe('');
+  });
+
+  it('submits a check job', async () => {
+    const { deps, ran } = commandSetup();
+    expect(await checkCommand({}, null, deps)).toBe(7);
+    expect(deps.jobs.listJobs()[0].kind).toBe('check');
+    expect(ran).toEqual([]);
+  });
+
+  it('runs inline when the submission fails', async () => {
+    const { deps, ran } = commandSetup({
+      jobs: memoryJobs({ failSubmit: new Error('disk full') })
+    });
+    expect(await checkCommand({}, null, deps)).toBe(4);
+    expect(ran).toHaveLength(1);
   });
 });

@@ -17,14 +17,10 @@ import {
   type StepResult,
   type TelemetryRecord
 } from '../scheduler/contract/index.js';
-import type { CommandDeps } from '../signoff/command.js';
+import { commandDeps, runsInline, submitAndWatch, type CommandDeps } from '../signoff/command.js';
 import { PlanError, planSignoff, type Plan } from '../signoff/plan.js';
 import { printPlan } from '../signoff/run.js';
 import { readTelemetry } from '../telemetry/index.js';
-
-export const checkCommand: CommandFn<CheckFlags, CommandDeps> = () => {
-  throw new Error('not implemented: checkCommand');
-};
 
 export interface CheckOptions {
   full: boolean;
@@ -230,3 +226,24 @@ export async function runCheck(
   }
   return { exitCode: 0, steps: results };
 }
+
+export interface CheckCommandDeps extends CommandDeps {
+  runCheck: typeof runCheck;
+}
+
+export const checkCommand: CommandFn<CheckFlags, CheckCommandDeps> = async (flags, ctx, deps) => {
+  const d: CheckCommandDeps = { ...commandDeps(deps), runCheck, ...deps };
+  if (!runsInline(flags, ctx, d.env)) {
+    const outcome = await submitAndWatch('check', flags, d);
+    if (outcome !== 'inline') return outcome;
+  }
+  const options: CheckOptions = {
+    full: flags.full ?? false,
+    allowStderr: flags.allowStderr ?? false,
+    base: flags.base ?? null,
+    skip: flags.skip ?? []
+  };
+  const report = await d.runCheck(d.loadConfig(flags.config), options, {}, ctx ?? undefined);
+  if (flags.json === true && ctx === null) d.io.stdout.write(JSON.stringify(report) + '\n');
+  return report.exitCode;
+};
