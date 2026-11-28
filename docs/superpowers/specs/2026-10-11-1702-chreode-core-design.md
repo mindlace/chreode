@@ -16,7 +16,9 @@ whether the feedback it receives is **deterministic, selective, and
 unavoidable**:
 
 - **Deterministic** — the same change gets the same verdict, every time, on
-  any machine. No "it passed when I re-ran it".
+  any machine. No "it passed when I re-ran it". One exception: a step that
+  failed alongside other work is rerun once alone, and a pass is recorded as a
+  flake.
 - **Selective** — the feedback discriminates: a change that weakens the
   codebase fails, and says why, in terms the agent can act on.
 - **Unavoidable** — the agent cannot route around it: no wrapping the gate in
@@ -36,7 +38,7 @@ The README opens with this section; it is also the pitch.
 
 **v0.1 (this spec):**
 
-1. `chreode signoff` — the incremental, machine-serialized local-CI gate that
+1. `chreode signoff` — the incremental, machine-scheduled local-CI gate that
    pushes the branch and posts a required GitHub commit status.
 2. `chreode protect` — idempotently applies branch protection requiring that
    status.
@@ -58,7 +60,7 @@ feedback; the local status is the merge gate).
 ## The model
 
 ```
-change ──► changed paths ──► triggers ──► planned steps ──► run (serialized, policed) ──► push ─► status ─► note
+change ──► changed paths ──► triggers ──► planned steps ──► run (scheduled, policed) ───► push ─► status ─► note
             (since last        (rules,        (steps whose                                          (merge gate)
              signoff)          first match)    triggers fired)
 ```
@@ -71,11 +73,13 @@ change ──► changed paths ──► triggers ──► planned steps ──
 - **Unknown paths run everything.** A changed path no rule matches fires every
   trigger. Rules can only make runs _smaller_ by matching; forgetting a rule
   costs time, never coverage.
-- **Machine-serialized.** Steps hold gigabytes; several agents in parallel
+- **Machine-scheduled.** Steps hold gigabytes; several agents in parallel
   worktrees running the suite at once swap the machine to death and produce
-  spurious failures. One machine-global lock (shared across _all_ repos using
-  chreode, since the contended resource is the machine) serializes runs; a
-  waiter logs once and polls. Stale locks from crashed holders are stolen.
+  spurious failures. One scheduler per machine (shared across _all_ repos using
+  chreode, since the contended resource is the machine) grants each step its
+  turn, and runs steps side by side when the machine can carry them. The
+  machine lock is leadership: the scheduler holds it while it lives, and a run
+  that cannot reach a scheduler takes it and runs its steps one at a time.
 - **Stderr is a failure signal.** For policed steps, stderr is captured; a
   step that exits 0 but wrote non-allowlisted stderr fails. A "passing" test
   that logs errors is a failure. Allowlisting is a reviewed config change with
@@ -172,17 +176,19 @@ Flow:
 4. **Plan** — changed paths → triggers (rules, unknown → all) → steps
    (`when`, `if`, `supersededBy`, `--skip`). Print base/head, changed paths,
    plan, and each skipped step with its reason. `--dry-run` stops here.
-5. **Run** — acquire the machine lock; run steps in order via the step runner
-   (own process group, timeout, stderr capture for policed steps); export
-   `CHREODE_SIGNOFF=1` to children so tools can quiet themselves under the
-   gate. First failure releases the lock and exits 1. An empty plan touches no
-   lock.
+5. **Run** — run steps in order via the step runner (own process group,
+   timeout, stderr capture for policed steps), each under a grant from the
+   scheduler; export `CHREODE_SIGNOFF=1` to children so tools can quiet
+   themselves under the gate. First failure exits 1. An empty plan asks the
+   scheduler for nothing.
 6. **Tail** — `git push -u origin HEAD` (unless `--no-push`); post the status; write
    the note (the labels that ran, or `no-op`) only after the post succeeds; print the PR URL if one
    exists.
 
-Exit codes: 0 success / already signed off / dry-run; 1 step failure,
-precondition failure, merge conflict, or lock wait timeout.
+Exit codes: 0 success, already signed off, or dry run; 75 still pending when
+--wait ran out; 130 cancelled; 1 anything else: a step failure, a precondition
+failure, a merge conflict, a wait for the scheduler or the lock timing out, or
+a lost job.
 
 ## `chreode protect`
 
@@ -199,7 +205,7 @@ payloads.
   `~/Projects/chreode`. MIT, TypeScript (ESM, strict), Node ≥ 22.12. Package
   `@mindlace/chreode`, compiled to `dist/` (consumers need no `tsx`). Bin:
   `chreode`.
-- Dependencies: `commander`, `proper-lockfile`, `jiti`, `picomatch`. Runtime
+- Dependencies: `commander`, `proper-lockfile`, `jiti`, `picomatch`, `unbash`. Runtime
   requirements: `git`, `gh` (authenticated).
 - Modules (lifted from upstream where noted, upstream is ~1,200 LOC):
   `config/` (types, `defineConfig`, loader, validation — new),
@@ -280,5 +286,5 @@ first chreode run there is a full run.
 - Package `@mindlace/chreode`; bin `chreode`.
 - GitHub repo public; MIT.
 - Registry: public npm (see Distribution).
-- One machine-global lock across all chreode repos (the contended resource is
-  the machine, not the repo).
+- One scheduler across all chreode repos on the machine (the contended
+  resource is the machine, not the repo).

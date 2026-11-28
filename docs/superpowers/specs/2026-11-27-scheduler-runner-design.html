@@ -1,0 +1,801 @@
+<article>
+  <header>
+    <h1>Scheduled step runner</h1>
+    <p>Runs planned steps through a session, with the rerun-alone rule, and moves signoff, afterMerge and burn-in onto it.</p>
+  </header>
+
+  <section id="sec-source">
+    <h2>Where this comes from</h2>
+    <p>This is the <code>runner</code> subsystem of the <a href="../design/2026-11-27-2145-test-scheduler.html">machine-wide test scheduler design</a>. The design holds the goal, the partner's rulings and the reasons behind them.</p>
+    <ul>
+      <li>Produces: S9.</li>
+      <li>Rows embedded below, word for word from the design: S9, S1, S6, S7, S8, S10, S14.</li>
+      <li>It builds and tests against the contracts, with fakes for the rows it calls, and waits only for <code>contracts</code> to land.</li>
+    </ul>
+  </section>
+
+  <section id="sec-charter">
+    <h2>Charter</h2>
+    <p>This unit replaces "hold one lock around all steps" with "one grant per step". It writes <code>src/run/**</code>, <code>src/signoff/run.ts</code>, <code>src/burn-in/run.ts</code> and their spec files.</p>
+    <ul>
+      <li><code>unitsFor</code>, <code>runScheduledSteps</code> and <code>stepRunner</code> (S9).</li>
+      <li><code>runSignoffReport</code>, replacing the stand-in from contracts, with <code>runSignoff</code> kept as a wrapper.</li>
+      <li><code>afterMerge</code> and standalone <code>burn-in</code> as units.</li>
+    </ul>
+    <p>It is tested with <code>fakeSession</code> from contracts and never contacts a scheduler. Of S14 it uses only the <code>RunContext</code> type.</p>
+  </section>
+
+  <section id="sec-attempt">
+    <h2>One attempt of a step</h2>
+    <pre><code data-lang="ts">// src/run/step.ts
+export interface RunOptions {
+  captureStderr?: boolean;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  signals?: SignalSource;
+  onSpawn?: (pid: number) => void;
+}
+
+export interface StepRunOptions {
+  allowStderr: boolean;
+  allowlist: readonly AllowlistEntry[];
+  env?: NodeJS.ProcessEnv;
+  log?: (m: string) => void;
+  error?: (m: string) => void;
+  writeStderr?: (s: string) => void;
+  runImpl?: (cmd: string, timeoutMs: number, opts: RunOptions) => Promise&lt;RunResult&gt;;
+  now?: () => number;
+}
+
+export function runStepAttempt(
+  step: PlannedStep,
+  opts: StepRunOptions,
+  env: Record&lt;string, string&gt;,
+  onSpawn: (pid: number) => void
+): Promise&lt;StepAttempt&gt;;
+
+// src/run/exec.ts
+export function runShell(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  onSpawn: (pid: number) => void,
+  signals?: SignalSource,
+  ownGroup?: boolean
+): Promise&lt;void&gt;;</code></pre>
+    <ul>
+      <li><code>runWithTimeout</code> calls <code>onSpawn</code> with the child's pid right after spawning, when it has one.</li>
+      <li><code>runStepAttempt</code> does what <code>runStep</code> does today, but returns a <code>StepAttempt</code> where <code>runStep</code> throws <code>StepFailure</code>.</li>
+      <li>It prints the same lines as today for a timeout, an interrupt, a failed exit and unexpected stderr.</li>
+      <li>The step's environment is the options' <code>env</code>, then <code>CHREODE_SIGNOFF=1</code>, then the <code>env</code> argument, later entries winning.</li>
+      <li><code>durationMs</code> runs from the spawn to the result. Time spent waiting for a grant is not in it.</li>
+      <li><code>runStepAttempt</code> reads the time through <code>opts.now</code>, which defaults to <code>Date.now</code>. It reads it once immediately before it calls <code>runImpl</code> and once when <code>runImpl</code> resolves; <code>durationMs</code> is the difference.</li>
+      <li><code>stepRunner</code> passes no <code>now</code>, so a real step is timed by the default. Only tests pass one.</li>
+      <li>The step's timeout starts at the spawn.</li>
+      <li>With <code>allowStderr</code>, unexpected stderr gives <code>allowed-stderr</code>; without it, <code>failed-stderr</code>.</li>
+      <li><code>stepRunner(opts)</code> returns a function that calls <code>runStepAttempt</code> with those options.</li>
+      <li><code>runStep</code>, <code>runSteps</code> and <code>StepFailure</code> are removed, with their tests rewritten against the new functions.</li>
+      <li><code>runShell</code> starts a shell command with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
+      <li><code>ownGroup</code> defaults to true. With it, the command runs in its own process group, and <code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does.</li>
+      <li>With <code>ownGroup</code> false, the command stays in the caller's process group, so whatever kills that group kills the command too. <code>runShell</code> then forwards <code>SIGINT</code> and <code>SIGTERM</code> to the command's process alone, with the same grace period and the same <code>SIGKILL</code> after it.</li>
+      <li>A caller passes <code>ownGroup</code> false when its session's mode is <code>inherited</code>. The process is then inside a grant, which means inside the process group of the step that holds it, and a step that times out kills that group with <code>SIGKILL</code>, which no process can forward.</li>
+      <li>This is the rule <code>chreode run</code> follows for its own command.</li>
+      <li><code>runShell</code> rejects on a non-zero exit or a signal.</li>
+      <li><code>signals</code> is where <code>runShell</code> listens for <code>SIGINT</code> and <code>SIGTERM</code>. It is the <code>SignalSource</code> type of <code>src/run/step.ts</code>, imported as a type, and defaults to the process.</li>
+      <li><code>runShell</code> registers its listeners after the spawn and removes them when the command ends.</li>
+      <li>Only tests pass <code>signals</code>. Signoff and burn-in leave it undefined, and pass <code>ownGroup</code> as false in an inherited session and true in any other.</li>
+      <li><code>defaultRun</code> stays as it is. <code>src/signoff/tail.ts</code> still uses it.</li>
+    </ul>
+  </section>
+
+  <section id="sec-scheduled">
+    <h2><code>runScheduledSteps</code></h2>
+    <ol>
+      <li>For step <em>i</em>, note <code>deps.now()</code> and call <code>session.acquire(i)</code>. <code>waitMs</code> is the time until it resolves.</li>
+      <li>Call <code>deps.runStep</code> with the step, the grant's <code>env</code>, and an <code>onSpawn</code> that calls <code>grant.started(pid, pid)</code>.</li>
+      <li>If the attempt's outcome is <code>failed</code> or <code>timed-out</code>, and the grant's <code>env</code> has <code>CHREODE_TELEMETRY</code>, call <code>deps.readTelemetry</code> with that path and keep the <code>failure</code> records.</li>
+      <li>Release the grant with the outcome mapped as in the table below.</li>
+      <li>If the outcome is <code>failed</code> or <code>timed-out</code> and the release says <code>coRan</code>, do <a href="#sec-rerun">the rerun</a>.</li>
+      <li>Build the <code>StepResult</code> and call <code>onStep</code> with it.</li>
+      <li>Stop if the result is not a pass.</li>
+    </ol>
+    <table id="tbl-outcome-map">
+      <caption>Step attempt outcome to unit outcome</caption>
+      <thead><tr><th scope="col">Attempt</th><th scope="col">Released as</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>passed</code>, <code>allowed-stderr</code></th><td><code>passed</code></td></tr>
+        <tr><th scope="row"><code>failed</code>, <code>failed-stderr</code></th><td><code>failed</code></td></tr>
+        <tr><th scope="row"><code>timed-out</code></th><td><code>timed-out</code></td></tr>
+        <tr><th scope="row"><code>interrupted</code></th><td><code>interrupted</code></td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>The table gives the released outcome's <code>state</code>. Its <code>exitCode</code> and <code>durationMs</code> are the attempt's own, for a first attempt and for a rerun alike.</li>
+      <li>The scheduler's log therefore records the same duration the <code>StepResult</code> reports: the time from the spawn to the result, with no wait for a grant in it.</li>
+      <li>A <code>StepResult</code>'s outcome is the attempt's, with <code>failed-stderr</code> shown as <code>failed</code>.</li>
+      <li>The passes are <code>passed</code>, <code>allowed-stderr</code> and <code>passed-on-rerun</code>.</li>
+      <li>If a step's first <code>acquire</code> rejects, the step's result is <code>interrupted</code> with a null exit code, a zero duration and a null <code>rerun</code>, the error's message is logged, and the run stops.</li>
+      <li>That result's <code>waitMs</code> is the time from the <code>deps.now()</code> noted before the <code>acquire</code> to its rejection.</li>
+      <li>If <code>deps.runStep</code> throws, the runner releases the grant it ran under as <code>failed</code>, with a null exit code and the time since that attempt began as its duration, and then throws the same error.</li>
+      <li>That holds for the second attempt as for the first. A step whose <code>runStep</code> threw is not rerun, gets no <code>StepResult</code> and no <code>onStep</code> call.</li>
+      <li><code>deps.readTelemetry</code> does not throw: the telemetry unit's gives an empty array for a file that is missing or cannot be read. The runner puts no guard around the call. With no <code>failure</code> record kept, the release and the rerun go on as for any step.</li>
+      <li><code>Grant.release</code> does not reject (S6). The runner awaits it with no guard, here, in the release after a <code>runStep</code> that threw, and around <code>afterMerge</code> and burn-in. A release the scheduler could not answer says <code>coRan</code> false, so the step is not rerun and keeps its outcome.</li>
+      <li>The function never closes the session. Its caller opened it and closes it.</li>
+    </ul>
+
+    <section id="sec-rerun">
+      <h3>The rerun</h3>
+      <pre><code data-lang="text">[chreode] &lt;label&gt; failed while other work was running; rerunning it alone
+[chreode] &lt;label&gt; passed alone: recorded as a flake
+[chreode] &lt;label&gt; could not be rerun alone within 10m; keeping its failure</code></pre>
+      <ul>
+        <li>The runner logs the first line and acquires the same index with <code>attempt</code> 2, <code>exclusive</code> true and <code>maxWaitMs</code> <code>RERUN_DRAIN_MS</code>.</li>
+        <li>If that acquire rejects with <code>SchedulerWaitTimeout</code>, it logs the third line. The result keeps the first attempt's outcome and has a null <code>rerun</code>.</li>
+        <li>If that acquire rejects with any other error, such as <code>SchedulerCancelled</code>, it logs the error's message. The result again keeps the first attempt's outcome and has a null <code>rerun</code>.</li>
+        <li>The step ran and failed, so its result says so, with its exit code, whatever stopped the rerun.</li>
+        <li>In both cases the result is not a pass and the run stops.</li>
+        <li>When the acquire resolves, the runner runs the step again and releases the second grant.</li>
+        <li>The result's <code>exitCode</code> and <code>durationMs</code> are the first attempt's, and <code>rerun</code> holds the second attempt's.</li>
+        <li>The result's <code>waitMs</code> is the sum of both waits, a second wait that ended in a rejection included.</li>
+        <li>A second attempt whose outcome is <code>passed</code> makes the result's outcome <code>passed-on-rerun</code>.</li>
+        <li>A second attempt whose outcome is <code>allowed-stderr</code> makes the result's outcome <code>allowed-stderr</code>. The step's label then reaches the tail among the waived labels like any other, and the run is recorded as partial.</li>
+        <li>In both cases <code>rerun.passed</code> is true, the runner logs the second line and records the flake, and the run continues.</li>
+        <li>A second attempt that does not pass makes its outcome the result's outcome.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-flake">
+    <h2>The flake for a pass on rerun</h2>
+    <ul>
+      <li>Nothing is recorded when <code>deps.appendFlake</code> is null.</li>
+      <li>Each kept <code>failure</code> record's event is passed to <code>appendFlake</code>, with <code>sha</code> set from <code>deps.sha</code> when that is not null.</li>
+      <li>The event keeps the reporter's <code>kind</code>, so it lands on the same issue as that test's other flakes.</li>
+      <li>With no kept record, one event is recorded, with the fields below.</li>
+    </ul>
+    <pre><code data-lang="ts">const stepEvent: FlakeEvent = {
+  kind: 'load',
+  runner: 'step',
+  project: '',
+  file: step.label,
+  title: 'failed under load, passed alone',
+  firstAttemptError: first.outcome === 'timed-out' ? 'timed out' : `exit code ${first.exitCode}`,
+  ...(deps.sha ? { sha: deps.sha } : {}),
+  at: new Date(deps.now()).toISOString()
+};</code></pre>
+  </section>
+
+  <section id="sec-units">
+    <h2><code>unitsFor</code></h2>
+    <ul>
+      <li>One unit per step, in order.</li>
+      <li>The key is the given repo, the step's label and an empty variant.</li>
+      <li><code>command</code> and <code>holds</code> are the step's; <code>cwd</code> is the one given.</li>
+    </ul>
+  </section>
+
+  <section id="sec-signoff">
+    <h2>Signoff</h2>
+    <pre><code data-lang="ts">export interface SignoffDeps {
+  exec: Exec;
+  runShell: typeof runShell;
+  openSession: (request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;) => Promise&lt;Session&gt;;
+  runStep: ScheduledRunDeps['runStep'];
+  readTelemetry: ScheduledRunDeps['readTelemetry'];
+  repo: () => string;
+  cwd: () => string;
+  now: () => number;
+  tail: TailEffects;
+  ledger: FlakeLedgerDeps;
+  flakeLog: string;
+  log: (m: string) => void;
+  warn: (m: string) => void;
+  error: (m: string) => void;
+}</code></pre>
+    <ul>
+      <li><code>lock</code> and <code>run</code> leave <code>SignoffDeps</code>. The fields above that are new join it.</li>
+      <li>The default <code>openSession</code> is the client's, given the context's <code>onWait</code> and <code>signal</code> when there is a context.</li>
+      <li>The default <code>runStep</code> is <code>stepRunner</code> with the run's <code>--allow-stderr</code>, the config's allowlist, and the environment signoff gives steps today.</li>
+      <li>The default <code>readTelemetry</code> is the telemetry unit's.</li>
+      <li>The default <code>repo</code> is <code>repoId</code> with <code>defaultExec</code>. The default <code>cwd</code> is the process's current directory, which the CLI has already made the repository root. The default <code>now</code> is <code>Date.now</code>.</li>
+      <li>The units of every session signoff opens have <code>repo()</code> in their key and <code>cwd()</code> as their <code>cwd</code>.</li>
+      <li>An empty plan opens no session.</li>
+      <li>The steps run in one session of origin <code>signoff</code>, with units from <code>unitsFor</code>, passed to <code>runScheduledSteps</code>, and closed in a <code>finally</code>.</li>
+      <li><code>runScheduledSteps</code> is given an <code>appendFlake</code> that appends to <code>flakeLog</code> when the config has <code>flakes</code>, else null.</li>
+      <li>It is given the head as <code>sha</code>, and the context's <code>onStep</code>, or a no-op.</li>
+      <li>The steps failed when the last result is not a pass.</li>
+      <li>Signoff keeps each result as <code>onStep</code> reports it. If <code>runScheduledSteps</code> rejects, signoff logs the error as a <code>[chreode]</code> line through <code>error</code>, the steps count as failed, and the report holds the results kept so far.</li>
+      <li>The labels whose outcome is <code>allowed-stderr</code> go to the tail as today.</li>
+      <li>The flake phase, the checkout check and the tail are unchanged and run after the session is closed.</li>
+      <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff writes the line below through <code>error</code>, returns exit code 1 and runs no tail.</li>
+      <li>The line is written because the steps may all have passed by then: without it, the output of a cancelled run would end on a passing step and an exit code of 1.</li>
+      <li>Once the tail has begun, it runs to its end whatever the signal does.</li>
+      <li><code>runSignoffReport</code> returns the exit code today's <code>runSignoff</code> returns, with the step results.</li>
+      <li>When it stops before the steps, its step list is empty.</li>
+      <li><code>runSignoff</code> calls <code>runSignoffReport</code> and returns its exit code.</li>
+    </ul>
+    <pre><code data-lang="text">[chreode] signoff was cancelled before the push; nothing was pushed or posted</code></pre>
+
+    <section id="sec-after-merge">
+      <h3><code>afterMerge</code></h3>
+      <ul>
+        <li>When <code>afterMerge</code> runs, it runs inside a session of its own, of origin <code>signoff</code>, with one unit labelled <code>afterMerge</code>.</li>
+        <li>The unit's variant is empty, its <code>command</code> is the configured <code>afterMerge</code> command, and its <code>holds</code> is empty.</li>
+        <li>The command runs through <code>runShell</code>, with the grant's environment added.</li>
+        <li>In an inherited session the command stays in signoff's process group and <code>onSpawn</code> calls <code>grant.started(pid, null)</code>. In any other session it has its own group and <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>.</li>
+        <li>The grant is released as <code>passed</code> when <code>runShell</code> resolves and <code>failed</code> when it rejects.</li>
+        <li>The released outcome's <code>exitCode</code> is 0 for <code>passed</code> and null for <code>failed</code>. <code>runShell</code> does not report the code it rejected on.</li>
+        <li>The released outcome's <code>durationMs</code> is <code>now()</code> when <code>runShell</code> settles minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
+        <li>If the <code>acquire</code> rejects, the command is not run. Signoff logs the error as a <code>[chreode]</code> line through <code>error</code> and returns exit code 1 with no steps.</li>
+        <li>The session is closed in a <code>finally</code>, before the plan is made.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-burn-in">
+    <h2>Burn-in</h2>
+    <ul>
+      <li><code>runBurnIn</code> becomes asynchronous and returns a promise of the exit code.</li>
+      <li>It opens a session only when there is something to run.</li>
+      <li>The session has origin <code>burn-in</code> and one unit labelled <code>burn-in</code>, with the repository root as <code>cwd</code>.</li>
+      <li>The repository root is <code>cwd()</code> from <code>BurnInDeps</code>: the process's current directory, which the CLI has already made the root.</li>
+      <li>The unit's key has <code>repo()</code> and an empty variant, and its <code>holds</code> is empty.</li>
+      <li>The unit's <code>command</code> is the runner commands joined by <code> &amp;&amp; </code>.</li>
+      <li>It holds one grant across all the commands.</li>
+      <li>Each command runs through <code>runShell</code> with the grant's environment added.</li>
+      <li>Run by itself, burn-in has a session of its own. Each command then runs in its own process group, and its <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
+      <li>Run as a signoff step, burn-in's session is inherited. Each command then stays in burn-in's process group, which is the step's, and its <code>onSpawn</code> calls <code>grant.started(pid, null)</code>, which does nothing in an inherited session.</li>
+      <li>A burn-in step that times out, or is killed after an interrupt's grace period, therefore takes its test runner with it: the step's group is killed, and the runner is in it.</li>
+      <li>The grant is released as <code>passed</code> or <code>failed</code>, and the session closed, in a <code>finally</code>.</li>
+      <li>It is released as <code>passed</code>, with <code>exitCode</code> 0, when every command resolved, and as <code>failed</code>, with a null <code>exitCode</code>, when one rejected.</li>
+      <li>The released outcome's <code>durationMs</code> is <code>now()</code> at the release minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
+      <li>If the <code>acquire</code> rejects, no command is run. Burn-in logs the error's message as a <code>[chreode] burn-in:</code> line through <code>log</code>, closes the session and returns 1.</li>
+      <li>Run as a signoff step, the session is inherited and costs nothing.</li>
+      <li><code>BurnInDeps</code> loses <code>run</code> and gains <code>runShell</code>, <code>openSession</code>, <code>repo</code>, <code>cwd</code> and <code>now</code>, injected in tests.</li>
+      <li>The defaults are <code>runShell</code> itself, the client's <code>openSession</code>, <code>repoId</code> with <code>defaultExec</code>, the process's current directory and <code>Date.now</code>.</li>
+      <li>A holds list belongs to a configured step. A repo whose burn-in needs a fixed resource runs it as a step and gives that step <code>holds</code>.</li>
+    </ul>
+  </section>
+
+  <section id="sec-tests">
+    <h2>Tests</h2>
+    <ul>
+      <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, and a <code>durationMs</code> taken from an injected <code>now</code>, with a <code>runImpl</code> that resolves at once.</li>
+      <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, and signal forwarding with an injected <code>signals</code>: a signal emitted on it reaches the command's group, and no listener is left on it afterwards.</li>
+      <li><code>runWithTimeout</code>: <code>onSpawn</code> is called with the child's pid.</li>
+      <li>The <code>runShell</code> and <code>runWithTimeout</code> tests start short shell commands, in <code>src/run/exec.spec.ts</code> and <code>src/run/step.spec.ts</code>. Neither function has a seam for the spawn. The signal test emits its signal from <code>onSpawn</code>, so it waits on no timer.</li>
+      <li>Every other test of this unit starts no process: <code>runStepAttempt</code> is given a <code>runImpl</code>, and signoff and burn-in a <code>runShell</code>.</li>
+      <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
+      <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
+      <li>Each release, of a first attempt and of a rerun, carries that attempt's <code>exitCode</code> and <code>durationMs</code>.</li>
+      <li>A rejected first <code>acquire</code>, with its <code>waitMs</code> from the injected clock.</li>
+      <li>A rerun that ends <code>allowed-stderr</code>: the result's outcome is <code>allowed-stderr</code> with <code>rerun.passed</code> true, the flake is recorded, and signoff gives the label to the tail as waived.</li>
+      <li>A rerun whose <code>acquire</code> rejects with an error other than <code>SchedulerWaitTimeout</code>: the first outcome and exit code kept, a null <code>rerun</code>, the message logged, the run stopped.</li>
+      <li>A <code>runStep</code> that throws, on the first attempt and on the second: the grant released as <code>failed</code> before the error leaves, no <code>onStep</code> for that step.</li>
+      <li>Signoff with a <code>runStep</code> that throws on the second step: exit code 1, one error line, and a report holding the first step's result.</li>
+      <li>A rejected <code>acquire</code> for <code>afterMerge</code> and for burn-in: nothing run, the session closed, exit code 1.</li>
+      <li>The order "read telemetry, then release" is asserted.</li>
+      <li>Flake events: from failure records, the step-level event, none with a null <code>appendFlake</code>, none when the rerun fails.</li>
+      <li>Signoff: the existing <code>run.spec.ts</code> cases, rewritten onto <code>openSession</code>; an empty plan; the session closed when a step throws; an aborted context.</li>
+      <li><code>afterMerge</code>: its own session, the unit it builds, <code>started</code>, both release outcomes with their <code>exitCode</code>, and a <code>durationMs</code> taken from the injected clock.</li>
+      <li>Burn-in: one session around all commands; the unit it builds; both release outcomes with their <code>exitCode</code> and a <code>durationMs</code> from the injected clock; none when there is nothing to run.</li>
+      <li><code>runShell</code> with <code>ownGroup</code> false: the command's process group is the caller's, and a signal emitted on the injected <code>signals</code> reaches the command.</li>
+      <li>Burn-in and <code>afterMerge</code>, each with a <code>fakeSession</code> of mode <code>inherited</code> and one of mode <code>scheduled</code>: <code>runShell</code> is given <code>ownGroup</code> false and <code>started</code> a null group in the first, <code>ownGroup</code> true and the pid as the group in the second.</li>
+      <li>Signoff with a context aborted before the tail: the cancelled line is written, the exit code is 1 and the tail does not run.</li>
+    </ul>
+  </section>
+
+  <section id="sec-interfaces">
+    <h2>Interface table</h2>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S9</th><td>runner</td><td>model commitment</td><td>Run planned steps through a session, with the rerun rule.</td><td><a href="#sec-if-s9">S9</a></td></tr>
+        <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+        <tr><th scope="row">S6</th><td>client</td><td>decomposition choice</td><td>Open a session, acquire a grant, release it.</td><td><a href="#sec-if-s6">S6</a></td></tr>
+        <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
+        <tr><th scope="row">S8</th><td>telemetry</td><td>model commitment</td><td>Per-file and per-failure records written by the reporters.</td><td><a href="#sec-if-s8">S8</a></td></tr>
+        <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
+        <tr><th scope="row">S14</th><td>jobs</td><td>model commitment</td><td>Submit a job, watch it, wait for it, cancel it.</td><td><a href="#sec-if-s14">S14</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s9">
+      <h3>S9 Scheduled step runner</h3>
+      <pre><code data-lang="ts">export interface StepResult {
+  label: string;
+  outcome: 'passed' | 'allowed-stderr' | 'passed-on-rerun' | 'failed' | 'timed-out' | 'interrupted';
+  exitCode: number | null;
+  durationMs: number;
+  waitMs: number;
+  rerun: { passed: boolean; exitCode: number | null; durationMs: number } | null;
+}
+
+export interface StepAttempt {
+  outcome: 'passed' | 'allowed-stderr' | 'failed' | 'failed-stderr' | 'timed-out' | 'interrupted';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export interface ScheduledRunDeps {
+  session: Session;
+  runStep: (step: PlannedStep, env: Record&lt;string, string&gt;, onSpawn: (pid: number) => void) => Promise&lt;StepAttempt&gt;;
+  readTelemetry: (path: string) => TelemetryRecord[];
+  appendFlake: ((event: FlakeEvent) => void) | null;
+  sha: string | null;
+  now: () => number;
+  log: (m: string) => void;
+  onStep: (result: StepResult) => void;
+}
+
+export interface StepRunnerOptions {
+  allowStderr: boolean;
+  allowlist: readonly AllowlistEntry[];
+  env: NodeJS.ProcessEnv;
+}
+
+export const RERUN_DRAIN_MS = 10 * 60_000;
+
+export interface RunReport {
+  exitCode: number;
+  steps: StepResult[];
+}
+
+export function unitsFor(steps: readonly PlannedStep[], repo: string, cwd: string): UnitSpec[];
+export function runScheduledSteps(steps: readonly PlannedStep[], deps: ScheduledRunDeps): Promise&lt;StepResult[]&gt;;
+export function stepRunner(opts: StepRunnerOptions): ScheduledRunDeps['runStep'];
+
+// src/signoff/run.ts
+export function runSignoffReport(
+  loadConfig: () => Promise&lt;ResolvedConfig&gt;,
+  opts: SignoffOptions,
+  overrides?: Partial&lt;SignoffDeps&gt;,
+  ctx?: RunContext
+): Promise&lt;RunReport&gt;;</code></pre>
+      <dl>
+        <dt><code>appendFlake</code></dt><dd>Records a flake event for a pass on rerun. Null when the repo has no <code>flakes</code> config.</dd>
+        <dt><code>stepRunner</code></dt><dd>The real <code>runStep</code>: it starts the step's command with chreode's timeout, stderr policing and messages.</dd>
+        <dt><code>failed-stderr</code></dt><dd>The step exited 0 and wrote unexpected stderr.</dd>
+        <dt><code>onSpawn</code></dt><dd>Called once with the step's process id as soon as it starts. The step runs in its own process group, so the group id is the same number.</dd>
+        <dt><code>onStep</code></dt><dd>Called with each step's result as soon as it is final.</dd>
+        <dt><code>runSignoffReport</code></dt><dd>Signoff as today, returning the step results with the exit code. <code>runSignoff</code> stays and returns only the exit code.</dd>
+      </dl>
+      <ul>
+        <li>Steps run in order, one grant each. The run stops at the first step whose final outcome is not a pass, and returns the results so far.</li>
+        <li>An empty step list returns an empty array and opens nothing.</li>
+        <li>A step is rerun when all three hold: its outcome is <code>failed</code> or <code>timed-out</code>, the scheduler reported <code>coRan</code> true, and it is the first attempt.</li>
+        <li>The rerun acquires the same unit with <code>attempt</code> 2 and <code>exclusive</code> true.</li>
+        <li>The runner reads the first attempt's telemetry file before it releases that attempt's grant, because the scheduler deletes the file on release.</li>
+        <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
+        <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
+        <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
+        <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
+        <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
+        <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
+        <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
+        <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
+        <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s1">
+      <h3>S1 Units and requests</h3>
+      <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+
+export interface UnitKey {
+  repo: string;
+  label: string;
+  variant: string;
+}
+
+export interface UnitSpec {
+  key: UnitKey;
+  cwd: string;
+  command: string;
+  holds: string[];
+}
+
+export interface RequestSpec {
+  requestId: string;
+  origin: Origin;
+  jobId: string | null;
+  units: UnitSpec[];
+}
+
+export function repoId(exec: Exec): string;
+export function variantOf(argv: readonly string[]): string;</code></pre>
+      <dl>
+        <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+        <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+        <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+        <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+        <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+        <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+      </dl>
+      <ul>
+        <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+        <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+        <li>A request has at least one unit.</li>
+        <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s6">
+      <h3>S6 Client session</h3>
+      <pre><code data-lang="ts">export type SessionMode = 'scheduled' | 'inherited' | 'serial-fallback';
+
+export interface Grant {
+  id: string;
+  env: Record&lt;string, string&gt;;
+  started(rootPid: number, pgid: number | null): void;
+  release(outcome: UnitOutcome): Promise&lt;{ coRan: boolean }&gt;;
+}
+
+export interface Session {
+  mode: SessionMode;
+  acquire(unitIndex: number, opts?: { attempt?: 1 | 2; exclusive?: boolean; maxWaitMs?: number }): Promise&lt;Grant&gt;;
+  close(): Promise&lt;void&gt;;
+}
+
+export interface SessionDeps {
+  env: NodeJS.ProcessEnv;
+  log: (m: string) => void;
+  onWait: (text: string | null) => void;
+  maxWaitMs: number;
+  signal: AbortSignal | null;
+}
+
+export function describeWait(reason: WaitReason): string;
+
+export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;SessionDeps&gt;): Promise&lt;Session&gt;;
+export function queryStatus(deps?: Partial&lt;SessionDeps&gt;): Promise&lt;SchedulerStatus | null&gt;;
+
+export class SchedulerWaitTimeout extends Error {}
+export class SchedulerCancelled extends Error {}</code></pre>
+      <dl>
+        <dt><code>Grant.env</code></dt><dd>The variables the unit's process must be started with: <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> (S7).</dd>
+        <dt><code>inherited</code></dt><dd><code>CHREODE_GRANT</code> was already set, so this process is inside a grant. Every <code>acquire</code> resolves at once and nothing is sent to the scheduler.</dd>
+        <dt><code>serial-fallback</code></dt><dd>The scheduler could not be reached or started. The session holds the machine lock from its first <code>acquire</code> until <code>close</code>.</dd>
+        <dt><code>queryStatus</code></dt><dd>Null when no scheduler is running. It never starts one.</dd>
+        <dt><code>onWait</code></dt><dd>Called with the wait reason in words each time it changes, and with null when the unit is granted.</dd>
+        <dt><code>describeWait</code></dt><dd>The one place a wait reason becomes a sentence. It is implemented by <code>contracts</code>, with the wording below.</dd>
+        <dt><code>signal</code></dt><dd>When it aborts, a pending <code>acquire</code> rejects with <code>SchedulerCancelled</code> and the session closes.</dd>
+        <dt><code>maxWaitMs</code> on <code>acquire</code></dt><dd>A limit for this one wait, in place of the session's.</dd>
+      </dl>
+      <pre><code data-lang="text">ahead      waiting behind N other unit(s)
+no-room    waiting for memory: needs X GB, Y GB free
+ceiling    waiting: N units already running (limit M)
+holds      waiting for RESOURCE, held by LABEL in REPO
+exclusive  self:  waiting for N running unit(s) to finish, to run alone
+exclusive  other: waiting while another unit runs alone
+brake      waiting for the machine to recover (SIGNALS)
+settling   waiting for the machine to settle</code></pre>
+      <ul>
+        <li><code>openSession</code> never rejects because the scheduler is unavailable; it returns a <code>serial-fallback</code> session and logs one line saying so.</li>
+        <li>When <code>schedulerPaths(env).schedulerEnabled</code> is false, <code>openSession</code> returns a <code>serial-fallback</code> session without trying the scheduler and without logging.</li>
+        <li><code>openSession</code> sets the request's <code>jobId</code> from <code>CHREODE_JOB</code> in its environment, or null. No caller sets it.</li>
+        <li>Gigabytes in a wait sentence have one decimal place and are powers of 1000.</li>
+        <li>The default <code>log</code> writes to stdout.</li>
+        <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
+        <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
+        <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
+        <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
+        <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
+        <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s7">
+      <h3>S7 Gate and environment</h3>
+      <pre><code data-lang="ts">// exported from '@mindlace/chreode/gate'
+export interface GateOptions {
+  label: string;
+  holds?: string[];
+}
+
+export function gate(options: GateOptions): void;
+
+export const ENV = {
+  grant: 'CHREODE_GRANT',
+  telemetry: 'CHREODE_TELEMETRY',
+  schedulerDir: 'CHREODE_SCHEDULER_DIR',
+  lockPath: 'CHREODE_LOCK_PATH',
+  noScheduler: 'CHREODE_NO_SCHEDULER',
+  job: 'CHREODE_JOB'
+} as const;</code></pre>
+      <pre><code data-lang="ts">// vitest.config.ts or playwright.config.ts in a consumer repo
+import { gate } from '@mindlace/chreode/gate';
+
+gate({ label: 'unit' });
+
+export default defineConfig({ /* ... */ });</code></pre>
+      <dl>
+        <dt><code>gate</code></dt><dd>Blocks the calling process until the scheduler grants it a unit, then returns.</dd>
+        <dt><code>CHREODE_GRANT</code></dt><dd>The id of the grant this process runs inside. Its presence means "do not ask again".</dd>
+        <dt><code>CHREODE_TELEMETRY</code></dt><dd>The file the reporters append telemetry records to.</dd>
+        <dt><code>CHREODE_LOCK_PATH</code></dt><dd>The machine lock's path. Set without <code>CHREODE_SCHEDULER_DIR</code>, it also means "no scheduler", so a test that isolates itself with this one variable stays isolated.</dd>
+        <dt><code>CHREODE_SCHEDULER_DIR</code></dt><dd>Moves the socket, the log and the leadership lock under one directory. It exists for test isolation.</dd>
+        <dt><code>CHREODE_JOB</code></dt><dd>The id of the job this process works for. A job runner sets it; a session copies it into its request.</dd>
+        <dt><code>CHREODE_NO_SCHEDULER</code></dt><dd>When <code>1</code>, sessions go straight to serial fallback and the gate returns at once.</dd>
+      </dl>
+      <ul>
+        <li><code>gate</code> is synchronous. It runs a helper process that enqueues one <code>direct</code> unit with <code>holderPid</code> set to the caller's pid, waits for the grant, prints it and exits.</li>
+        <li>When <code>CHREODE_GRANT</code> is already set, <code>gate</code> returns at once. This covers runner worker processes, configs evaluated twice, and runs started by a granted step.</li>
+        <li>After a grant, <code>gate</code> sets <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> in <code>process.env</code>, so child processes inherit them.</li>
+        <li>The grant ends when the calling process exits. Nothing has to release it.</li>
+        <li>The unit's <code>variant</code> comes from <code>process.argv</code> after the runner's own path.</li>
+        <li>While waiting, the helper writes the wait reason to stderr.</li>
+        <li>If the scheduler cannot be reached or started, <code>gate</code> writes one warning to stderr and returns. A direct run is never blocked by a broken scheduler.</li>
+        <li>The gate does not inspect arguments to decide whether to gate. Every invocation that loads the config is gated.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s8">
+      <h3>S8 Telemetry records</h3>
+      <pre><code data-lang="ts">export type TelemetryRecord =
+  | {
+      type: 'file';
+      runner: 'vitest' | 'playwright';
+      project: string;
+      file: string;
+      durationMs: number;
+      tests: number;
+      failed: number;
+      retried: number;
+    }
+  | { type: 'failure'; event: FlakeEvent };
+
+export function appendTelemetry(record: TelemetryRecord, env?: NodeJS.ProcessEnv): void;
+export function readTelemetry(path: string): TelemetryRecord[];
+
+// src/flakes/log.ts
+export interface FlakeEvent {
+  kind: string;
+  runner: 'playwright' | 'vitest' | 'step';
+  project: string;
+  file: string;
+  title: string;
+  firstAttemptError: string;
+  tracePath?: string;
+  sha?: string;
+  at: string;
+}</code></pre>
+      <dl>
+        <dt><code>file</code> record</dt><dd>One per test file per runner project, written when the run ends.</dd>
+        <dt><code>failure</code> record</dt><dd>One per test that failed its final attempt, shaped as the flake event it would become if a rerun passed.</dd>
+        <dt><code>runner: 'step'</code></dt><dd>A flake event for a whole step, used when a rerun passed and no failed test was recorded.</dd>
+      </dl>
+      <ul>
+        <li><code>appendTelemetry</code> does nothing when <code>CHREODE_TELEMETRY</code> is unset.</li>
+        <li>The file is JSON lines. Each attempt of a unit gets its own path, under the telemetry directory in S11.</li>
+        <li>The scheduler reads the file when the grant ends, writes one <code>telemetry</code> log record, and deletes the file.</li>
+        <li>The reporters keep writing retried-then-passed tests to the flake log exactly as they do today.</li>
+        <li><code>file</code> is repo-relative with <code>/</code> separators, computed as the flake reporters do.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s10">
+      <h3>S10 Config additions</h3>
+      <pre><code data-lang="ts">export interface StepConfig {
+  // existing keys unchanged
+  holds?: string[];
+}
+
+export interface MediatedCommand {
+  /** A program name, or `npm run &lt;script&gt;`. */
+  match: string;
+  /** The command the denial tells the agent to use. */
+  use: string;
+}
+
+export interface ChreodeConfig {
+  // existing keys unchanged
+  mediate?: MediatedCommand[];
+}
+
+export interface ResolvedStep extends StepConfig {
+  holds: string[];
+}
+
+export interface ResolvedConfig {
+  mediate: MediatedCommand[];
+}</code></pre>
+      <pre><code data-lang="ts">// a consumer's chreode.config.ts
+steps: [
+  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], holds: ['port:4173'] }
+],
+mediate: [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' }
+]</code></pre>
+      <ul>
+        <li><code>holds</code> defaults to an empty array. Each entry is a non-empty string with no whitespace.</li>
+        <li><code>mediate</code> defaults to an empty array. <code>match</code> and <code>use</code> are non-empty strings.</li>
+        <li>The validator rejects a duplicate <code>match</code>.</li>
+        <li>Scheduler tuning is not in this file. It belongs to the machine, not the repo (S11).</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s14">
+      <h3>S14 Jobs</h3>
+      <pre><code data-lang="ts">export type JobKind = 'signoff' | 'check' | 'run';
+export type JobState = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'lost';
+
+export interface JobRecord {
+  id: string;
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  state: JobState;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  runnerPid: number | null;
+  waitingFor: string | null;
+  steps: StepResult[];
+}
+
+export interface JobSpec {
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  env: NodeJS.ProcessEnv;
+}
+
+export interface WatchOptions {
+  waitMs: number | null;
+  out: NodeJS.WritableStream;
+  signal?: AbortSignal;
+}
+
+export interface RunContext {
+  signal: AbortSignal;
+  onWait(text: string | null): void;
+  onStep(result: StepResult): void;
+}
+
+export interface WatchIo {
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  stdinIsTerminal: boolean;
+  onSigint(fn: () => void): () => void;
+}
+
+export type InlineMain = (argv: string[], env: NodeJS.ProcessEnv, ctx: RunContext) => Promise&lt;number&gt;;
+
+export interface JobsApi {
+  submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+  watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+  cancelJob(id: string): Promise&lt;JobRecord&gt;;
+  readJob(id: string): JobRecord | null;
+  listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+}
+
+export function submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+export function watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+export function cancelJob(id: string): Promise&lt;JobRecord&gt;;
+export function readJob(id: string): JobRecord | null;
+export function listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+export function runJob(id: string, main: InlineMain): Promise&lt;number&gt;;
+export function watchToEnd(
+  id: string,
+  opts: { waitMs: number | null; json: 'record' | 'report' | null },
+  io: WatchIo,
+  api?: JobsApi
+): Promise&lt;number&gt;;
+export const jobs: JobsApi;
+
+export class JobRefused extends Error {}
+
+export const EXIT_PENDING = 75;
+export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
+      <dl>
+        <dt><code>id</code></dt><dd>Eight random hex characters.</dd>
+        <dt><code>head</code></dt><dd>The commit checked out when the job was submitted. Null for <code>run</code>.</dd>
+        <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
+        <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
+        <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
+        <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
+        <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
+        <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
+        <dt><code>jobs</code></dt><dd>The five functions as one object, so a command can be tested with a fake.</dd>
+        <dt><code>watchToEnd</code></dt><dd>Everything a command does after it has a job id: copy the output, print the result or the pending notice, cancel on Ctrl-C at a terminal, and return the exit code. Every command that watches a job calls it.</dd>
+        <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
+      </dl>
+      <ul>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code>, <code>runner.pid</code> and <code>runner.start</code> (S11).</li>
+        <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
+        <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
+        <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>The job runner writes the time its own process started to <code>runner.start</code>, once, before it first writes <code>job.json</code>. It is the only writer of that file, and writes none where that time cannot be read.</li>
+        <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
+        <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
+        <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
+        <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
+        <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
+        <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>
+        <li>A job is <code>queued</code> until its job runner starts and <code>running</code> from then until it finishes. While it waits for the scheduler, it is <code>running</code> with <code>waitingFor</code> set.</li>
+        <li>The job runner is the scheduler's client. It opens the session, so the job keeps its place in the queue whatever happens to its watchers.</li>
+        <li>The exit code of a command that watched a job to its end is the job's <code>exitCode</code>.</li>
+        <li>When <code>waitMs</code> passes first, the command prints the job id, its state, what it is waiting for and the <code>chreode wait</code> command to continue, and exits with <code>EXIT_PENDING</code>.</li>
+        <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
+        <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
+        <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
+        <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
+        <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
+        <li>A reader that finds an active job whose runner is gone reports it as <code>lost</code>. The runner is gone in three cases.
+          <ul>
+            <li>No process has its <code>runnerPid</code>.</li>
+            <li>The process that has its <code>runnerPid</code> did not start at the time in <code>runner.start</code>: the number now belongs to another process.</li>
+            <li>The record still reads <code>queued</code> five minutes after the job was created.</li>
+          </ul>
+        </li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
+        <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
+        <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+  </section>
+
+  <section id="sec-not-here">
+    <h2>Not in this spec</h2>
+    <ul>
+      <li>Any file outside this unit's write set. A change needed there is raised as a question, not made.</li>
+      <li>Everything the design lists as out of scope.</li>
+    </ul>
+  </section>
+</article>

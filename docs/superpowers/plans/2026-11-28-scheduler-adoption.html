@@ -1,0 +1,1884 @@
+<article>
+  <header>
+    <h1>Scheduler adoption implementation plan</h1>
+    <p>chreode gates its own tests, an end-to-end test drives the built CLI against a real scheduler, and the documents say what is true now.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Finish the machine-wide test scheduler by making chreode's own repo use it, proving the parts work together through the command line, and bringing the README, the guide, the flake doctrine and the core spec up to date.</p>
+    <p><strong>Architecture:</strong> One new integration test file starts the built CLI (<code>dist/cli.js</code>) as child processes against a scheduler in a temporary <code>CHREODE_SCHEDULER_DIR</code>, and waits only on events: a line on a child's output, a file appearing, a record appearing in the scheduler's log. The repo's own <code>vitest.config.ts</code> loads the gate from <code>dist</code> when it exists, and <code>chreode.config.ts</code> gains a <code>mediate</code> list. Four documents are edited passage by passage.</p>
+    <p><strong>Tech Stack:</strong> TypeScript (ESM, Node 22.12 or later), vitest 5, the built chreode CLI, git, Markdown, Prettier, ESLint.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-adoption-design.html</code>. Sections in scope: <code>sec-e2e</code>, <code>sec-self</code>, <code>sec-guide</code>, <code>sec-readme</code>, <code>sec-flakes-doc</code>, <code>sec-core-spec</code>, <code>sec-tests</code>.</p>
+    <aside data-kind="warning"><strong>Warning</strong> This unit runs last. When this plan was written, no other unit's code had merged into the working tree. Every step that names a command, an output line, a JSON shape or an exit code takes it from the sibling specs (<code>docs/superpowers/specs/2026-11-27-scheduler-*-design.html</code>), not from <code>src/</code>. Each task says which unit delivers the behaviour it relies on.</aside>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>The interface table, the six rows and the constraint list below are copied from the spec without change. Every task's requirements include them.</p>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
+        <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
+        <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
+        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's answers: a decision per command, and session context.</td><td><a href="#sec-if-s12">S12</a></td></tr>
+        <tr><th scope="row">S14</th><td>jobs</td><td>model commitment</td><td>Submit a job, watch it, wait for it, cancel it.</td><td><a href="#sec-if-s14">S14</a></td></tr>
+        <tr><th scope="row">S15</th><td>install</td><td>decomposition choice</td><td>Wrap package scripts, install the hooks, set a repo up.</td><td><a href="#sec-if-s15">S15</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s7">
+      <h3>S7 Gate and environment</h3>
+      <pre><code data-lang="ts">// exported from '@mindlace/chreode/gate'
+export interface GateOptions {
+  label: string;
+  holds?: string[];
+}
+
+export function gate(options: GateOptions): void;
+
+export const ENV = {
+  grant: 'CHREODE_GRANT',
+  telemetry: 'CHREODE_TELEMETRY',
+  schedulerDir: 'CHREODE_SCHEDULER_DIR',
+  lockPath: 'CHREODE_LOCK_PATH',
+  noScheduler: 'CHREODE_NO_SCHEDULER',
+  job: 'CHREODE_JOB'
+} as const;</code></pre>
+      <pre><code data-lang="ts">// vitest.config.ts or playwright.config.ts in a consumer repo
+import { gate } from '@mindlace/chreode/gate';
+
+gate({ label: 'unit' });
+
+export default defineConfig({ /* ... */ });</code></pre>
+      <dl>
+        <dt><code>gate</code></dt><dd>Blocks the calling process until the scheduler grants it a unit, then returns.</dd>
+        <dt><code>CHREODE_GRANT</code></dt><dd>The id of the grant this process runs inside. Its presence means "do not ask again".</dd>
+        <dt><code>CHREODE_TELEMETRY</code></dt><dd>The file the reporters append telemetry records to.</dd>
+        <dt><code>CHREODE_LOCK_PATH</code></dt><dd>The machine lock's path. Set without <code>CHREODE_SCHEDULER_DIR</code>, it also means "no scheduler", so a test that isolates itself with this one variable stays isolated.</dd>
+        <dt><code>CHREODE_SCHEDULER_DIR</code></dt><dd>Moves the socket, the log and the leadership lock under one directory. It exists for test isolation.</dd>
+        <dt><code>CHREODE_JOB</code></dt><dd>The id of the job this process works for. A job runner sets it; a session copies it into its request.</dd>
+        <dt><code>CHREODE_NO_SCHEDULER</code></dt><dd>When <code>1</code>, sessions go straight to serial fallback and the gate returns at once.</dd>
+      </dl>
+      <ul>
+        <li><code>gate</code> is synchronous. It runs a helper process that enqueues one <code>direct</code> unit with <code>holderPid</code> set to the caller's pid, waits for the grant, prints it and exits.</li>
+        <li>When <code>CHREODE_GRANT</code> is already set, <code>gate</code> returns at once. This covers runner worker processes, configs evaluated twice, and runs started by a granted step.</li>
+        <li>After a grant, <code>gate</code> sets <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> in <code>process.env</code>, so child processes inherit them.</li>
+        <li>The grant ends when the calling process exits. Nothing has to release it.</li>
+        <li>The unit's <code>variant</code> comes from <code>process.argv</code> after the runner's own path.</li>
+        <li>While waiting, the helper writes the wait reason to stderr.</li>
+        <li>If the scheduler cannot be reached or started, <code>gate</code> writes one warning to stderr and returns. A direct run is never blocked by a broken scheduler.</li>
+        <li>The gate does not inspect arguments to decide whether to gate. Every invocation that loads the config is gated.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s10">
+      <h3>S10 Config additions</h3>
+      <pre><code data-lang="ts">export interface StepConfig {
+  // existing keys unchanged
+  holds?: string[];
+}
+
+export interface MediatedCommand {
+  /** A program name, or `npm run &lt;script&gt;`. */
+  match: string;
+  /** The command the denial tells the agent to use. */
+  use: string;
+}
+
+export interface ChreodeConfig {
+  // existing keys unchanged
+  mediate?: MediatedCommand[];
+}
+
+export interface ResolvedStep extends StepConfig {
+  holds: string[];
+}
+
+export interface ResolvedConfig {
+  mediate: MediatedCommand[];
+}</code></pre>
+      <pre><code data-lang="ts">// a consumer's chreode.config.ts
+steps: [
+  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], holds: ['port:4173'] }
+],
+mediate: [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' }
+]</code></pre>
+      <ul>
+        <li><code>holds</code> defaults to an empty array. Each entry is a non-empty string with no whitespace.</li>
+        <li><code>mediate</code> defaults to an empty array. <code>match</code> and <code>use</code> are non-empty strings.</li>
+        <li>The validator rejects a duplicate <code>match</code>.</li>
+        <li>Scheduler tuning is not in this file. It belongs to the machine, not the repo (S11).</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s11">
+      <h3>S11 Paths, leadership and lifecycle</h3>
+      <pre><code data-lang="ts">export interface SchedulerPaths {
+  dir: string;
+  socket: string;
+  logDir: string;
+  telemetryDir: string;
+  jobsDir: string;
+  policyFile: string;
+  daemonLog: string;
+  leaderLock: string;
+  schedulerEnabled: boolean;
+}
+
+export function schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths;
+
+export const IDLE_EXIT_MS = 60_000;
+export const HOLDER_CHECK_MS = 2_000;
+export const STALL_MS = 30_000;
+
+export interface PolicyFile {
+  policy?: string;
+  params?: Record&lt;string, number&gt;;
+}</code></pre>
+      <table id="tbl-paths">
+        <caption>Default paths</caption>
+        <thead>
+          <tr><th scope="col">Field</th><th scope="col">Default</th><th scope="col">With <code>CHREODE_SCHEDULER_DIR</code></th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>dir</code></th><td><code>~/.chreode/scheduler</code></td><td>the directory given</td></tr>
+          <tr><th scope="row"><code>socket</code></th><td><code>&lt;dir&gt;/sock</code></td><td><code>&lt;dir&gt;/sock</code></td></tr>
+          <tr><th scope="row"><code>logDir</code></th><td><code>&lt;dir&gt;/log</code></td><td><code>&lt;dir&gt;/log</code></td></tr>
+          <tr><th scope="row"><code>telemetryDir</code></th><td><code>&lt;dir&gt;/telemetry</code></td><td><code>&lt;dir&gt;/telemetry</code></td></tr>
+          <tr><th scope="row"><code>jobsDir</code></th><td><code>&lt;dir&gt;/jobs</code></td><td><code>&lt;dir&gt;/jobs</code></td></tr>
+          <tr><th scope="row"><code>policyFile</code></th><td><code>&lt;dir&gt;/policy.json</code></td><td><code>&lt;dir&gt;/policy.json</code></td></tr>
+          <tr><th scope="row"><code>daemonLog</code></th><td><code>&lt;dir&gt;/daemon.log</code></td><td><code>&lt;dir&gt;/daemon.log</code></td></tr>
+          <tr><th scope="row"><code>leaderLock</code></th><td><code>$TMPDIR/chreode-signoff.lock</code></td><td><code>&lt;dir&gt;/leader.lock</code></td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
+        <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
+        <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
+        <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+          <ul>
+            <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+            <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+            <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+            <li>The socket path is longer than 100 bytes.</li>
+          </ul>
+        </li>
+        <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
+        <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
+        <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
+        <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
+        <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
+        <li>The scheduler exits when it has had no connection, no request and no grant for <code>IDLE_EXIT_MS</code>.</li>
+        <li>A retiring scheduler refuses every new <code>hello</code> with <code>retiring</code>, serves the requests and grants it has, and exits when they are gone. A client answered <code>retiring</code> retries every two seconds and starts its own scheduler when the socket is gone.</li>
+        <li>On <code>SIGTERM</code> or <code>SIGINT</code> the scheduler stops admitting, closes its connections and exits. Running units are not touched; their sessions carry on without it.</li>
+        <li>The scheduler reads <code>policyFile</code> once at start. A missing file means policy <code>fit-fifo</code> with its defaults. A file that does not parse is reported in <code>daemonLog</code> and ignored.</li>
+        <li>When nothing has been running and something has been waiting for <code>STALL_MS</code> without an admission, the scheduler admits the first waiting unit itself and logs <code>forced</code>.</li>
+        <li>The scheduler listens on its socket before it loads history, and makes no admission until history is loaded.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s12">
+      <h3>S12 Hook decision</h3>
+      <pre><code data-lang="ts">export type HookDecision =
+  | { allow: true }
+  | { allow: false; reason: string };
+
+export type ScriptAnalysis =
+  | { kind: 'clear' }
+  | { kind: 'mediated'; match: string; simple: boolean }
+  | { kind: 'unanalysable' };
+
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;
+export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;</code></pre>
+      <pre><code data-lang="sh"># the command of every chreode hook in a consumer repo's .claude/settings.json
+npx --no-install chreode hook</code></pre>
+      <ul>
+        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints its answer as JSON on stdout. It always exits 0.</li>
+        <li>It answers three hook events, told apart by the input's <code>hook_event_name</code>: <code>PreToolUse</code>, <code>SessionStart</code> and <code>SubagentStart</code>. For any other event it prints nothing.</li>
+        <li>For <code>PreToolUse</code> it prints a permission decision, by the rules below.</li>
+        <li>For <code>SessionStart</code> and <code>SubagentStart</code> it prints the text of <code>sessionContext(mediate)</code> as the event's <code>additionalContext</code>, so an agent knows the commands to use before it runs anything. It prints nothing when that text is null.</li>
+        <li><code>sessionContext</code> returns null for an empty <code>mediate</code> list. Otherwise it names each entry's <code>match</code> and <code>use</code>, then <code>chreode run</code>, <code>chreode check</code> and <code>chreode wait</code>. The hook spec gives the text.</li>
+        <li>A subagent gets the text through <code>SubagentStart</code>, because <code>SessionStart</code> is not documented to fire for subagents.</li>
+        <li><code>analyseScript</code> classifies the body of a package script for <code>wrap-scripts</code> (S15). It uses the same parser and the same program-finding rules as <code>decideCommand</code>.</li>
+        <li>It returns <code>mediated</code>, with the entry's <code>match</code>, when <code>decideCommand</code> would deny the body for matching an entry.</li>
+        <li>It returns <code>unanalysable</code> when <code>decideCommand</code> would deny the body for any other reason, and <code>clear</code> when it would allow it.</li>
+        <li>When any simple command in the body matches an entry, the answer is <code>mediated</code>, whatever else the body holds.</li>
+        <li><code>simple</code> is true when the whole body is one simple command with no leading variable assignment and no redirection.</li>
+        <li><code>simple</code> is false when the program follows <code>command</code>, <code>exec</code> or <code>time</code>. Those are shell words, and a wrapped script starts its command without a shell.</li>
+        <li>A command is denied when any simple command in it invokes a <code>match</code>: directly, through a package runner such as <code>npx</code>, or behind a wrapper such as <code>timeout</code>. The hook spec lists both sets in full.</li>
+        <li>When <code>chreode.config.ts</code> cannot be loaded, the hook allows, so an agent can repair the config.</li>
+        <li>The denial reason names the matched command and its <code>use</code> text.</li>
+        <li>A command chreode itself would mediate is allowed: anything whose program is <code>chreode</code>, and any <code>npm run</code> script not listed in <code>mediate</code>.</li>
+        <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
+        <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
+        <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
+        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s14">
+      <h3>S14 Jobs</h3>
+      <pre><code data-lang="ts">export type JobKind = 'signoff' | 'check' | 'run';
+export type JobState = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'lost';
+
+export interface JobRecord {
+  id: string;
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  state: JobState;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  runnerPid: number | null;
+  waitingFor: string | null;
+  steps: StepResult[];
+}
+
+export interface JobSpec {
+  kind: JobKind;
+  cwd: string;
+  argv: string[];
+  head: string | null;
+  env: NodeJS.ProcessEnv;
+}
+
+export interface WatchOptions {
+  waitMs: number | null;
+  out: NodeJS.WritableStream;
+}
+
+export interface RunContext {
+  signal: AbortSignal;
+  onWait(text: string | null): void;
+  onStep(result: StepResult): void;
+}
+
+export interface WatchIo {
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  stdinIsTerminal: boolean;
+  onSigint(fn: () => void): () => void;
+}
+
+export type InlineMain = (argv: string[], env: NodeJS.ProcessEnv, ctx: RunContext) => Promise&lt;number&gt;;
+
+export interface JobsApi {
+  submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+  watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+  cancelJob(id: string): Promise&lt;JobRecord&gt;;
+  readJob(id: string): JobRecord | null;
+  listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+}
+
+export function submitJob(spec: JobSpec): Promise&lt;{ job: JobRecord; joined: boolean }&gt;;
+export function watchJob(id: string, opts: WatchOptions): Promise&lt;JobRecord&gt;;
+export function cancelJob(id: string): Promise&lt;JobRecord&gt;;
+export function readJob(id: string): JobRecord | null;
+export function listJobs(opts?: { cwd?: string; active?: boolean }): JobRecord[];
+export function runJob(id: string, main: InlineMain): Promise&lt;number&gt;;
+export function watchToEnd(
+  id: string,
+  opts: { waitMs: number | null; json: 'record' | 'report' | null },
+  io: WatchIo,
+  api?: JobsApi
+): Promise&lt;number&gt;;
+export const jobs: JobsApi;
+
+export class JobRefused extends Error {}
+
+export const EXIT_PENDING = 75;
+export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
+      <dl>
+        <dt><code>id</code></dt><dd>Eight random hex characters.</dd>
+        <dt><code>head</code></dt><dd>The commit checked out when the job was submitted. Null for <code>run</code>.</dd>
+        <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
+        <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
+        <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
+        <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
+        <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
+        <dt><code>jobs</code></dt><dd>The five functions as one object, so a command can be tested with a fake.</dd>
+        <dt><code>watchToEnd</code></dt><dd>Everything a command does after it has a job id: copy the output, print the result or the pending notice, cancel on Ctrl-C at a terminal, and return the exit code. Every command that watches a job calls it.</dd>
+        <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
+      </dl>
+      <ul>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
+        <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
+        <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
+        <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
+        <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
+        <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. The rejection is a <code>JobRefused</code>. Any number of <code>run</code> jobs may be active.</li>
+        <li>When <code>submitJob</code> fails for any other reason, such as a jobs directory it cannot write, it leaves no job and no job runner behind, and rejects with that error.</li>
+        <li>A command whose <code>submitJob</code> rejects with <code>JobRefused</code> prints the reason and exits 1. On any other rejection it prints one line saying so and does its work in its own process, as it does with <code>--no-detach</code>.</li>
+        <li><code>argv</code> is the command's arguments after its name, without <code>--wait</code>, <code>--no-detach</code> and <code>--json</code>.</li>
+        <li>A signoff option given through its environment form, such as <code>CHREODE_FULL=1</code>, is added to <code>argv</code> as its flag, so two signoffs with different options never join.</li>
+        <li>The job runner writes each <code>onWait</code> text to <code>waitingFor</code> and appends each <code>onStep</code> result to <code>steps</code>.</li>
+        <li>A job is <code>queued</code> until its job runner starts and <code>running</code> from then until it finishes. While it waits for the scheduler, it is <code>running</code> with <code>waitingFor</code> set.</li>
+        <li>The job runner is the scheduler's client. It opens the session, so the job keeps its place in the queue whatever happens to its watchers.</li>
+        <li>The exit code of a command that watched a job to its end is the job's <code>exitCode</code>.</li>
+        <li>When <code>waitMs</code> passes first, the command prints the job id, its state, what it is waiting for and the <code>chreode wait</code> command to continue, and exits with <code>EXIT_PENDING</code>.</li>
+        <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
+        <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
+        <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
+        <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
+        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
+        <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
+        <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s15">
+      <h3>S15 Repo setup</h3>
+      <pre><code data-lang="ts">export const HOOK_COMMAND = 'npx --no-install chreode hook';
+export const HOOK_EVENTS = ['PreToolUse', 'SessionStart', 'SubagentStart'] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+export const LIFECYCLE_SCRIPTS = [
+  'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
+  'prepack', 'postpack', 'prepublishOnly', 'publish', 'postpublish', 'dependencies'
+] as const;
+
+export interface ScriptChange {
+  name: string;
+  from: string;
+  to: string;
+}
+
+export interface ScriptSkip {
+  name: string;
+  match: string | null;
+  reason: 'compound' | 'lifecycle' | 'unanalysable';
+}
+
+export interface WrapPlan {
+  scripts: Record&lt;string, unknown&gt;;
+  changes: ScriptChange[];
+  skipped: ScriptSkip[];
+}
+
+export function planWrap(
+  scripts: Readonly&lt;Record&lt;string, unknown&gt;&gt;,
+  mediate: readonly MediatedCommand[],
+  analyse: typeof analyseScript
+): WrapPlan;
+
+export interface HookPlan {
+  settings: Record&lt;string, unknown&gt;;
+  added: HookEvent[];
+}
+
+export function planHookInstall(settings: Readonly&lt;Record&lt;string, unknown&gt;&gt;): HookPlan;
+
+export interface WrapScriptsFlags {
+  dryRun?: boolean;
+  check?: boolean;
+  config?: string;
+}
+
+export interface HookInstallFlags {
+  dryRun?: boolean;
+}
+
+export interface InstallFlags {
+  dryRun?: boolean;
+  protect?: boolean;
+  repo?: string;
+  config?: string;
+}</code></pre>
+      <pre><code data-lang="json">{
+  "scripts": {
+    "typecheck": "chreode run --label typecheck -- tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "prettier --check . &amp;&amp; eslint ."
+  }
+}</code></pre>
+      <dl>
+        <dt><code>wrap-scripts</code></dt><dd>Rewrites the scripts of the repo's <code>package.json</code> so that a script running a mediated program goes through the queue.</dd>
+        <dt><code>hook install</code></dt><dd>Adds the chreode hooks to the repo's <code>.claude/settings.json</code>.</dd>
+        <dt><code>install</code></dt><dd>Sets a repo up in one command: <code>wrap-scripts</code>, <code>hook install</code>, then <code>protect</code>.</dd>
+      </dl>
+      <ul>
+        <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
+        <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
+        <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
+        <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
+        <li>A mediated lifecycle script is skipped as <code>lifecycle</code>. npm runs those during install and publish, where chreode may not be installed.</li>
+        <li>A script the parser cannot analyse is skipped as <code>unanalysable</code>.</li>
+        <li>A script that is already wrapped is <code>clear</code>, because its program is <code>chreode</code>.</li>
+        <li>Running <code>wrap-scripts</code> twice changes nothing the second time.</li>
+        <li>A script whose value is not a string is never analysed and never changed.</li>
+        <li>A wrapped script run outside a grant is a job (S14): its command has no stdin and no terminal, and its output is copied by the watcher.</li>
+        <li>A program that is used interactively or in watch mode should therefore not be listed in <code>mediate</code>.</li>
+        <li>A wrapped script run inside a grant, such as a signoff step, runs its command in place and stays in the step's process group, so a step timeout still kills it.</li>
+        <li>A script that only calls other scripts is <code>clear</code>. The scripts it calls are wrapped on their own.</li>
+        <li>A script whose runner has a gate, such as <code>vitest</code>, is wrapped like any other when its program is listed in <code>mediate</code>. The gate inherits the grant of <code>chreode run</code>, so the run is queued once.</li>
+        <li><code>wrap-scripts</code> keeps the file's key order, indentation and final newline.</li>
+        <li>It writes the file only when a script changed.</li>
+        <li>It prints each change, and each skip with its reason.</li>
+        <li><code>--dry-run</code> prints the same and writes nothing.</li>
+        <li><code>--check</code> writes nothing and exits 1 when a script would change, so a repo can make it a signoff step.</li>
+        <li><code>wrap-scripts</code> exits 1 when <code>package.json</code> is missing or does not parse, or when the config cannot be loaded.</li>
+        <li><code>HOOK_COMMAND</code> uses <code>--no-install</code> so that npx never fetches a package of the same name from the registry.</li>
+        <li>In a checkout with no <code>node_modules</code> the hook command fails, which Claude Code treats as a non-blocking error: nothing is refused and no context is added until dependencies are installed.</li>
+        <li><code>hook install</code> adds one entry per event in <code>HOOK_EVENTS</code>, each running <code>HOOK_COMMAND</code>. The <code>PreToolUse</code> entry has the matcher <code>Bash</code>; the other two have none.</li>
+        <li>An event that already has a hook whose command contains <code>chreode hook</code> is left as it is.</li>
+        <li><code>hook install</code> creates the file when it is missing.</li>
+        <li>It keeps everything else in the file.</li>
+        <li>A file that does not parse, or whose <code>hooks</code> have the wrong shape, is left alone, and the command exits 1.</li>
+        <li><code>install</code> runs its three parts in order.</li>
+        <li>A part that fails does not stop the later ones.</li>
+        <li><code>install</code> exits 1 if any part failed.</li>
+        <li><code>--no-protect</code> skips the third part. <code>--dry-run</code> is passed to all three.</li>
+        <li><code>install</code> then reports two things without changing them: each vitest or Playwright config in the repo root that has no gate, and an empty <code>mediate</code> list.</li>
+        <li>None of the three commands commits or stages a file.</li>
+        <li>None of them contacts the scheduler.</li>
+      </ul>
+    </section>
+
+    <section id="sec-spec-constraints">
+      <h3>The spec's global constraints</h3>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+    </section>
+
+    <section id="sec-plan-constraints">
+      <h3>Constraints on this plan's tasks</h3>
+      <ul>
+        <li>Write set. A task creates or modifies only: <code>vitest.config.ts</code>, <code>chreode.config.ts</code>, <code>test/integration/**</code>, <code>test/fixtures/scheduler/**</code>, <code>README.md</code>, <code>docs/scheduler.md</code>, <code>docs/flakes.md</code>, <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code>.</li>
+        <li>No task touches <code>src/**</code>, <code>package.json</code>, <code>tsconfig.json</code>, <code>.claude/**</code> or any other file.</li>
+        <li>A defect found in another unit's code is never patched and never worked around by weakening an assertion. Stop the task and report it: the command run, the output seen, and the spec sentence it contradicts.</li>
+        <li><code>test/integration/signoff.spec.ts</code> and <code>test/integration/reporters.spec.ts</code> are not edited.</li>
+        <li>Commands an implementer may run: <code>npm test</code>, <code>npm run &lt;script&gt;</code>, <code>npm install</code>, <code>npm ci</code>, <code>npx vitest</code>, <code>npx tsc</code>, <code>npx prettier</code>, <code>npx eslint</code>, and git <code>add</code>, <code>commit</code>, <code>status</code>, <code>diff</code>, <code>log</code>, <code>show</code>, <code>rm</code>. Every verification step uses only these.</li>
+        <li>A "pattern check" is not a shell command. It is a search of the named file with the agent's search tool: a ripgrep regular expression, multiline on, where a space in the pattern stands for any run of whitespace (write it as <code>\s+</code>).</li>
+        <li>Commit messages follow Conventional Commits and carry no tool attribution: no <code>Co-Authored-By</code> trailer, no "generated with" footer, no session link.</li>
+        <li>Lanes. Tasks 1 and 10 are built on branch <code>test-scheduler-adoption</code>. Tasks 2 to 5, Task 6 and Tasks 7 to 9 are built in sibling lanes from their own branches' copies of this plan; their text here is not kept current.</li>
+        <li>Each <code>describe</code> block of <code>test/integration/scheduler.spec.ts</code> carries <code>{ timeout: 60_000 }</code>, and <code>chreode.config.ts</code> carries the timing allow entry for that file (Task 1). Nothing else raises a timeout.</li>
+        <li>This unit does not run <code>npm run signoff</code>. That run is made on the integration branch, once this unit has merged, by whoever integrates the package.</li>
+        <li>New test code has no fixed wait. chreode's timing check reads the lines this branch adds to anything under <code>test/</code> and to <code>vitest.config.ts</code> (<code>src/config/types.ts:168-175</code>), and flags <code>sleep(</code>, <code>delay(</code>, <code>wait(&lt;digit&gt;</code>, a <code>setTimeout</code> promise (<code>src/timing/rules.ts:40-48</code>) and any added <code>timeout:</code> setting (<code>src/timing/values.ts:48</code>). Name no helper <code>sleep</code>, <code>delay</code> or <code>wait</code>.</li>
+        <li>The one place a case waits for a duration is the <code>--wait 1s</code> argument of its own case.</li>
+        <li>This checkout is not built before Task 10's no-<code>dist</code> checks. No step of Task 1 runs <code>npm test</code>, <code>npm run build</code> or <code>npm run signoff</code>.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li>A case that fails half way leaves a fixture blocked on a file nobody will create. A person expects no stray <code>node</code> process after a red run. Pinned in Task 2: <code>block.mjs</code> exits when its directory is removed, and a test proves it.</li>
+      <li>The suite runs inside a granted signoff step, inside a job, under <code>CI=true</code> and under <code>CHREODE_NO_SCHEDULER=1</code>. A person expects the end-to-end cases to behave the same in all four. Pinned in Task 2: a test asserts the sandbox environment carries none of the five variables and names its own scheduler directory; Task 10 runs the suite both ways.</li>
+      <li>A typed file that imports <code>dist</code> by a static path breaks <code>npm run typecheck</code> on a fresh checkout. Pinned in Task 1 and Task 5 by a pattern check on <code>vitest.config.ts</code> and <code>test/fixtures/scheduler/gated/vitest.config.ts</code>, and by the no-<code>dist</code> typecheck in Task 1.</li>
+      <li>A stale claim outside the listed passages: a sentence elsewhere in the README or the core spec that still says steps run under one lock. Pinned in Task 7 and Task 9 by must-not-match patterns over the whole file, not only the edited passage.</li>
+      <li><code>chreode scheduler stop</code> returns once it has sent the signal; the scheduler may still be writing its last log record when the case removes the directory. A person expects cleanup never to fail a passing case and never to leave a scheduler behind. No test can force this ordering without a wait. The reviewer reads <code>teardown</code> in Task 2: the stop's exit code is asserted, and the removal uses <code>force</code>. A failure seen here is reported, not patched.</li>
+    </ol>
+  </section>
+
+  <section id="sec-file-structure">
+    <h2>File Structure</h2>
+    <table id="tbl-files">
+      <caption>Files this plan creates or modifies</caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Change</th><th scope="col">Responsibility</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>vitest.config.ts</code></th><td>Modify</td><td>Load the gate from <code>dist</code> when it is built.</td><td>1</td></tr>
+        <tr><th scope="row"><code>chreode.config.ts</code></th><td>Modify</td><td>The <code>mediate</code> list.</td><td>1</td></tr>
+        <tr><th scope="row"><code>test/fixtures/scheduler/block.mjs</code></th><td>Create</td><td>A command that prints <code>ready</code> and blocks until a file appears.</td><td>2</td></tr>
+        <tr><th scope="row"><code>test/fixtures/scheduler/touch.mjs</code></th><td>Create</td><td>A command that records that it ran, and in which process.</td><td>2</td></tr>
+        <tr><th scope="row"><code>test/fixtures/scheduler/once.mjs</code></th><td>Create</td><td>A command that fails the first time and passes after.</td><td>3</td></tr>
+        <tr><th scope="row"><code>test/fixtures/scheduler/gated/vitest.config.ts</code></th><td>Create</td><td>A vitest config with a gate, driven by the end-to-end test.</td><td>5</td></tr>
+        <tr><th scope="row"><code>test/fixtures/scheduler/gated/pass.fixture.ts</code></th><td>Create</td><td>One passing test for the gated config.</td><td>5</td></tr>
+        <tr><th scope="row"><code>test/integration/scheduler.spec.ts</code></th><td>Create, then extend</td><td>The sandbox builder, the event helpers and the fifteen cases of <code>tbl-e2e</code>.</td><td>2, 3, 4, 5</td></tr>
+        <tr><th scope="row"><code>docs/scheduler.md</code></th><td>Create</td><td>The adoption guide.</td><td>6</td></tr>
+        <tr><th scope="row"><code>README.md</code></th><td>Modify</td><td>Command list, "Test queue", config keys, seven passages.</td><td>7</td></tr>
+        <tr><th scope="row"><code>docs/flakes.md</code></th><td>Modify</td><td>The load flake.</td><td>8</td></tr>
+        <tr><th scope="row"><code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code></th><td>Modify</td><td>Eight passages.</td><td>9</td></tr>
+      </tbody>
+    </table>
+    <table id="tbl-task-graph">
+      <caption>What each task shares with the others</caption>
+      <thead><tr><th scope="col">Task</th><th scope="col">Consumes</th><th scope="col">Shares a file with</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">1 chreode gates itself</th><td>none</td><td>none</td></tr>
+        <tr><th scope="row">2 Harness and <code>run</code> cases</th><td>none</td><td>3, 4, 5</td></tr>
+        <tr><th scope="row">3 <code>check</code> cases</th><td>Task 2's helpers</td><td>2, 4, 5</td></tr>
+        <tr><th scope="row">4 Hook and install cases</th><td>Task 2's helpers</td><td>2, 3, 5</td></tr>
+        <tr><th scope="row">5 Gated vitest case</th><td>Task 2's helpers</td><td>2, 3, 4</td></tr>
+        <tr><th scope="row">6 <code>docs/scheduler.md</code></th><td>none</td><td>none</td></tr>
+        <tr><th scope="row">7 <code>README.md</code></th><td>none</td><td>none</td></tr>
+        <tr><th scope="row">8 <code>docs/flakes.md</code></th><td>none</td><td>none</td></tr>
+        <tr><th scope="row">9 The core spec</th><td>none</td><td>none</td></tr>
+        <tr><th scope="row">10 Branch verification</th><td>every task</td><td>none; it writes nothing</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>Tasks 3, 4 and 5 have no interface between them. Each appends one <code>describe</code> block to <code>test/integration/scheduler.spec.ts</code>, the single test file the spec names, so they cannot be built in separate worktrees without a merge of that file.</li>
+      <li>Tasks 7 and 8 link to the path <code>docs/scheduler.md</code>, which Task 6 creates. The link is a fixed path. Neither task reads the guide or depends on its content.</li>
+      <li>Tasks 1, 6, 7, 8 and 9 are independent of each other and of Tasks 2 to 5.</li>
+    </ul>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: chreode gates itself</h2>
+    <p>Implements <code>sec-self</code>, and the timing allow entry of <code>sec-e2e</code>. The checkout stays unbuilt: Task 10 makes the no-<code>dist</code> checks of <code>sec-tests</code> and then the first build.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>vitest.config.ts:1-2</code> (the gate goes between the import and <code>export default</code>)</li>
+      <li>Modify: <code>chreode.config.ts:28-52</code> (add one entry to <code>timing.allow</code>, and <code>mediate</code> beside <code>afterMerge</code>)</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from earlier tasks: none.</li>
+      <li>Relies on other units: <code>src/gate/index.ts</code> exporting <code>gate</code> (contracts stub, client implementation, S7); the <code>mediate</code> key of <code>ChreodeConfig</code> and its validator (contracts, S10); the <code>pretest</code> script that builds <code>dist</code> (contracts, shared-file edits).</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Confirm the checkout has no <code>dist</code>. Do this before any build in this task.
+        <pre><code data-lang="sh">git status --ignored --short -- dist</code></pre>
+        Expected: no output. If it prints <code>!! dist/</code>, stop and report: the allowed commands cannot remove an ignored directory, and the no-<code>dist</code> checks need a checkout that has never been built.
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Put the gate in <code>vitest.config.ts</code>, exactly as below, between the existing import and the existing <code>export default defineConfig(...)</code>. The <code>defineConfig</code> call does not change.
+        <pre><code data-lang="ts">import { existsSync } from 'node:fs';
+import { defineConfig } from 'vitest/config';
+
+const built = new URL('./dist/gate/index.js', import.meta.url);
+if (existsSync(built)) {
+  const { gate } = (await import(built.href)) as typeof import('./src/gate/index.js');
+  gate({ label: 'test' });
+}</code></pre>
+        Do not wrap the import in <code>try</code>: only a missing file is passed over, and a built gate that fails to load must stop the run with its error.
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Add the <code>mediate</code> list to <code>chreode.config.ts</code>, after <code>afterMerge</code>. No step gains <code>holds</code>.
+        <pre><code data-lang="ts">  // tsc is not mediated here: its script cannot be wrapped while chreode is not installed in
+  // its own node_modules, and a redirect to an unwrapped script would mislead.
+  mediate: [{ match: 'vitest', use: 'npm test' }]</code></pre>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Add the timing allow entry to <code>chreode.config.ts</code>, as the last entry of <code>timing.allow</code>, exactly as below. It names this one file and this one rule.
+        <pre><code data-lang="ts">      {
+        path: 'test/integration/scheduler.spec.ts',
+        rule: 'timeout-raise',
+        reason: 'end-to-end cases start real scheduler, job runner and watcher processes'
+      }</code></pre>
+      </li>
+      <li id="t1-s5"><input type="checkbox"> Type-check with no <code>dist</code>.
+        <pre><code data-lang="sh">npm run typecheck</code></pre>
+        Expected: exit code 0 and no diagnostic. A diagnostic that names a path under <code>dist</code> means the type was taken from the wrong place. A diagnostic on the <code>mediate</code> key or on <code>./src/gate/index.js</code> is another unit's defect: stop and report it.
+      </li>
+      <li id="t1-s6"><input type="checkbox"> Lint with no <code>dist</code>.
+        <pre><code data-lang="sh">npm run lint</code></pre>
+        Expected: exit code 0.
+      </li>
+      <li id="t1-s7"><input type="checkbox"> Run vitest directly with no <code>dist</code>.
+        <pre><code data-lang="sh">npx vitest run</code></pre>
+        Expected: vitest prints its <code>Test Files</code> summary line; the output has no config-load error and no mention of <code>dist/gate</code>. The gate is not loaded, so no <code>[chreode]</code> wait line is printed. A test file that needs the built CLI may fail for want of it; record which files fail and why, and report any failure that has another cause. This step checks that the config loads and the run starts.
+      </li>
+      <li id="t1-s8"><input type="checkbox"> Pattern check, <code>vitest.config.ts</code>:
+        <pre><code data-lang="text">must      new URL\('\./dist/gate/index\.js', import\.meta\.url\)
+must      typeof import\('\./src/gate/index\.js'\)
+must      gate\(\{ label: 'test' \}\)
+must not  from '[^']*dist/
+must not  try \{</code></pre>
+      </li>
+      <li id="t1-s9"><input type="checkbox"> Confirm the write set and that nothing was built.
+        <pre><code data-lang="sh">git status --short
+git status --ignored --short -- dist</code></pre>
+        Expected: the first prints exactly <code>M chreode.config.ts</code> and <code>M vitest.config.ts</code>; the second prints nothing. No <code>.claude/settings.json</code> is created.
+      </li>
+      <li id="t1-s10"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add vitest.config.ts chreode.config.ts
+git commit -m "feat(scheduler): gate chreode's own test runs and mediate vitest"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: End-to-end harness and the run cases</h2>
+    <p>Implements the bullets of <code>sec-e2e</code> and seven rows of <code>tbl-e2e</code>: two <code>run</code> jobs; two <code>run</code> jobs with the same <code>--holds</code>; a killed watcher; a cancelled waiting job; <code>--wait 1s</code> on a blocked job; <code>CHREODE_NO_SCHEDULER=1</code>; <code>scheduler report</code>.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>test/fixtures/scheduler/block.mjs</code></li>
+      <li>Create: <code>test/fixtures/scheduler/touch.mjs</code></li>
+      <li>Create: <code>test/integration/scheduler.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from earlier tasks: none.</li>
+      <li>Relies on other units: <code>chreode run</code>, its job and its watcher (commands, jobs); <code>status --json</code> (status); <code>wait</code>, <code>cancel</code> (jobs); <code>scheduler stop</code> (client); <code>scheduler report --json</code> and the log files (log); admission, <code>holds</code> and the release record (daemon); <code>fit-fifo</code> (policy); serial fallback (client).</li>
+      <li>Produces, for Tasks 3, 4 and 5, all in <code>test/integration/scheduler.spec.ts</code>: the constants and helpers below.</li>
+    </ul>
+    <pre><code data-lang="ts">const ROOT: string; // the repo root, as test/integration/signoff.spec.ts:17
+const CLI: string; // join(ROOT, 'dist/cli.js')
+const FIX: string; // join(ROOT, 'test/fixtures/scheduler')
+const BLOCK: string; // join(FIX, 'block.mjs')
+const TOUCH: string; // join(FIX, 'touch.mjs')
+const STRIPPED: readonly string[]; // the five names sec-e2e lists
+const POLICY: string; // the policy.json of sec-e2e, character for character, with a final newline
+
+interface Sandbox {
+  sched: string; // CHREODE_SCHEDULER_DIR
+  dir: string; // holds origin.git, work and the case's marker files
+  work: string; // the sandbox checkout, on branch `feature`, one commit ahead of origin/main
+  head: string;
+  ranLog: string;
+  env: NodeJS.ProcessEnv;
+  path(name: string): string; // join(dir, name)
+}
+interface Done {
+  status: number | null;
+  pid: number;
+  stdout: string;
+  stderr: string;
+  out: string; // stdout followed by stderr
+}
+interface Running {
+  child: ChildProcess;
+  exit: Promise&lt;number | null&gt;;
+  text(stream: 'stdout' | 'stderr'): string; // everything the stream has carried so far
+  line(stream: 'stdout' | 'stderr', pattern: RegExp): Promise&lt;RegExpMatchArray&gt;;
+}
+type Rec&lt;T extends LogRecord['type']&gt; = Extract&lt;LogRecord, { type: T }&gt;;
+
+function cleanEnv(): NodeJS.ProcessEnv;
+function setup(stepRun?: string): Sandbox;
+function teardown(sb: Sandbox): Done;
+function cli(sb: Sandbox, args: string[], extraEnv?: NodeJS.ProcessEnv, input?: string): Done;
+function start(sb: Sandbox, args: string[], extraEnv?: NodeJS.ProcessEnv): Running;
+function watchChild(child: ChildProcess): Running;
+function status(sb: Sandbox): SchedulerStatus;
+function logRecords(sb: Sandbox): LogRecord[];
+function logged(sb: Sandbox, enough: (records: LogRecord[]) =&gt; boolean): Promise&lt;LogRecord[]&gt;;
+function ofType&lt;T extends LogRecord['type']&gt;(records: LogRecord[], type: T): Rec&lt;T&gt;[];</code></pre>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Build, so <code>dist/cli.js</code> exists for the cases.
+        <pre><code data-lang="sh">npm run build</code></pre>
+        Expected: exit code 0.
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Write <code>test/fixtures/scheduler/block.mjs</code>. Usage: <code>node block.mjs &lt;release-path&gt; [exit-code]</code>.
+        <ul>
+          <li>It watches the directory of <code>release-path</code> with <code>fs.watch</code>, then prints the one line <code>ready</code> on stdout.</li>
+          <li>When <code>release-path</code> exists, at the start or after any watch event, it exits with <code>exit-code</code>, default 0.</li>
+          <li>When the directory itself no longer exists, it exits 1.</li>
+          <li>It uses no timer of any kind. (Builder's call: a directory watch is an event, and it is what lets the fixture end when a failed case removes its directory.)</li>
+        </ul>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Write <code>test/fixtures/scheduler/touch.mjs</code>. Usage: <code>node touch.mjs &lt;path&gt;</code>. It writes the JSON object below to <code>path</code> and exits 0.
+        <pre><code data-lang="ts">{ pid: process.pid, ppid: process.ppid, lock: existsSync(process.env.LOCK_PROBE ?? '') }</code></pre>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> Write the head of <code>test/integration/scheduler.spec.ts</code>: the imports, the constants and the helpers of the Interfaces block. The rules for each:
+        <ul>
+          <li><code>cleanEnv</code> copies <code>process.env</code> without any key that starts with <code>CHREODE_</code>, <code>GIT_</code> or <code>VITEST</code>. The first two are <code>signoff.spec.ts:91-97</code>; the third is <code>reporters.spec.ts:13-19</code>. This removes all five names of <code>STRIPPED</code>.</li>
+          <li><code>POLICY</code> is the JSON of <code>sec-e2e</code>, copied character for character.</li>
+          <li><code>setup</code> makes <code>sched</code> with <code>mkdtempSync(join(tmpdir(), 'chs-'))</code>, asserts <code>expect(Buffer.byteLength(join(sched, 'sock'))).toBeLessThan(100)</code>, and writes <code>POLICY</code> to <code>&lt;sched&gt;/policy.json</code>.</li>
+          <li><code>setup</code> makes <code>dir</code> with <code>mkdtempSync(join(tmpdir(), 'chreode-it-'))</code> and builds the repo as <code>signoff.spec.ts:126-143</code> does: a bare <code>origin.git</code> on <code>main</code>, a <code>work</code> checkout with <code>initRepo</code>, an initial commit pushed to <code>origin main</code>, then branch <code>feature</code>. It needs no <code>gh</code> shim and no <code>bin</code> directory.</li>
+          <li>The initial commit holds <code>chreode.config.ts</code> (below), <code>package.json</code> (below), <code>src/a.ts</code> and a <code>.gitignore</code> with the line <code>.chreode/</code>.</li>
+          <li>On <code>feature</code>, <code>setup</code> commits <code>src/b.ts</code> with the message <code>feat: b</code>, and gives that commit as <code>head</code>.</li>
+          <li><code>stepRun</code> defaults to <code>echo unit &gt;&gt; "$RAN_LOG"</code>.</li>
+          <li><code>env</code> is <code>cleanEnv()</code> plus <code>CHREODE_SCHEDULER_DIR</code> (<code>sched</code>), <code>RAN_LOG</code> (<code>ranLog</code>, a path in <code>dir</code>), <code>FIXTURES</code> (<code>FIX</code>) and <code>CHREODE_CLI</code> (<code>CLI</code>).</li>
+          <li><code>cli</code> runs <code>spawnSync(process.execPath, [CLI, ...args])</code> in <code>work</code> with <code>env</code> and <code>extraEnv</code>, <code>encoding: 'utf8'</code>, and <code>input</code> on stdin when given.</li>
+          <li><code>start</code> runs <code>spawn(process.execPath, [CLI, ...args])</code> in <code>work</code> with stdio <code>['ignore', 'pipe', 'pipe']</code>, and returns <code>watchChild</code> of it.</li>
+          <li><code>Running.line</code> resolves with the first match of <code>pattern</code> in everything the stream has carried so far, checking again on each <code>data</code> event. It rejects, quoting both streams, when the process closes with no match.</li>
+          <li><code>Running.exit</code> resolves with the exit code on <code>close</code>.</li>
+          <li><code>status</code> returns <code>JSON.parse(cli(sb, ['status', '--json']).stdout)</code>.</li>
+          <li><code>logRecords</code> reads every <code>&lt;sched&gt;/log/*.jsonl</code> in name order, one JSON record per line. A missing directory gives an empty array.</li>
+          <li><code>logged</code> resolves with <code>logRecords(sb)</code> as soon as <code>enough</code> accepts it. It checks once at the start, then on every event of <code>fs.watch(sb.sched, { recursive: true })</code>, and closes the watcher when it resolves. (Builder's call: the scheduler writes a release record on its own schedule, and a watch is the only event a test can see for it.)</li>
+          <li><code>teardown</code> runs <code>cli(sb, ['scheduler', 'stop'])</code>, then removes <code>sb.sched</code> and <code>sb.dir</code> with <code>rmSync(..., { recursive: true, force: true })</code>, and returns the stop's result.</li>
+          <li>The types <code>SchedulerStatus</code> and <code>LogRecord</code> are type-only imports from <code>../../src/scheduler/contract/index.js</code>; <code>JobRecord</code> and <code>RunReport</code> from <code>../../src/index.js</code>.</li>
+        </ul>
+        <pre><code data-lang="ts">const config = (stepRun: string) =&gt; `export default {
+  rules: [{ match: 'src/**', triggers: ['unit'] }],
+  steps: [{ label: 'unit', run: ${JSON.stringify(stepRun)}, when: ['unit'] }],
+  mediate: [{ match: 'vitest', use: 'npm test' }],
+  flakes: {}
+};
+`;
+
+const PACKAGE = `{
+  "name": "sandbox",
+  "private": true,
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc -p ."
+  }
+}
+`;</code></pre>
+        <aside data-kind="question"><strong>Question</strong> The <code>describe</code> blocks in this plan carry no timeout. vitest's default limit for a test is five seconds, and each case starts several real processes. The spec forbids raising a timeout, and the timing check flags any added <code>timeout:</code> line; the two existing integration suites set one (<code>{ timeout: 60_000 }</code> at <code>signoff.spec.ts:201</code>, <code>{ timeout: 120_000 }</code> at <code>reporters.spec.ts:35</code>). The specs do not say which holds here. Write the blocks as given. If a case passes its assertions but exceeds five seconds, stop and report the measured time; do not add a timeout and do not add a <code>timing.allow</code> entry. See open question 1.</aside>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Write the first two tests.
+        <pre><code data-lang="ts">describe('chreode scheduler, end to end: run jobs', () =&gt; {
+  let sb: Sandbox;
+  afterEach(() =&gt; {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+
+  it('each case gets a short scheduler directory, the policy file and a stripped environment', () =&gt; {
+    sb = setup();
+    expect(dirname(sb.sched)).toBe(tmpdir());
+    expect(Buffer.byteLength(join(sb.sched, 'sock'))).toBeLessThan(100);
+    expect(readFileSync(join(sb.sched, 'policy.json'), 'utf8')).toBe(POLICY);
+    expect(sb.env.CHREODE_SCHEDULER_DIR).toBe(sb.sched);
+    for (const name of STRIPPED) expect(sb.env[name]).toBeUndefined();
+  });
+
+  it('a blocked fixture exits when its directory is removed', async () =&gt; {
+    sb = setup();
+    const gone = mkdtempSync(join(tmpdir(), 'chs-'));
+    const fixture = watchChild(
+      spawn(process.execPath, [BLOCK, join(gone, 'release')], { stdio: ['ignore', 'pipe', 'pipe'] })
+    );
+    await fixture.line('stdout', /^ready$/m);
+    rmSync(gone, { recursive: true, force: true });
+    expect(await fixture.exit).toBe(1);
+  });
+});</code></pre>
+      </li>
+      <li id="t2-s6"><input type="checkbox"> Run them.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts</code></pre>
+        Expected: 2 passed. The first ends with <code>scheduler stop</code> finding no scheduler, which exits 0.
+      </li>
+      <li id="t2-s7"><input type="checkbox"> Add the case "Two <code>run</code> jobs" inside the same <code>describe</code>.
+        <pre><code data-lang="ts">it('two run jobs are running at once, and their release records say they co-ran', async () =&gt; {
+  sb = setup();
+  const a = start(sb, ['run', '--label', 'a', '--', 'node', BLOCK, sb.path('release-a')]);
+  const b = start(sb, ['run', '--label', 'b', '--', 'node', BLOCK, sb.path('release-b')]);
+  await a.line('stdout', /^ready$/m);
+  await b.line('stdout', /^ready$/m);
+
+  const st = status(sb);
+  expect(st.running.map((r) =&gt; r.unit.key.label).sort()).toEqual(['a', 'b']);
+  expect(st.running.map((r) =&gt; r.origin)).toEqual(['run', 'run']);
+  for (const r of st.running) expect(r.jobId).toMatch(/^[0-9a-f]{8}$/);
+  expect(st.waiting).toEqual([]);
+
+  writeFileSync(sb.path('release-a'), '');
+  writeFileSync(sb.path('release-b'), '');
+  expect(await a.exit).toBe(0);
+  expect(await b.exit).toBe(0);
+
+  const records = await logged(sb, (rs) =&gt; ofType(rs, 'release').length &gt;= 2);
+  const releases = ofType(records, 'release');
+  expect(releases.map((r) =&gt; r.coRan)).toEqual([true, true]);
+  expect(releases.flatMap((r) =&gt; r.coRanWith.map((k) =&gt; k.label)).sort()).toEqual(['a', 'b']);
+});</code></pre>
+      </li>
+      <li id="t2-s8"><input type="checkbox"> Add the case "Two <code>run</code> jobs with the same <code>--holds</code>". The wait line is the session's <code>[chreode] &lt;unit label&gt;: &lt;wait sentence&gt;</code> with the <code>holds</code> sentence of S6; the repo name at its end is not asserted.
+        <pre><code data-lang="ts">it('a run job waits with a holds reason until the job holding the resource ends', async () =&gt; {
+  sb = setup();
+  const hold = ['--holds', 'port:4173'];
+  const a = start(sb, ['run', '--label', 'a', ...hold, '--', 'node', BLOCK, sb.path('release-a')]);
+  await a.line('stdout', /^ready$/m);
+  const b = start(sb, ['run', '--label', 'b', ...hold, '--', 'node', BLOCK, sb.path('release-b')]);
+  await b.line('stdout', /^\[chreode\] b: waiting for port:4173, held by a in /m);
+
+  const st = status(sb);
+  expect(st.running.map((r) =&gt; r.unit.key.label)).toEqual(['a']);
+  expect(st.waiting).toHaveLength(1);
+  expect(st.waiting[0]).toMatchObject({
+    origin: 'run',
+    unit: { key: { label: 'b' }, holds: ['port:4173'] },
+    reason: { kind: 'holds', resource: 'port:4173', heldBy: { label: 'a' } }
+  });
+
+  writeFileSync(sb.path('release-a'), '');
+  expect(await a.exit).toBe(0);
+  await b.line('stdout', /^ready$/m);
+  writeFileSync(sb.path('release-b'), '');
+  expect(await b.exit).toBe(0);
+
+  const records = await logged(sb, (rs) =&gt; ofType(rs, 'release').length &gt;= 2);
+  expect(ofType(records, 'release').map((r) =&gt; r.coRan)).toEqual([false, false]);
+});</code></pre>
+      </li>
+      <li id="t2-s9"><input type="checkbox"> Add the case "A killed watcher". The id comes from the submit line of <code>submitAndWatch</code>.
+        <pre><code data-lang="ts">it('a job outlives its killed watcher, and wait returns its output and exit code', async () =&gt; {
+  sb = setup();
+  const w = start(sb, ['run', '--label', 'w', '--', 'node', BLOCK, sb.path('release'), '3']);
+  const [, id] = await w.line('stderr', /^\[chreode\] job ([0-9a-f]{8}) submitted; /m);
+  await w.line('stdout', /^ready$/m);
+  w.child.kill('SIGKILL');
+  await w.exit;
+
+  writeFileSync(sb.path('release'), '');
+  const result = cli(sb, ['wait', id!]);
+  expect(result.status, result.out).toBe(3);
+  expect(result.stdout).toMatch(/^ready$/m);
+
+  const again = cli(sb, ['wait', id!, '--json']);
+  expect(again.status, again.out).toBe(3);
+  expect(JSON.parse(again.stdout) as JobRecord).toMatchObject({
+    id,
+    kind: 'run',
+    state: 'failed',
+    exitCode: 3
+  });
+});</code></pre>
+      </li>
+      <li id="t2-s10"><input type="checkbox"> Add the case "A cancelled waiting job". The text <code>cancel</code> prints is not fixed by the jobs spec beyond "the job's state", so only the word is asserted.
+        <pre><code data-lang="ts">it('cancel ends a job blocked by holds as cancelled, and its command never runs', async () =&gt; {
+  sb = setup();
+  const hold = ['--holds', 'port:4173'];
+  const a = start(sb, ['run', '--label', 'a', ...hold, '--', 'node', BLOCK, sb.path('release-a')]);
+  await a.line('stdout', /^ready$/m);
+  const b = start(sb, ['run', '--label', 'b', ...hold, '--', 'node', TOUCH, sb.path('touched')]);
+  const [, id] = await b.line('stderr', /^\[chreode\] job ([0-9a-f]{8}) submitted; /m);
+  await b.line('stdout', /^\[chreode\] b: waiting for port:4173, held by a in /m);
+
+  const cancelled = cli(sb, ['cancel', id!]);
+  expect(cancelled.status, cancelled.out).toBe(0);
+  expect(cancelled.out).toContain('cancelled');
+  expect(await b.exit).toBe(130);
+
+  const record = cli(sb, ['wait', id!, '--json']);
+  expect(record.status, record.out).toBe(130);
+  expect(JSON.parse(record.stdout) as JobRecord).toMatchObject({ id, state: 'cancelled', exitCode: 130 });
+  expect(existsSync(sb.path('touched'))).toBe(false);
+
+  writeFileSync(sb.path('release-a'), '');
+  expect(await a.exit).toBe(0);
+});</code></pre>
+      </li>
+      <li id="t2-s11"><input type="checkbox"> Add the case "<code>--wait 1s</code> on a blocked job". This is the one duration in the file. The two lines are <code>pendingMessage</code> of the jobs spec; after one second the job may still be <code>queued</code> with nothing after the state, so the tail of the first line is not asserted.
+        <pre><code data-lang="ts">it('--wait 1s on a blocked job exits 75 with the pending message', async () =&gt; {
+  sb = setup();
+  const hold = ['--holds', 'port:4173'];
+  const a = start(sb, ['run', '--label', 'a', ...hold, '--', 'node', BLOCK, sb.path('release-a')]);
+  await a.line('stdout', /^ready$/m);
+
+  const b = cli(sb, ['run', '--wait', '1s', '--label', 'b', ...hold, '--', 'node', TOUCH, sb.path('touched')]);
+  expect(b.status, b.out).toBe(75);
+  const pending = /^\[chreode\] job ([0-9a-f]{8}) \(run\) is still (queued|running)/m.exec(b.stderr);
+  expect(pending, b.stderr).not.toBeNull();
+  const id = pending![1]!;
+  expect(b.stderr).toContain(`[chreode] to keep waiting: npx chreode wait ${id}`);
+  expect(existsSync(sb.path('touched'))).toBe(false);
+
+  expect(cli(sb, ['cancel', id]).status).toBe(0);
+  writeFileSync(sb.path('release-a'), '');
+  expect(await a.exit).toBe(0);
+});</code></pre>
+      </li>
+      <li id="t2-s12"><input type="checkbox"> Add the case "<code>CHREODE_NO_SCHEDULER=1</code>, set by this case alone". "Own process" is shown by the command's parent being the CLI process itself; "under the lock" by the lock directory of <code>proper-lockfile</code>, <code>&lt;leaderLock&gt;.lock</code> (<code>src/lock/machine-lock.ts:82</code>), existing while the command runs. With <code>CHREODE_SCHEDULER_DIR</code> set, <code>leaderLock</code> is <code>&lt;dir&gt;/leader.lock</code> (S11).
+        <pre><code data-lang="ts">it('CHREODE_NO_SCHEDULER=1 runs the command in its own process under the lock', () =&gt; {
+  sb = setup();
+  const r = cli(sb, ['run', '--', 'node', TOUCH, sb.path('touched')], {
+    CHREODE_NO_SCHEDULER: '1',
+    LOCK_PROBE: join(sb.sched, 'leader.lock.lock')
+  });
+  expect(r.status, r.out).toBe(0);
+  expect(r.out).not.toContain('submitted');
+  const ran = JSON.parse(readFileSync(sb.path('touched'), 'utf8')) as { ppid: number; lock: boolean };
+  expect(ran.ppid).toBe(r.pid);
+  expect(ran.lock).toBe(true);
+  expect(existsSync(join(sb.sched, 'jobs'))).toBe(false);
+  expect(existsSync(join(sb.sched, 'sock'))).toBe(false);
+  expect(existsSync(join(sb.sched, 'log'))).toBe(false);
+  expect(existsSync(join(sb.sched, 'daemon.log'))).toBe(false);
+});</code></pre>
+      </li>
+      <li id="t2-s13"><input type="checkbox"> Add the case "<code>scheduler report</code>". The text form of the report is not fixed by the log spec, so the JSON form is read.
+        <pre><code data-lang="ts">it('scheduler report counts the units of two run jobs', async () =&gt; {
+  sb = setup();
+  expect(cli(sb, ['run', '--', 'node', TOUCH, sb.path('one')]).status).toBe(0);
+  expect(cli(sb, ['run', '--', 'node', TOUCH, sb.path('two')]).status).toBe(0);
+  await logged(sb, (rs) =&gt; ofType(rs, 'release').length &gt;= 2);
+
+  const r = cli(sb, ['scheduler', 'report', '--json']);
+  expect(r.status, r.out).toBe(0);
+  expect((JSON.parse(r.stdout) as { units: number }).units).toBeGreaterThan(0);
+});</code></pre>
+      </li>
+      <li id="t2-s14"><input type="checkbox"> Run the file.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts</code></pre>
+        Expected: 9 passed. A case that fails because a command, a line, a field or an exit code differs from its sibling spec is another unit's defect: stop and report it with the output. Do not change the assertion.
+      </li>
+      <li id="t2-s15"><input type="checkbox"> Check style and types.
+        <pre><code data-lang="sh">npx prettier --check test/integration/scheduler.spec.ts test/fixtures/scheduler
+npx eslint test/integration/scheduler.spec.ts test/fixtures/scheduler
+npm run typecheck</code></pre>
+        Expected: each exits 0.
+      </li>
+      <li id="t2-s16"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add test/integration/scheduler.spec.ts test/fixtures/scheduler/block.mjs test/fixtures/scheduler/touch.mjs
+git commit -m "test(scheduler): end-to-end harness and run job cases"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: End-to-end check cases</h2>
+    <p>Implements four rows of <code>tbl-e2e</code>: <code>check</code> failing in company; <code>check</code> twice; the same <code>check</code> twice at once; a nested call.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>test/fixtures/scheduler/once.mjs</code></li>
+      <li>Modify: <code>test/integration/scheduler.spec.ts</code> (append one <code>describe</code> block)</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from Task 2: <code>BLOCK</code>, <code>TOUCH</code>, <code>FIX</code>, <code>Sandbox</code>, <code>setup(stepRun)</code>, <code>teardown</code>, <code>cli</code>, <code>start</code>, <code>logRecords</code>, <code>ofType</code>, and the sandbox environment's <code>RAN_LOG</code>, <code>FIXTURES</code> and <code>CHREODE_CLI</code>.</li>
+      <li>Relies on other units: <code>chreode check</code>, its check note and <code>--json</code> report (commands); the rerun-alone rule and the step flake event (runner); joining (jobs); the inherited session inside a grant (client, commands); the <code>enqueue</code> log record (daemon, log).</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write <code>test/fixtures/scheduler/once.mjs</code>. Usage: <code>node once.mjs &lt;marker&gt;</code>. When <code>marker</code> does not exist it creates it, prints <code>first attempt fails on purpose</code> on stdout and exits 1. When it exists it exits 0. The marker lives outside the sandbox checkout, so the working tree stays clean.</li>
+      <li id="t3-s2"><input type="checkbox"> Append the <code>describe</code> block with the case "<code>check</code> failing in company". The first attempt fails while the <code>company</code> job holds a grant, so the release says it co-ran. The rerun waits for the machine to empty, and the test empties it only after it has seen the rerun announced. The three lines are those of the runner spec, <code>sec-rerun</code>; the event is that of <code>sec-flake</code>.
+        <pre><code data-lang="ts">describe('chreode scheduler, end to end: check', () =&gt; {
+  let sb: Sandbox;
+  afterEach(() =&gt; {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+  const ONCE = join(FIX, 'once.mjs');
+  const ran = () =&gt; readFileSync(sb.ranLog, 'utf8').split('\n').filter(Boolean);
+  const checkNote = () =&gt;
+    execFileSync('git', ['notes', '--ref=chreode-check', 'show', sb.head], {
+      cwd: sb.work,
+      env: cleanEnv(),
+      encoding: 'utf8'
+    }).trim();
+
+  it('a step that fails in company is rerun alone, passes, and leaves a flake event', async () =&gt; {
+    sb = setup('node "$FIXTURES/once.mjs" "$MARKER"');
+    const company = start(sb, ['run', '--label', 'company', '--', 'node', BLOCK, sb.path('release')]);
+    await company.line('stdout', /^ready$/m);
+
+    const check = start(sb, ['check', '--json'], { MARKER: sb.path('marker') });
+    await check.line('stderr', /^\[chreode\] unit failed while other work was running; rerunning it alone$/m);
+    writeFileSync(sb.path('release'), '');
+    expect(await company.exit).toBe(0);
+    expect(await check.exit).toBe(0);
+    await check.line('stderr', /^\[chreode\] unit passed alone: recorded as a flake$/m);
+
+    const report = JSON.parse(check.text('stdout')) as RunReport;
+    expect(report.exitCode).toBe(0);
+    expect(report.steps).toHaveLength(1);
+    expect(report.steps[0]).toMatchObject({
+      label: 'unit',
+      outcome: 'passed-on-rerun',
+      exitCode: 1,
+      rerun: { passed: true, exitCode: 0 }
+    });
+
+    const events = readFileSync(join(sb.work, '.chreode/flakes.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) =&gt; JSON.parse(l) as Record&lt;string, unknown&gt;);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: 'load',
+      runner: 'step',
+      project: '',
+      file: 'unit',
+      title: 'failed under load, passed alone',
+      firstAttemptError: 'exit code 1'
+    });
+  });
+});</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Run it.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts -t "fails in company"</code></pre>
+        Expected: 1 passed.
+      </li>
+      <li id="t3-s4"><input type="checkbox"> Add the case "<code>check</code> twice". The commands spec says the second run prints that there is nothing to check but does not give the line, so the case asserts what the run did, not what it said.
+        <pre><code data-lang="ts">it('a second check finds the check note and has nothing to do', () =&gt; {
+  sb = setup();
+  const first = cli(sb, ['check', '--json']);
+  expect(first.status, first.out).toBe(0);
+  expect((JSON.parse(first.stdout) as RunReport).steps.map((s) =&gt; s.label)).toEqual(['unit']);
+  expect(ran()).toEqual(['unit']);
+  expect(checkNote()).toBe('unit');
+
+  const second = cli(sb, ['check', '--json']);
+  expect(second.status, second.out).toBe(0);
+  expect(JSON.parse(second.stdout) as RunReport).toEqual({ exitCode: 0, steps: [] });
+  expect(ran()).toEqual(['unit']);
+});</code></pre>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> Add the case "The same <code>check</code> twice at once". The two lines are those of <code>submitAndWatch</code> in the commands spec.
+        <pre><code data-lang="ts">it('the same check started twice at once joins the first job', async () =&gt; {
+  sb = setup('echo unit &gt;&gt; "$RAN_LOG" &amp;&amp; node "$FIXTURES/block.mjs" "$RELEASE"');
+  const env = { RELEASE: sb.path('release') };
+  const first = start(sb, ['check'], env);
+  const [, id] = await first.line('stderr', /^\[chreode\] job ([0-9a-f]{8}) submitted; /m);
+  await first.line('stdout', /^ready$/m);
+
+  const second = start(sb, ['check'], env);
+  const [, joined] = await second.line('stderr', /^\[chreode\] joined job ([0-9a-f]{8}), already (queued|running)$/m);
+  expect(joined).toBe(id);
+
+  writeFileSync(sb.path('release'), '');
+  expect(await first.exit).toBe(0);
+  expect(await second.exit).toBe(0);
+  expect(ran()).toEqual(['unit']);
+  const jobs = JSON.parse(cli(sb, ['jobs', '--all', '--json']).stdout) as JobRecord[];
+  expect(jobs.map((j) =&gt; j.id)).toEqual([id]);
+});</code></pre>
+      </li>
+      <li id="t3-s6"><input type="checkbox"> Add the case "A nested call". The step runs <code>chreode run</code> with <code>CHREODE_GRANT</code> already set, so it must run in place: one request in the log, one job in the store.
+        <pre><code data-lang="ts">it('a step that runs chreode run inside its grant adds no second request', () =&gt; {
+  sb = setup('node "$CHREODE_CLI" run -- node "$FIXTURES/touch.mjs" "$TOUCHED"');
+  const r = cli(sb, ['check'], { TOUCHED: sb.path('touched') });
+  expect(r.status, r.out).toBe(0);
+  expect(existsSync(sb.path('touched'))).toBe(true);
+
+  const enqueued = ofType(logRecords(sb), 'enqueue');
+  expect(enqueued).toHaveLength(1);
+  expect(enqueued[0]!.request.origin).toBe('check');
+  expect(enqueued[0]!.request.units.map((u) =&gt; u.key.label)).toEqual(['unit']);
+  const jobs = JSON.parse(cli(sb, ['jobs', '--all', '--json']).stdout) as JobRecord[];
+  expect(jobs.map((j) =&gt; j.kind)).toEqual(['check']);
+});</code></pre>
+      </li>
+      <li id="t3-s7"><input type="checkbox"> Run the file.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts</code></pre>
+        Expected: every test in the file passes, the four of this task among them. A mismatch with a sibling spec is another unit's defect: stop and report it.
+      </li>
+      <li id="t3-s8"><input type="checkbox"> Check style and types.
+        <pre><code data-lang="sh">npx prettier --check test/integration/scheduler.spec.ts test/fixtures/scheduler
+npx eslint test/integration/scheduler.spec.ts test/fixtures/scheduler
+npm run typecheck</code></pre>
+        Expected: each exits 0.
+      </li>
+      <li id="t3-s9"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add test/integration/scheduler.spec.ts test/fixtures/scheduler/once.mjs
+git commit -m "test(scheduler): end-to-end check, rerun, join and nested cases"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: End-to-end hook and install cases</h2>
+    <p>Implements three rows of <code>tbl-e2e</code>: <code>chreode hook</code> in the sandbox repo; <code>chreode hook</code> with <code>SessionStart</code> input; <code>chreode install --no-protect</code> in the sandbox repo.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>test/integration/scheduler.spec.ts</code> (append one <code>describe</code> block)</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from Task 2: <code>Sandbox</code>, <code>setup</code>, <code>teardown</code>, <code>cli</code> with its <code>input</code> parameter, and the sandbox's <code>chreode.config.ts</code> (<code>mediate</code> of <code>vitest</code> to <code>npm test</code>) and <code>package.json</code> (<code>PACKAGE</code>).</li>
+      <li>Relies on other units: <code>chreode hook</code> and its JSON (hook, S12); <code>chreode install</code>, <code>wrap-scripts</code> and <code>hook install</code> (install, S15).</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Append the <code>describe</code> block with the hook cases. The denial object and its reason are those of the hook spec, <code>sec-io</code> and <code>sec-decide</code>, filled from the sandbox's entry. The context lines are those of <code>sec-context</code>.
+        <pre><code data-lang="ts">describe('chreode scheduler, end to end: hook and install', () =&gt; {
+  let sb: Sandbox;
+  afterEach(() =&gt; {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+  const bash = (command: string) =&gt;
+    JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+
+  it('hook denies a mediated command and says nothing for an unmediated one', () =&gt; {
+    sb = setup();
+    const denied = cli(sb, ['hook'], {}, bash('npx vitest run src/a.spec.ts'));
+    expect(denied.status, denied.out).toBe(0);
+    expect(JSON.parse(denied.stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: '[chreode] `vitest` runs through the test queue here. Use: npm test'
+      }
+    });
+
+    const allowed = cli(sb, ['hook'], {}, bash('git status'));
+    expect(allowed.status, allowed.out).toBe(0);
+    expect(allowed.stdout).toBe('');
+  });
+
+  it('hook answers SessionStart with context naming the mediated command and its replacement', () =&gt; {
+    sb = setup();
+    const r = cli(sb, ['hook'], {}, JSON.stringify({ hook_event_name: 'SessionStart' }));
+    expect(r.status, r.out).toBe(0);
+    const answer = JSON.parse(r.stdout) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
+    expect(answer.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(answer.hookSpecificOutput.additionalContext.split('\n')).toEqual([
+      "[chreode] Heavy commands in this repo run through chreode's test queue, so the machine is not overloaded.",
+      'Instead of `vitest`, use: npm test',
+      'For any other heavy command, use: npx chreode run -- &lt;command&gt;',
+      'To run the steps your changes need without pushing, use: npx chreode check',
+      'These behave like any command: the output is printed as it arrives, and the exit status is the result.',
+      'Do not tee or redirect the output to keep it. chreode stores it, and `npx chreode wait &lt;job&gt;` prints it again.',
+      'If a run says its result is pending, it names a `chreode wait &lt;job&gt;` command. Run that to get the result.'
+    ]);
+  });
+});</code></pre>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run them.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts -t "hook"</code></pre>
+        Expected: 2 passed.
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Add the install case. <code>HOOK_SETTINGS</code> is the settings object of <code>sec-guide</code>, which is also the result of <code>planHookInstall</code> on an empty object (install spec, <code>sec-hook-install</code>). The printed lines are those of <code>sec-wrap-command</code>, <code>sec-hook-install</code> and <code>sec-install-command</code>; the install spec does not say which stream carries them, so <code>out</code> is searched.
+        <pre><code data-lang="ts">const HOOK = { type: 'command', command: 'npx --no-install chreode hook' };
+const HOOK_SETTINGS = {
+  hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [HOOK] }],
+    SessionStart: [{ hooks: [HOOK] }],
+    SubagentStart: [{ hooks: [HOOK] }]
+  }
+};
+
+it('install --no-protect wraps the mediated script, installs three hooks, and is idempotent', () =&gt; {
+  sb = setup();
+  const pkg = join(sb.work, 'package.json');
+  const settings = join(sb.work, '.claude/settings.json');
+
+  const first = cli(sb, ['install', '--no-protect']);
+  expect(first.status, first.out).toBe(0);
+  const pkgText = readFileSync(pkg, 'utf8');
+  expect(JSON.parse(pkgText)).toEqual({
+    name: 'sandbox',
+    private: true,
+    scripts: { test: 'chreode run --label test -- vitest run', build: 'tsc -p .' }
+  });
+  const settingsText = readFileSync(settings, 'utf8');
+  expect(JSON.parse(settingsText)).toEqual(HOOK_SETTINGS);
+  expect(first.out).toContain('[chreode] wrapped test: chreode run --label test -- vitest run');
+  expect(first.out).toContain('[chreode] package.json: 1 script wrapped');
+  expect(first.out).toContain(
+    '[chreode] .claude/settings.json: added hooks for PreToolUse, SessionStart, SubagentStart'
+  );
+  expect(first.out).toContain('[chreode] install: wrap-scripts ok, hook install ok, protect skipped');
+  expect(first.out).toContain('[chreode] review and commit: package.json, .claude/settings.json');
+
+  const second = cli(sb, ['install', '--no-protect']);
+  expect(second.status, second.out).toBe(0);
+  expect(readFileSync(pkg, 'utf8')).toBe(pkgText);
+  expect(readFileSync(settings, 'utf8')).toBe(settingsText);
+  expect(second.out).toContain('[chreode] package.json: nothing to wrap');
+  expect(second.out).toContain('[chreode] .claude/settings.json: hooks already installed');
+  expect(second.out).not.toContain('[chreode] review and commit');
+});</code></pre>
+      </li>
+      <li id="t4-s4"><input type="checkbox"> Run the file.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts</code></pre>
+        Expected: every test in the file passes, the three of this task among them. A mismatch with a sibling spec is another unit's defect: stop and report it.
+      </li>
+      <li id="t4-s5"><input type="checkbox"> Check style and types.
+        <pre><code data-lang="sh">npx prettier --check test/integration/scheduler.spec.ts
+npx eslint test/integration/scheduler.spec.ts
+npm run typecheck</code></pre>
+        Expected: each exits 0.
+      </li>
+      <li id="t4-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add test/integration/scheduler.spec.ts
+git commit -m "test(scheduler): end-to-end hook and install cases"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: End-to-end gated vitest case</h2>
+    <p>Implements one row of <code>tbl-e2e</code>: a gated vitest fixture run directly.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>test/fixtures/scheduler/gated/vitest.config.ts</code></li>
+      <li>Create: <code>test/fixtures/scheduler/gated/pass.fixture.ts</code></li>
+      <li>Modify: <code>test/integration/scheduler.spec.ts</code> (append one <code>describe</code> block and two helpers)</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from Task 2: <code>ROOT</code>, <code>Sandbox</code>, <code>Running</code>, <code>setup</code>, <code>teardown</code>, <code>watchChild</code>, <code>status</code>, <code>logged</code>, <code>ofType</code>.</li>
+      <li>Relies on other units: <code>gate</code> and its helper (client, S7); the <code>direct</code> unit with a holder pid, released when the holder exits, and the <code>telemetry</code> log record (daemon); the vitest reporter's <code>file</code> record (telemetry, S8).</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <pre><code data-lang="ts">function startVitest(sb: Sandbox, config: string, extraEnv: NodeJS.ProcessEnv): Running;
+function appears(path: string, proc: Running): Promise&lt;void&gt;;</code></pre>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write <code>test/fixtures/scheduler/gated/pass.fixture.ts</code>: one <code>describe('gated')</code> with one test, <code>it('passes')</code>, whose body is <code>expect(1 + 1).toBe(2)</code>. The name ends in <code>.fixture.ts</code> so the root config's <code>include</code> (<code>vitest.config.ts:5</code>) never picks it up, as <code>test/fixtures/vitest-flake/flaky.fixture.ts</code> does.</li>
+      <li id="t5-s2"><input type="checkbox"> Write <code>test/fixtures/scheduler/gated/vitest.config.ts</code>. The gate is loaded as the repo's own config loads it: from a computed address, typed from <code>src</code>, so no typed file names <code>dist</code> by a static path. After the grant the config announces itself and blocks until the test releases it, so the unit is still running when the test asks for the status. The block is in the config, not in a test, so no test limit applies to it. (Builder's call.)
+        <pre><code data-lang="ts">import { existsSync, watch, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
+import VitestFlakeReporter from '../../../../src/reporters/vitest.js';
+
+// Driven by test/integration/scheduler.spec.ts.
+const built = new URL('../../../../dist/gate/index.js', import.meta.url);
+const { gate } = (await import(built.href)) as typeof import('../../../../src/gate/index.js');
+gate({ label: 'gated' });
+
+const released = (path: string): Promise&lt;void&gt; =&gt;
+  new Promise((done) =&gt; {
+    const watcher = watch(dirname(path), () =&gt; {
+      if (!existsSync(path)) return;
+      watcher.close();
+      done();
+    });
+    if (existsSync(path)) {
+      watcher.close();
+      done();
+    }
+  });
+writeFileSync(process.env.GATED_READY!, '');
+await released(process.env.GATED_RELEASE!);
+
+export default defineConfig({
+  test: {
+    name: 'gated',
+    root: dirname(fileURLToPath(import.meta.url)),
+    include: ['*.fixture.ts'],
+    reporters: ['default', new VitestFlakeReporter()]
+  }
+});</code></pre>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Add the two helpers to <code>test/integration/scheduler.spec.ts</code>.
+        <ul>
+          <li><code>startVitest</code> runs <code>spawn(join(ROOT, 'node_modules/.bin/vitest'), ['run', '--config', config])</code> with <code>cwd: ROOT</code>, the sandbox <code>env</code> plus <code>extraEnv</code>, and stdio <code>['ignore', 'pipe', 'pipe']</code>, and returns <code>watchChild</code> of it. This is how <code>reporters.spec.ts:26-33</code> starts a runner.</li>
+          <li><code>appears</code> resolves when <code>path</code> exists, by a watch on its directory checked once at the start. It rejects, quoting the process's output, if <code>proc</code> exits first.</li>
+        </ul>
+      </li>
+      <li id="t5-s4"><input type="checkbox"> Append the <code>describe</code> block with the case.
+        <pre><code data-lang="ts">describe('chreode scheduler, end to end: the gate', () =&gt; {
+  let sb: Sandbox;
+  afterEach(() =&gt; {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+
+  it('a gated vitest run is a direct unit, and its telemetry reaches the log', async () =&gt; {
+    sb = setup();
+    const ready = sb.path('gated-ready');
+    const release = sb.path('gated-release');
+    const run = startVitest(sb, 'test/fixtures/scheduler/gated/vitest.config.ts', {
+      GATED_READY: ready,
+      GATED_RELEASE: release
+    });
+    await appears(ready, run);
+
+    const st = status(sb);
+    expect(st.running).toHaveLength(1);
+    expect(st.running[0]).toMatchObject({
+      origin: 'direct',
+      jobId: null,
+      unit: { key: { label: 'gated' }, holds: [] }
+    });
+
+    writeFileSync(release, '');
+    expect(await run.exit).toBe(0);
+
+    const records = await logged(sb, (rs) =&gt; ofType(rs, 'telemetry').length &gt;= 1);
+    const [telemetry] = ofType(records, 'telemetry');
+    expect(telemetry!.grantId).toBe(st.running[0]!.grantId);
+    expect(telemetry!.records).toContainEqual(
+      expect.objectContaining({
+        type: 'file',
+        runner: 'vitest',
+        project: 'gated',
+        file: 'test/fixtures/scheduler/gated/pass.fixture.ts',
+        tests: 1,
+        failed: 0
+      })
+    );
+  });
+});</code></pre>
+      </li>
+      <li id="t5-s5"><input type="checkbox"> Run the file.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts</code></pre>
+        Expected: every test in the file passes, this one among them. The telemetry record is written when the scheduler notices that the runner's process is gone, on its two-second tick (S2, daemon <code>sec-sampling</code>); the test waits for the record, not for the time. A mismatch with a sibling spec is another unit's defect: stop and report it.
+      </li>
+      <li id="t5-s6"><input type="checkbox"> Pattern check, <code>test/fixtures/scheduler/gated/vitest.config.ts</code>:
+        <pre><code data-lang="text">must      new URL\('\.\./\.\./\.\./\.\./dist/gate/index\.js', import\.meta\.url\)
+must not  from '[^']*dist/</code></pre>
+      </li>
+      <li id="t5-s7"><input type="checkbox"> Check style and types.
+        <pre><code data-lang="sh">npx prettier --check test/integration/scheduler.spec.ts test/fixtures/scheduler
+npx eslint test/integration/scheduler.spec.ts test/fixtures/scheduler
+npm run typecheck</code></pre>
+        Expected: each exits 0.
+      </li>
+      <li id="t5-s8"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add test/integration/scheduler.spec.ts test/fixtures/scheduler/gated
+git commit -m "test(scheduler): end-to-end gated vitest case"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: The guide, docs/scheduler.md</h2>
+    <p>Implements <code>sec-guide</code>. The guide is written from the sibling specs; every command, flag, output line and exit code in it is copied from them, not from memory.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>docs/scheduler.md</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from earlier tasks: none.</li>
+      <li>Produces: the path <code>docs/scheduler.md</code>, which Tasks 7 and 8 link to. It links to <code>flakes.md</code>, which exists (<code>docs/flakes.md:1</code>).</li>
+    </ul>
+    <table id="tbl-guide-sections">
+      <caption>The guide's sections, in order: heading, content, source</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Heading</th><th scope="col">Content</th><th scope="col">Take the facts from</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">G1</th><td><code>## What it does</code></td><td>One paragraph on what the scheduler does, and what an agent sees: a command that waits its turn.</td><td>design <code>sec-model-rules</code></td></tr>
+        <tr><th scope="row">G2</th><td><code>## Commands</code></td><td><code>signoff</code>, <code>check</code>, <code>run</code>, <code>wait</code>, <code>cancel</code>, <code>jobs</code>, <code>status</code>, one example each.</td><td>design <code>sec-commands</code>; contracts <code>tbl-cli</code></td></tr>
+        <tr><th scope="row">G3</th><td><code>## Jobs</code></td><td>Work outlives the command; joining; <code>--wait</code> and exit code 75; a job has no terminal, so nothing in it can prompt.</td><td>S14; jobs <code>sec-watch-to-end</code></td></tr>
+        <tr><th scope="row">G4</th><td><code>## Setting up a repo</code></td><td>The gate line for vitest and Playwright configs; <code>holds</code> for fixed ports; <code>mediate</code>; then <code>chreode install</code>.</td><td>S7, S10</td></tr>
+        <tr><th scope="row">G5</th><td><code>## What install does</code></td><td><code>wrap-scripts</code> with its three skip reasons and how to split a compound script; <code>hook install</code> with the settings JSON of <code>sec-guide</code>, verbatim; <code>protect</code>.</td><td>S15; install <code>sec-wrap-command</code></td></tr>
+        <tr><th scope="row">G6</th><td><code>## How an agent learns the commands</code></td><td>The session text, the wrapped scripts, the refusal, in that order.</td><td>design <code>sec-cmd-install</code>; hook <code>sec-context</code>, <code>sec-decide</code></td></tr>
+        <tr><th scope="row">G7</th><td><code>## CI</code></td><td>With <code>CI</code> set a wrapped script runs its command directly. chreode must be installed wherever a wrapped script runs.</td><td>S11 (<code>schedulerEnabled</code>)</td></tr>
+        <tr><th scope="row">G8</th><td><code>## What is not mediated</code></td><td>Stated plainly: routes the hook cannot see; compound and lifecycle scripts; programs used interactively or in watch mode; tools other than Claude Code's Bash for the hook.</td><td>S12 (last bullet); S15; hook <code>sec-io</code></td></tr>
+        <tr><th scope="row">G9</th><td><code>## The load flake</code></td><td>A step that fails in company and passes alone, how it is recorded, and a link to <code>flakes.md</code>.</td><td>S9; runner <code>sec-rerun</code>, <code>sec-flake</code></td></tr>
+        <tr><th scope="row">G10</th><td><code>## Tuning</code></td><td><code>policy.json</code>, each of the eight parameters with its default, <code>scheduler report</code> and <code>scheduler replay</code>.</td><td>policy <code>tbl-params</code>; log <code>sec-report</code>, <code>sec-replay</code></td></tr>
+        <tr><th scope="row">G11</th><td><code>## Where things live</code></td><td>The scheduler directory and its files; the log, one file per UTC day, never deleted, and how fast it grows; the daemon log.</td><td>S11 <code>tbl-paths</code>; S5; daemon <code>sec-sampling</code></td></tr>
+        <tr><th scope="row">G12</th><td><code>## When it goes wrong</code></td><td>Serial fallback; <code>CHREODE_NO_SCHEDULER</code>; <code>scheduler stop</code>; a lost job.</td><td>S6, S11; client <code>sec-stop</code>; jobs <code>sec-watch</code>, <code>sec-watch-to-end</code></td></tr>
+      </tbody>
+    </table>
+    <aside data-kind="question"><strong>Question</strong> G11 asks for "how fast it grows". No spec gives a rate. The specs give the mechanism: one <code>sample</code> record on every two-second tick while anything is running or waiting, and files that chreode never deletes. Write the mechanism and no figure. See open question 4.</aside>
+    <ol>
+      <li id="t6-s1"><input type="checkbox"> Confirm the file does not exist yet.
+        <pre><code data-lang="sh">git status --short -- docs/scheduler.md
+git log --oneline -1 -- docs/scheduler.md</code></pre>
+        Expected: both print nothing.
+      </li>
+      <li id="t6-s2"><input type="checkbox"> Write <code>docs/scheduler.md</code>: the title <code># The test queue</code>, then the twelve <code>##</code> headings of the table, in its order, each with the content its row names. Rules for the text:
+        <ul>
+          <li>It states the present. It does not say what chreode did before.</li>
+          <li>Each of the seven commands in G2 has one fenced example, written as <code>npx chreode ...</code>.</li>
+          <li>The gate line in G4 is the consumer snippet of S7, with <code>@mindlace/chreode/gate</code>.</li>
+          <li>The settings JSON in G5 is the block of <code>sec-guide</code>, character for character.</li>
+          <li>The three skip reasons in G5 are named as <code>wrap-scripts</code> prints them: a longer command, a script npm runs by itself during install or publish, a command that could not be analysed. The way to split a compound script: give the mediated program a script of its own, and call that script with <code>npm run</code> from the longer one.</li>
+          <li>G10 lists exactly these parameters with these defaults: <code>settleMs</code> 8000, <code>memFraction</code> 0.6, <code>unknownBytes</code> 6e9, <code>maxRunning</code> 0 (meaning the larger of 2 and a third of the cores), <code>brakePressureLevel</code> 2, <code>brakeSwapOutPagesPerSec</code> 500, <code>brakeKernelCpuCores</code> 1.5, <code>brakeLoadPerCore</code> 1.5. The file is read once, when the scheduler starts.</li>
+          <li>G12 quotes the lost-job line: <code>[chreode] job &lt;id&gt; was lost: its runner is gone. Its output so far is above.</code></li>
+        </ul>
+      </li>
+      <li id="t6-s3"><input type="checkbox"> Check the headings. A search of <code>docs/scheduler.md</code> for <code>^## </code> must return exactly these twelve lines, in this order:
+        <pre><code data-lang="text">## What it does
+## Commands
+## Jobs
+## Setting up a repo
+## What install does
+## How an agent learns the commands
+## CI
+## What is not mediated
+## The load flake
+## Tuning
+## Where things live
+## When it goes wrong</code></pre>
+      </li>
+      <li id="t6-s4"><input type="checkbox"> Pattern check, <code>docs/scheduler.md</code>, one group per item:
+        <pre><code data-lang="text">G1   must      waits its turn
+G2   must      npx chreode signoff
+G2   must      npx chreode check
+G2   must      npx chreode run --
+G2   must      npx chreode wait
+G2   must      npx chreode cancel
+G2   must      npx chreode jobs
+G2   must      npx chreode status
+G3   must      --wait
+G3   must      \b75\b
+G3   must      join
+G3   must      no terminal
+G4   must      import \{ gate \} from '@mindlace/chreode/gate';
+G4   must      playwright\.config
+G4   must      holds: \['port:
+G4   must      mediate: \[
+G4   must      npx chreode install
+G5   must      "command": "npx --no-install chreode hook"
+G5   must      "matcher": "Bash"
+G5   must      "SubagentStart"
+G5   must      wrap-scripts
+G5   must      during install or publish
+G5   must      could not be analysed
+G5   must      protect
+G6   must      SessionStart
+G6   must      refus
+G7   must      `CI`
+G7   must      must be installed
+G8   must      interactive
+G8   must      watch mode
+G9   must      rerun once alone
+G9   must      \]\(flakes\.md\)
+G10  must      policy\.json
+G10  must      settleMs
+G10  must      memFraction
+G10  must      unknownBytes
+G10  must      maxRunning
+G10  must      brakePressureLevel
+G10  must      brakeSwapOutPagesPerSec
+G10  must      brakeKernelCpuCores
+G10  must      brakeLoadPerCore
+G10  must      scheduler report
+G10  must      scheduler replay --policy
+G11  must      ~/\.chreode/scheduler
+G11  must      daemon\.log
+G11  must      \.jsonl
+G11  must      every two seconds
+G12  must      serial
+G12  must      CHREODE_NO_SCHEDULER=1
+G12  must      scheduler stop
+G12  must      was lost: its runner is gone
+all  must not  (?i)no longer|previously|used to |has been replaced</code></pre>
+      </li>
+      <li id="t6-s5"><input type="checkbox"> Format.
+        <pre><code data-lang="sh">npx prettier --write docs/scheduler.md
+npx prettier --check docs/scheduler.md</code></pre>
+        Expected: the check exits 0. Repeat the pattern check of the settings JSON (G5) after formatting.
+      </li>
+      <li id="t6-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add docs/scheduler.md
+git commit -m "docs(scheduler): add the test queue guide"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-7">
+    <h2>Task 7: README.md</h2>
+    <p>Implements <code>sec-readme</code>: the command list, the "Test queue" section, the two config keys, and the seven passages of <code>tbl-readme-passages</code>.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>README.md</code> at the lines the table cites</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from earlier tasks: none. It links to the path <code>docs/scheduler.md</code> (created by Task 6) and to <code>docs/flakes.md</code> (exists).</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <table id="tbl-readme-acceptance">
+      <caption>Acceptance list: where each item is today, and what it says after</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Passage</th><th scope="col">Today at</th><th scope="col">Now says</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">R1</th><td>'No "it passed when I re-ran it"' under "Why this exists"</td><td><code>README.md:16-17</code></td><td>One exception: a step that failed alongside other work is rerun once alone, and a pass is recorded as a flake.</td></tr>
+        <tr><th scope="row">R2</th><td>The sentence telling the reader to wire <code>signoff</code> into <code>package.json</code></td><td><code>README.md:52-53</code></td><td>Also that signoff is a job: the command submits it and watches it, and the work carries on if the command is killed.</td></tr>
+        <tr><th scope="row">R3</th><td>Step 5, "Run", of <code>chreode signoff</code></td><td><code>README.md:68-70</code></td><td>Each step waits for a grant from the machine's scheduler, which runs work from every chreode repo side by side when the machine can carry it. A step that fails alongside other work is rerun once alone. The process group, the hard timeout, stderr policing and <code>CHREODE_SIGNOFF=1</code> stay as written.</td></tr>
+        <tr><th scope="row">R4</th><td>The flag table of <code>chreode signoff</code></td><td><code>README.md:77-86</code></td><td>Gains <code>--json</code>, <code>--wait &lt;duration&gt;</code> and <code>--no-detach</code>.</td></tr>
+        <tr><th scope="row">R5</th><td>"Exit codes"</td><td><code>README.md:88</code></td><td><code>0</code> signed off, already signed off, or dry run; <code>75</code> still pending when <code>--wait</code> ran out; <code>130</code> cancelled; <code>1</code> anything else, a lost job included.</td></tr>
+        <tr><th scope="row">R6</th><td>The paragraph that begins "The lock lives at"</td><td><code>README.md:90-92</code></td><td>The scheduler holds the lock at <code>$TMPDIR/chreode-signoff.lock</code> while it lives. A run that cannot reach a scheduler takes the same lock and runs its steps one at a time, waiting up to an hour. <code>CHREODE_LOCK_PATH</code> moves the lock and, set by itself, also turns the scheduler off; it is for test isolation only. <code>CHREODE_NO_SCHEDULER=1</code> and a set <code>CI</code> turn the scheduler off as well. The paragraph links to the guide for the rest.</td></tr>
+        <tr><th scope="row">R7</th><td>The opening paragraph of "Flakes"</td><td><code>README.md:104-106</code></td><td>Adds the second kind of flake: a step that fails alongside other work and passes when rerun alone. It links to <code>docs/flakes.md</code>.</td></tr>
+        <tr><th scope="row">R8</th><td>The command list</td><td><code>README.md:43-50</code></td><td>The new commands join it.</td></tr>
+        <tr><th scope="row">R9</th><td>A short "Test queue" section</td><td>New, between <code>README.md:100</code> and <code>## Flakes</code> at <code>README.md:102</code> (builder's call: it follows the commands it is about)</td><td>Links to the guide.</td></tr>
+        <tr><th scope="row">R10</th><td>The config reference</td><td>Example at <code>README.md:247-275</code>; step table at <code>README.md:293-301</code>; a new paragraph after <code>README.md:306</code></td><td><code>holds</code> and <code>mediate</code> join it.</td></tr>
+        <tr><th scope="row">R11</th><td>The whole file</td><td></td><td>No sentence says that steps run under one lock, or that signoff has only two exit codes. The text states the present; it does not narrate the change.</td></tr>
+      </tbody>
+    </table>
+    <ol>
+      <li id="t7-s1"><input type="checkbox"> Read <code>README.md</code> and confirm each passage of R1 to R8 and R10 is at the lines cited. If one is not there, stop and report which; do not guess at a different passage.</li>
+      <li id="t7-s2"><input type="checkbox"> Run the must-match patterns of step 9 before editing. Expected: every <code>must</code> line of R1 to R10 fails to match, except three that match today and must still match after: <code>CHREODE_SIGNOFF=1</code>, <code>own process group with a hard timeout</code> and the <code>docs/flakes.md</code> link.</li>
+      <li id="t7-s3"><input type="checkbox"> R1, R2, R3: replace each passage with the text below.
+        <pre><code data-lang="markdown">- **Deterministic** — the same change gets the same verdict, every time, on
+  any machine. No "it passed when I re-ran it". One exception: a step that
+  failed alongside other work is rerun once alone, and a pass is recorded as a
+  flake.</code></pre>
+        <pre><code data-lang="markdown">Wire them into `package.json` as `"signoff": "chreode signoff"` and
+`"branch-protection": "chreode protect"`. Run signoff instead of pushing: it pushes for you.
+Signoff is a job: the command submits it and watches it, and the work carries on if the
+command is killed.</code></pre>
+        <pre><code data-lang="markdown">5. **Run** the steps in order. Each step waits for a grant from the machine's scheduler,
+   which runs work from every chreode repo side by side when the machine can carry it. A
+   step that fails alongside other work is rerun once alone. Each step runs in its own
+   process group with a hard timeout; policed steps fail on unexpected stderr. Children see
+   `CHREODE_SIGNOFF=1`.</code></pre>
+      </li>
+      <li id="t7-s4"><input type="checkbox"> R4: add three rows at the end of the flag table. Prettier realigns the columns in step 10.
+        <pre><code data-lang="markdown">| `--json` | | Print the run report as JSON: the exit code and one result per step |
+| `--wait &lt;duration&gt;` | | Stop watching after this long (`30s`, `5m`, `2h`, `1d`) and exit `75`; the job carries on |
+| `--no-detach` | | Do the work in this process instead of submitting a job |</code></pre>
+      </li>
+      <li id="t7-s5"><input type="checkbox"> R5, R6, R7: replace each passage with the text below.
+        <pre><code data-lang="markdown">Exit codes: `0` signed off, already signed off, or dry run; `75` still pending when `--wait`
+ran out; `130` cancelled; `1` anything else, a lost job included.</code></pre>
+        <pre><code data-lang="markdown">The scheduler holds the lock at `$TMPDIR/chreode-signoff.lock` while it lives. A run that
+cannot reach a scheduler takes the same lock and runs its steps one at a time, waiting up to
+an hour. `CHREODE_LOCK_PATH` moves the lock and, set by itself, also turns the scheduler off;
+it is for test isolation only. `CHREODE_NO_SCHEDULER=1` and a set `CI` turn the scheduler off
+as well. The rest is in [docs/scheduler.md](docs/scheduler.md).</code></pre>
+        <pre><code data-lang="markdown">A test that fails and then passes on retry is a flake, and a flake is a bug. So is a step
+that fails alongside other work and passes when rerun alone. chreode records each one, files
+it as a GitHub issue, and fails signoff when the same flake keeps coming back. The doctrine
+and the fix playbook are in [docs/flakes.md](docs/flakes.md).</code></pre>
+      </li>
+      <li id="t7-s6"><input type="checkbox"> R8: add these lines to the command list, after the <code>signoff --dry-run</code> line for the first six and after the <code>timing-check</code> line for the rest.
+        <pre><code data-lang="bash">npx chreode check              # run the steps your changes need, without merging or pushing
+npx chreode run -- &lt;command&gt;   # run one heavy command through the test queue
+npx chreode wait &lt;job&gt;         # watch a job again; its stored output is printed from the start
+npx chreode cancel &lt;job&gt;       # cancel a job
+npx chreode jobs               # this worktree's active jobs; --all lists every job
+npx chreode status             # what is running and what is waiting, with each wait reason</code></pre>
+        <pre><code data-lang="bash">npx chreode install             # set a repo up: wrap-scripts, hook install, then protect
+npx chreode wrap-scripts        # send package.json scripts that run a mediated program through the queue
+npx chreode hook install        # add the chreode hooks to .claude/settings.json
+npx chreode hook                # the hook itself; Claude Code runs it
+npx chreode scheduler report    # throughput, waits and reruns, from the scheduler's log
+npx chreode scheduler replay --policy &lt;name&gt;  # compare a policy with the recorded decisions
+npx chreode scheduler stop      # stop the scheduler</code></pre>
+      </li>
+      <li id="t7-s7"><input type="checkbox"> R9: add the section before <code>## Flakes</code>.
+        <pre><code data-lang="markdown">## Test queue
+
+Every chreode repo on the machine shares one scheduler. `signoff`, `check` and `run` submit
+jobs to it, and it runs their steps side by side when the machine can carry them. Setting a
+repo up, the commands, tuning, and what to do when it goes wrong are in
+[docs/scheduler.md](docs/scheduler.md).</code></pre>
+      </li>
+      <li id="t7-s8"><input type="checkbox"> R10: three edits to the config reference.
+        <ul>
+          <li>In the example, the <code>test:e2e</code> step gains <code>holds: ['port:4173']</code>, and the config gains the <code>mediate</code> block below, after <code>afterMerge</code>.</li>
+          <li>The step table gains the <code>holds</code> row below, after <code>timeoutMs</code>.</li>
+          <li>The <code>mediate</code> paragraph below goes after the <code>stderrAllowlist</code> sentence.</li>
+        </ul>
+        <pre><code data-lang="ts">  mediate: [
+    { match: 'tsc', use: 'npm run typecheck' },
+    { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' }
+  ],</code></pre>
+        <pre><code data-lang="markdown">| `holds` | string[] | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together. |</code></pre>
+        <pre><code data-lang="markdown">**`mediate`** lists the heavy programs an agent must not start directly. Each entry is
+`{ match, use }`: `match` is a program name or `npm run &lt;script&gt;`, and `use` is the command
+the refusal names. `chreode install` wraps the `package.json` scripts that run a listed
+program and installs the hook that refuses the rest; see
+[docs/scheduler.md](docs/scheduler.md). A duplicate `match` is a load error.</code></pre>
+      </li>
+      <li id="t7-s9"><input type="checkbox"> Pattern check, <code>README.md</code>, one group per item:
+        <pre><code data-lang="text">R1   must      One exception: a step that failed alongside other work is rerun once alone
+R1   must      a pass is recorded as a flake
+R2   must      Signoff is a job: the command submits it and watches it
+R2   must      the work carries on if the command is killed
+R3   must      waits for a grant from the machine's scheduler
+R3   must      side by side when the machine can carry it
+R3   must      own process group with a hard timeout
+R3   must      CHREODE_SIGNOFF=1
+R4   must      \| `--json`
+R4   must      \| `--wait &lt;duration&gt;`
+R4   must      \| `--no-detach`
+R5   must      `75` still pending when `--wait` ran out
+R5   must      `130` cancelled
+R5   must      `1` anything else, a lost job included
+R6   must      The scheduler holds the lock at `\$TMPDIR/chreode-signoff\.lock`
+R6   must      waiting up to an hour
+R6   must      `CHREODE_NO_SCHEDULER=1` and a set `CI`
+R6   must      \[docs/scheduler\.md\]\(docs/scheduler\.md\)
+R7   must      passes when rerun alone
+R7   must      \[docs/flakes\.md\]\(docs/flakes\.md\)
+R8   must      npx chreode check
+R8   must      npx chreode run --
+R8   must      npx chreode wait &lt;job&gt;
+R8   must      npx chreode cancel &lt;job&gt;
+R8   must      npx chreode jobs
+R8   must      npx chreode status
+R8   must      npx chreode install
+R8   must      npx chreode wrap-scripts
+R8   must      npx chreode hook install
+R8   must      npx chreode scheduler report
+R8   must      npx chreode scheduler replay --policy
+R8   must      npx chreode scheduler stop
+R9   must      ^## Test queue$
+R10  must      holds: \['port:4173'\]
+R10  must      \| `holds`
+R10  must      \*\*`mediate`\*\* lists
+R11  must not  under one machine-wide lock
+R11  must not  The lock lives at
+R11  must not  A waiter logs once
+R11  must not  `1` anything else\.
+R11  must not  (?i)no longer|previously|used to |has been replaced</code></pre>
+      </li>
+      <li id="t7-s10"><input type="checkbox"> Format, then repeat the R4 and R10 table patterns.
+        <pre><code data-lang="sh">npx prettier --write README.md
+npx prettier --check README.md</code></pre>
+        Expected: the check exits 0.
+      </li>
+      <li id="t7-s11"><input type="checkbox"> Review the change.
+        <pre><code data-lang="sh">git diff --stat
+git diff README.md</code></pre>
+        Expected: only <code>README.md</code> changed, and only in the passages of R1 to R10.
+      </li>
+      <li id="t7-s12"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add README.md
+git commit -m "docs(readme): describe the test queue, jobs and the new commands"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-8">
+    <h2>Task 8: docs/flakes.md</h2>
+    <p>Implements <code>sec-flakes-doc</code>. The playbook, the triage steps and the table of root-cause classes do not change, except for the one sentence of F12.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>docs/flakes.md:3-6</code>, <code>docs/flakes.md:10-17</code>, <code>docs/flakes.md:75-76</code>; one new paragraph after <code>docs/flakes.md:17</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from earlier tasks: none. It links to the path <code>docs/scheduler.md</code> (created by Task 6), written from this file as <code>scheduler.md</code>.</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <table id="tbl-flakes-acceptance">
+      <caption>Acceptance list: one item per bullet of sec-flakes-doc</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Bullet</th><th scope="col">Where</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">F1</th><td>The opening paragraph names both kinds of flake: a test that passes on a retry, and a step that fails alongside other work and passes alone.</td><td><code>docs/flakes.md:3-6</code></td></tr>
+        <tr><th scope="row">F2</th><td>"The machinery" gains a paragraph headed "Load flakes", placed after "Telemetry".</td><td>New, between <code>docs/flakes.md:17</code> and <code>docs/flakes.md:19</code></td></tr>
+        <tr><th scope="row">F3</th><td>A step that fails or times out while other work was running is rerun once alone. If the rerun passes, the step passes and the failure is recorded as a flake.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F4</th><td>When the reporters recorded which tests failed in the first attempt, each of those tests gets a flake event of its usual kind, so it joins that test's existing issue.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F5</th><td>When they recorded none, one event is written for the step. Its issue has the title <code>flake(load): &lt;step label&gt; › failed under load, passed alone</code>.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F6</th><td>These events go to the same <code>.chreode/flakes.jsonl</code>, and the ledger and escalation treat them like any other flake.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F7</th><td>A load flake needs no retry setting in the runner. It is recorded only when the repo has a <code>flakes</code> block.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F8</th><td><code>chreode check</code> records these events too. It files nothing; the next signoff or <code>chreode flake-report</code> does.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F9</th><td>A step that fails when it ran alone is never rerun.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F10</th><td>The paragraph links to <code>docs/scheduler.md</code> for the scheduler itself.</td><td>The new paragraph</td></tr>
+        <tr><th scope="row">F11</th><td>The "Telemetry" paragraph's sentences about retries are scoped to retry flakes, so they do not deny the load flake.</td><td><code>docs/flakes.md:14-17</code></td></tr>
+        <tr><th scope="row">F12</th><td>The playbook's paragraph on scattered timeouts gains one sentence: a load flake is the same machine pressure, seen by chreode, and its issue is triaged the same way.</td><td><code>docs/flakes.md:75-76</code></td></tr>
+        <tr><th scope="row">F13</th><td>The playbook, the triage steps and the table of root-cause classes are not changed.</td><td><code>docs/flakes.md:49-107</code>, but for F12</td></tr>
+      </tbody>
+    </table>
+    <ol>
+      <li id="t8-s1"><input type="checkbox"> Read <code>docs/flakes.md</code> and confirm each passage is at the lines cited. If one is not there, stop and report which.</li>
+      <li id="t8-s2"><input type="checkbox"> Run the must-match patterns of step 7 before editing. Expected: none matches.</li>
+      <li id="t8-s3"><input type="checkbox"> F1: replace the opening paragraph.
+        <pre><code data-lang="markdown">A flaky test is a gate that is not deterministic: the same change gets a different verdict on a
+re-run. There are two kinds: a test that fails and then passes on a retry, and a step that fails
+alongside other work and passes when it runs alone. Re-running is cheaper than fixing, so a suite
+that "usually passes" quietly stops selecting anything. Flakes are bugs, not noise. This doc
+covers the machinery chreode provides to make them visible and the playbook for killing them.</code></pre>
+      </li>
+      <li id="t8-s4"><input type="checkbox"> F11: in the "Telemetry" paragraph, replace the sentence that begins "A reporter only sees a retry" and ends "retries are off." (<code>docs/flakes.md:14-16</code>) with the sentence below. The rest of the paragraph stays.
+        <pre><code data-lang="markdown">A retry flake is recorded only when the runner retries: with retries off the reporters record
+none, and they cannot tell that retries are off.</code></pre>
+      </li>
+      <li id="t8-s5"><input type="checkbox"> F2 to F10: add the paragraph after "Telemetry" and before "The ledger".
+        <pre><code data-lang="markdown">**Load flakes.** A step that fails or times out while other work was running is rerun once
+alone. If the rerun passes, the step passes and the failure is recorded as a flake. When the
+reporters recorded which tests failed in the first attempt, each of those tests gets a flake
+event of its usual kind, so it joins that test's existing issue. When they recorded none, one
+event is written for the step, and its issue is titled
+`flake(load): &lt;step label&gt; › failed under load, passed alone`. These events go to the same
+`.chreode/flakes.jsonl`, and the ledger and escalation treat them like any other flake. A load
+flake needs no retry setting in the runner. It is recorded only when the repo has a `flakes`
+block. `chreode check` records these events too. It files nothing; the next signoff or
+`chreode flake-report` does. A step that fails when it ran alone is never rerun. The scheduler
+itself is described in [scheduler.md](scheduler.md).</code></pre>
+      </li>
+      <li id="t8-s6"><input type="checkbox"> F12: add one sentence to the end of the paragraph on scattered timeouts.
+        <pre><code data-lang="markdown">A load flake is the same machine pressure, seen by chreode, and its issue is triaged the same way.</code></pre>
+      </li>
+      <li id="t8-s7"><input type="checkbox"> Pattern check, <code>docs/flakes.md</code>, one group per item:
+        <pre><code data-lang="text">F1   must      There are two kinds: a test that fails and then passes on a retry
+F1   must      a step that fails alongside other work and passes when it runs alone
+F2   must      ^\*\*Load flakes\.\*\*
+F3   must      fails or times out while other work was running is rerun once alone
+F3   must      the step passes and the failure is recorded as a flake
+F4   must      each of those tests gets a flake event of its usual kind
+F4   must      joins that test's existing issue
+F5   must      one event is written for the step
+F5   must      `flake\(load\): &lt;step label&gt; › failed under load, passed alone`
+F6   must      go to the same `\.chreode/flakes\.jsonl`
+F6   must      the ledger and escalation treat them like any other flake
+F7   must      needs no retry setting in the runner
+F7   must      only when the repo has a `flakes` block
+F8   must      `chreode check` records these events too
+F8   must      It files nothing; the next signoff or `chreode flake-report` does
+F9   must      A step that fails when it ran alone is never rerun
+F10  must      \[scheduler\.md\]\(scheduler\.md\)
+F11  must      A retry flake is recorded only when the runner retries
+F11  must not  with retries off there is nothing to record
+F12  must      A load flake is the same machine pressure, seen by chreode
+F12  must      triaged the same way
+all  must not  (?i)no longer|previously|used to |has been replaced</code></pre>
+        F2's order: the line of <code>**Load flakes.**</code> is after the line of <code>**Telemetry.**</code> and before the line of <code>**The ledger.**</code>.
+      </li>
+      <li id="t8-s8"><input type="checkbox"> Format.
+        <pre><code data-lang="sh">npx prettier --write docs/flakes.md
+npx prettier --check docs/flakes.md</code></pre>
+        Expected: the check exits 0.
+      </li>
+      <li id="t8-s9"><input type="checkbox"> F13: review the change.
+        <pre><code data-lang="sh">git diff -U0 docs/flakes.md</code></pre>
+        Expected: at most four hunks: the opening paragraph, the "Telemetry" sentence, the new paragraph, and one added sentence in the scattered-timeouts paragraph. No hunk touches the numbered playbook list, "Triaging a filed issue" or "Root-cause classes".
+      </li>
+      <li id="t8-s10"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add docs/flakes.md
+git commit -m "docs(flakes): describe the load flake"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-9">
+    <h2>Task 9: The core spec</h2>
+    <p>Implements <code>sec-core-spec</code>: the eight passages of <code>tbl-core-passages</code> in <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code>, called "the core spec" below. The directory is ignored by Prettier (<code>.prettierignore</code>), so no formatter runs.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Modify: <code>docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code> at the lines the table cites</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes from earlier tasks: none.</li>
+      <li>Produces: nothing a later task imports.</li>
+    </ul>
+    <table id="tbl-core-acceptance">
+      <caption>Acceptance list: where each passage is today, and what it says after</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Passage</th><th scope="col">Today at</th><th scope="col">Now says</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">C1</th><td>The line 'No "it passed when I re-ran it"'</td><td>core spec <code>:18-19</code></td><td>One exception: a step that failed alongside other work is rerun once alone, and a pass is recorded as a flake.</td></tr>
+        <tr><th scope="row">C2</th><td>"machine-serialized local-CI gate" in the summary</td><td>core spec <code>:39</code></td><td>A machine-scheduled gate.</td></tr>
+        <tr><th scope="row">C3</th><td>The flow diagram's "run (serialized, policed)"</td><td>core spec <code>:61</code></td><td>Run (scheduled, policed).</td></tr>
+        <tr><th scope="row">C4</th><td>The "Machine-serialized" principle</td><td>core spec <code>:74-78</code></td><td>Runs are scheduled machine-wide; the lock is leadership and the serial fallback.</td></tr>
+        <tr><th scope="row">C5</th><td>Step 5, "Run"</td><td>core spec <code>:175-179</code></td><td>Each step runs under a grant from the scheduler.</td></tr>
+        <tr><th scope="row">C6</th><td>The exit on "lock wait timeout"</td><td>core spec <code>:184-185</code></td><td>The exit on a wait for the scheduler or the lock timing out.</td></tr>
+        <tr><th scope="row">C7</th><td>The dependency list</td><td>core spec <code>:202</code></td><td>Adds <code>unbash</code>.</td></tr>
+        <tr><th scope="row">C8</th><td>"One machine-global lock across all chreode repos" in the summary of decisions</td><td>core spec <code>:283-284</code></td><td>One scheduler across all chreode repos on the machine.</td></tr>
+      </tbody>
+    </table>
+    <ol>
+      <li id="t9-s1"><input type="checkbox"> Read the core spec and confirm each passage is at the lines cited. If one is not there, stop and report which.</li>
+      <li id="t9-s2"><input type="checkbox"> Run the must-match patterns of step 6 before editing. Expected: none matches.</li>
+      <li id="t9-s3"><input type="checkbox"> C1, C2, C3: replace as below. In C3 only the one word changes; add one <code>─</code> to the arrow after it so the second and third lines of the diagram still line up.
+        <pre><code data-lang="markdown">- **Deterministic** — the same change gets the same verdict, every time, on
+  any machine. No "it passed when I re-ran it". One exception: a step that
+  failed alongside other work is rerun once alone, and a pass is recorded as a
+  flake.</code></pre>
+        <pre><code data-lang="markdown">1. `chreode signoff` — the incremental, machine-scheduled local-CI gate that</code></pre>
+        <pre><code data-lang="text">run (scheduled, policed)</code></pre>
+      </li>
+      <li id="t9-s4"><input type="checkbox"> C4, C5: replace as below.
+        <pre><code data-lang="markdown">- **Machine-scheduled.** Steps hold gigabytes; several agents in parallel
+  worktrees running the suite at once swap the machine to death and produce
+  spurious failures. One scheduler per machine (shared across _all_ repos using
+  chreode, since the contended resource is the machine) grants each step its
+  turn, and runs steps side by side when the machine can carry them. The
+  machine lock is leadership: the scheduler holds it while it lives, and a run
+  that cannot reach a scheduler takes it and runs its steps one at a time.</code></pre>
+        <pre><code data-lang="markdown">5. **Run** — run steps in order via the step runner (own process group,
+   timeout, stderr capture for policed steps), each under a grant from the
+   scheduler; export `CHREODE_SIGNOFF=1` to children so tools can quiet
+   themselves under the gate. First failure exits 1. An empty plan asks the
+   scheduler for nothing.</code></pre>
+      </li>
+      <li id="t9-s5"><input type="checkbox"> C6, C7, C8: replace as below.
+        <pre><code data-lang="markdown">Exit codes: 0 success / already signed off / dry-run; 1 step failure,
+precondition failure, merge conflict, or a wait for the scheduler or the lock
+timing out.</code></pre>
+        <pre><code data-lang="markdown">- Dependencies: `commander`, `proper-lockfile`, `jiti`, `picomatch`, `unbash`. Runtime</code></pre>
+        <pre><code data-lang="markdown">- One scheduler across all chreode repos on the machine (the contended
+  resource is the machine, not the repo).</code></pre>
+      </li>
+      <li id="t9-s6"><input type="checkbox"> Pattern check, the core spec, one group per item:
+        <pre><code data-lang="text">C1   must      One exception: a step that failed alongside other work is rerun once alone
+C2   must      the incremental, machine-scheduled local-CI gate
+C3   must      run \(scheduled, policed\)
+C4   must      \*\*Machine-scheduled\.\*\*
+C4   must      The machine lock is leadership
+C4   must      runs its steps one at a time
+C5   must      each under a grant from the scheduler
+C6   must      a wait for the scheduler or the lock timing out
+C7   must      `picomatch`, `unbash`
+C8   must      One scheduler across all chreode repos on the machine
+all  must not  (?i)machine-serialized
+all  must not  run \(serialized
+all  must not  lock wait timeout
+all  must not  machine-global lock
+all  must not  acquire the machine lock
+all  must not  (?i)no longer|previously|has been replaced</code></pre>
+      </li>
+      <li id="t9-s7"><input type="checkbox"> Review the change.
+        <pre><code data-lang="sh">git diff -U0 docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md</code></pre>
+        Expected: eight hunks, one per item, and no other.
+      </li>
+      <li id="t9-s8"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add docs/superpowers/specs/2026-10-11-1702-chreode-core-design.md
+git commit -m "docs(core-spec): describe scheduled runs in place of the machine lock"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-10">
+    <h2>Task 10: Branch verification</h2>
+    <p>Implements <code>sec-tests</code> on the finished branch, and the last two bullets of <code>sec-e2e</code>. It runs once every lane has merged into this branch. The no-<code>dist</code> checks come first, on the checkout as it has never been built; the first build follows. It does not run <code>npm run signoff</code>. It writes no file and makes no commit. A failure here is reported with its output; nothing is patched in this task.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>None.</li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: the finished work of Tasks 1 to 9.</li>
+      <li>Produces: the evidence listed in each step.</li>
+    </ul>
+    <ol>
+      <li id="t10-s1"><input type="checkbox"> Confirm the checkout has never been built, and that every lane has merged into this branch.
+        <pre><code data-lang="sh">git status --ignored --short -- dist
+git status --short
+git log --oneline --first-parent -12</code></pre>
+        Expected: the first two print nothing. The log shows the merges that brought in <code>test/integration/scheduler.spec.ts</code>, <code>docs/scheduler.md</code>, and the rewritten <code>README.md</code>, <code>docs/flakes.md</code> and core spec. If <code>dist</code> exists, stop and report: steps 2 and 3 need a checkout that has never been built.
+      </li>
+      <li id="t10-s2"><input type="checkbox"> <code>npm run typecheck</code> with no <code>dist</code>.
+        <pre><code data-lang="sh">npm run typecheck</code></pre>
+        Expected: exit code 0 and no diagnostic.
+      </li>
+      <li id="t10-s3"><input type="checkbox"> <code>npx vitest run</code> with no <code>dist</code>.
+        <pre><code data-lang="sh">npx vitest run</code></pre>
+        Expected: the config loads without the gate, so no <code>[chreode]</code> wait line and no mention of <code>dist/gate</code>. Every file but <code>test/integration/scheduler.spec.ts</code> passes. That file fails, and every one of its failures carries this message and nothing else:
+        <pre><code data-lang="text">test/integration/scheduler.spec.ts needs the built CLI (dist/cli.js). Run `npm test`, which builds first.</code></pre>
+        No case of that file is reported as skipped, and <code>git status --ignored --short -- dist</code> still prints nothing afterwards: the file did not build. Any other failing file, or any other message, is reported with its output.
+      </li>
+      <li id="t10-s4"><input type="checkbox"> The whole suite, with the scheduler. This is the checkout's first build, so it is also the first run that loads the gate.
+        <pre><code data-lang="sh">npm test</code></pre>
+        Expected: the build runs, then every test file passes with 0 failed. The run is queued by the machine's scheduler; a wait reason on stderr is normal. If the gate throws, or the config is rejected for its <code>mediate</code> key or its timing allow entry, stop and report it with the output.
+      </li>
+      <li id="t10-s5"><input type="checkbox"> The case table is the test list: confirm the fifteen rows of <code>tbl-e2e</code> each have their test.
+        <pre><code data-lang="sh">npx vitest run test/integration/scheduler.spec.ts --reporter=verbose</code></pre>
+        Expected: 17 passed, with these names: the two harness tests of Task 2 (<code>each case gets a short scheduler directory...</code>, <code>a blocked fixture exits...</code>) and one per row, listed here in the table's order: <code>two run jobs are running at once...</code>; <code>a run job waits with a holds reason...</code>; <code>a step that fails in company is rerun alone...</code>; <code>a second check finds the check note...</code>; <code>a job outlives its killed watcher...</code>; <code>cancel ends a job blocked by holds...</code>; <code>the same check started twice at once joins...</code>; <code>--wait 1s on a blocked job exits 75...</code>; <code>CHREODE_NO_SCHEDULER=1 runs the command in its own process...</code>; <code>hook denies a mediated command...</code>; <code>hook answers SessionStart...</code>; <code>install --no-protect wraps...</code>; <code>a gated vitest run is a direct unit...</code>; <code>a step that runs chreode run inside its grant...</code>; <code>scheduler report counts the units...</code>.
+      </li>
+      <li id="t10-s6"><input type="checkbox"> The two existing integration suites are unchanged and pass.
+        <pre><code data-lang="sh">git diff main -- test/integration/signoff.spec.ts test/integration/reporters.spec.ts
+npx vitest run test/integration/signoff.spec.ts test/integration/reporters.spec.ts</code></pre>
+        Expected: the diff prints nothing; 2 files passed, 17 tests (15 in <code>signoff.spec.ts</code>, 2 in <code>reporters.spec.ts</code>).
+      </li>
+      <li id="t10-s7"><input type="checkbox"> The whole suite with <code>CHREODE_NO_SCHEDULER=1</code>.
+        <pre><code data-lang="sh">CHREODE_NO_SCHEDULER=1 npm test</code></pre>
+        Expected: every test file passes with 0 failed, the same count as step <code>t10-s4</code>. The end-to-end cases still start their own scheduler, because each removes the variable.
+      </li>
+      <li id="t10-s8"><input type="checkbox"> The whole suite with <code>CI=true</code>.
+        <pre><code data-lang="sh">CI=true npm test</code></pre>
+        Expected: every test file passes with 0 failed, the same count as step <code>t10-s4</code>.
+      </li>
+      <li id="t10-s9"><input type="checkbox"> Lint and types.
+        <pre><code data-lang="sh">npm run lint
+npm run typecheck</code></pre>
+        Expected: both exit 0.
+      </li>
+    </ol>
+  </section>
+</article>

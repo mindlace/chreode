@@ -1,0 +1,233 @@
+<article>
+  <header>
+    <h1>Scheduler probe</h1>
+    <p>Samples machine pressure and the process trees of running units.</p>
+  </header>
+
+  <section id="sec-source">
+    <h2>Where this comes from</h2>
+    <p>This is the <code>probe</code> subsystem of the <a href="../design/2026-11-27-2145-test-scheduler.html">machine-wide test scheduler design</a>. The design holds the goal, the partner's rulings and the reasons behind them.</p>
+    <ul>
+      <li>Produces: S4.</li>
+      <li>Rows embedded below, word for word from the design: S4.</li>
+      <li>It builds and tests against the contracts, with fakes for the rows it calls, and waits only for <code>contracts</code> to land.</li>
+    </ul>
+  </section>
+
+  <section id="sec-charter">
+    <h2>Charter</h2>
+    <p>The probe turns a handful of system commands into the two sample types of S4. It decides nothing; the policy reads its numbers.</p>
+    <p>It writes <code>src/scheduler/probe/**</code> and nothing else.</p>
+  </section>
+
+  <section id="sec-design">
+    <h2>Design</h2>
+    <pre><code data-lang="ts">export interface ProbeDeps {
+  run: (file: string, args: readonly string[]) => Promise&lt;string&gt;;
+  now: () => number;
+  os: { loadavg(): number[]; freemem(): number };
+}
+
+export function createProbe(platform?: NodeJS.Platform, deps?: Partial&lt;ProbeDeps&gt;): Probe;</code></pre>
+    <ul>
+      <li>The default <code>run</code> is <code>execFile</code> with a five-second timeout, rejecting on a non-zero exit.</li>
+      <li>It runs each command with the probe process's environment and <code>LC_ALL</code> set to <code>C</code>, so every number is printed with a point as its decimal mark, whatever locale the scheduler was started in.</li>
+      <li>This covers every command of both probes. The parsers read the <code>C</code> locale's formats only; a number in any other form is a reading that cannot be taken.</li>
+      <li><code>createProbe</code> returns the darwin probe when the platform is <code>darwin</code> and the fallback probe otherwise.</li>
+      <li>While a call is in flight, a second call of the same method with the same arguments shares its result.</li>
+    </ul>
+
+    <section id="sec-darwin-machine">
+      <h3>darwin: <code>machine()</code></h3>
+      <pre><code data-lang="sh">sysctl -n kern.memorystatus_vm_pressure_level vm.swapusage vm.loadavg
+vm_stat</code></pre>
+      <table id="tbl-machine-fields">
+        <caption>Where each machine field comes from on darwin</caption>
+        <thead><tr><th scope="col">Field</th><th scope="col">Source</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>pressureLevel</code></th><td>The first <code>sysctl</code> line. A value other than 1, 2 or 4 becomes 1.</td></tr>
+          <tr><th scope="row"><code>swapUsedBytes</code></th><td>The <code>used</code> part of <code>vm.swapusage</code>, with K, M and G as powers of 1024.</td></tr>
+          <tr><th scope="row"><code>loadAvg1</code></th><td>The first number inside the braces of <code>vm.loadavg</code>.</td></tr>
+          <tr><th scope="row"><code>freeBytes</code></th><td><code>Pages free</code> times the page size in the first line of <code>vm_stat</code>.</td></tr>
+          <tr><th scope="row"><code>compressorBytes</code></th><td><code>Pages occupied by compressor</code> times the page size.</td></tr>
+          <tr><th scope="row"><code>swapOutPages</code></th><td><code>Swapouts</code>.</td></tr>
+          <tr><th scope="row"><code>kernelCpuMs</code></th><td>The probe's stored <code>kernel_task</code> reading.</td></tr>
+          <tr><th scope="row"><code>kernelCores</code></th><td>The probe's stored <code>kernel_task</code> rate.</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>The two commands run in parallel.</li>
+        <li>If <code>sysctl</code> fails, <code>pressureLevel</code> is 1, <code>swapUsedBytes</code> is null and <code>loadAvg1</code> comes from <code>os.loadavg()</code>.</li>
+        <li>If <code>vm_stat</code> fails, <code>freeBytes</code> comes from <code>os.freemem()</code> and the other two <code>vm_stat</code> fields are null.</li>
+      </ul>
+    </section>
+
+    <section id="sec-darwin-trees">
+      <h3>darwin: <code>trees()</code></h3>
+      <pre><code data-lang="sh"># always
+ps -axo pid=,ppid=,pgid=,rss=,time=
+# with footprint, as well
+top -l 1 -stats pid,mem,time</code></pre>
+      <ul>
+        <li>A process belongs to a root's tree when its process group equals the root's <code>pgid</code>, or when following parent ids from it reaches <code>rootPid</code>.</li>
+        <li>A process that belongs to two roots' trees is counted in both.</li>
+        <li>Tree membership always comes from <code>ps</code>.</li>
+        <li><code>ps</code> reports <code>rss</code> in kibibytes. <code>rssBytes</code> is the sum over the tree times 1024.</li>
+        <li><code>cpuMs</code> is the sum of the tree's CPU times from <code>ps</code>.</li>
+        <li>A CPU time has the form <code>[[days-]hours:]minutes:seconds[.hundredths]</code>.</li>
+        <li>With <code>footprint</code>, the two commands run in parallel, and <code>footprintBytes</code> is the sum of <code>top</code>'s <code>MEM</code> column over the tree's pids.</li>
+        <li>A <code>MEM</code> value is a number, an optional B, K, M or G suffix, and an optional trailing <code>+</code> or <code>-</code>. B and no suffix mean bytes; K, M and G are powers of 1024.</li>
+        <li>A <code>MEM</code> cell of any other form, such as <code>N/A</code>, is unreadable. Its row counts as 0 bytes and the rest of the tree is summed.</li>
+        <li>A pid of the tree that has no row in <code>top</code>'s table counts as 0 bytes too.</li>
+        <li>When the tree has processes and none of them has a readable <code>MEM</code> cell, <code>footprintBytes</code> is null, so a footprint of zero is never reported for a tree that was not measured.</li>
+        <li>A row's cells are read separately. An unreadable <code>MEM</code> cell does not stop the row's time from being read.</li>
+        <li><code>top</code> prints a header before its table. Parsing starts at the line after the one that begins with <code>PID</code>.</li>
+        <li>If <code>ps</code> fails, every root is reported with <code>processes</code> 0, <code>rssBytes</code> 0 and null for the rest.</li>
+        <li>If <code>top</code> fails, <code>footprintBytes</code> is null and the <code>kernel_task</code> readings are left as they were.</li>
+        <li><code>trees([], { footprint: false })</code> runs no command and returns an empty array.</li>
+        <li><code>trees([], { footprint: true })</code> still runs <code>top</code>, so <code>kernel_task</code> is read.</li>
+      </ul>
+    </section>
+
+    <section id="sec-kernel">
+      <h3>The <code>kernel_task</code> readings</h3>
+      <ul>
+        <li>The <code>top</code> row whose pid is 0 gives <code>kernel_task</code>'s cumulative CPU time.</li>
+        <li>The probe stores that time with the time it was read.</li>
+        <li>The row's <code>MEM</code> cell plays no part in the reading. If the row is missing or its time cannot be read, no reading is stored and the stored ones stay as they were.</li>
+        <li>When it stores a second reading, it also stores the rate: the rise in CPU milliseconds divided by the milliseconds between the two readings.</li>
+        <li>A rate is worked out only when the new reading was read later than the stored one and its CPU time is not lower. A CPU time that did not rise gives a rate of 0.</li>
+        <li>Otherwise the new reading replaces the stored one and the stored rate stays as it was, null if there was none. The next reading is measured against the new one.</li>
+        <li>Every <code>machine()</code> result carries the stored time and the stored rate. They are null until they exist.</li>
+        <li>Nothing clears them.</li>
+      </ul>
+    </section>
+
+    <section id="sec-fallback">
+      <h3>Other platforms</h3>
+      <ul>
+        <li><code>machine()</code> returns <code>os.loadavg()[0]</code>, <code>os.freemem()</code>, pressure level 1 and null for every other field.</li>
+        <li><code>trees()</code> runs <code>ps -eo pid=,ppid=,pgid=,rss=,time=</code> and builds trees as on darwin.</li>
+        <li><code>footprintBytes</code> is always null, whatever <code>footprint</code> says.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-tests">
+    <h2>Tests</h2>
+    <ul>
+      <li>Each parser is tested against output captured from the target machine, held as strings in the spec files.</li>
+      <li>Tree membership: by descent, by process group, both, a process whose parent has exited, a root that has exited.</li>
+      <li>Memory and time parsing: every suffix, <code>0B</code>, a bare number, the trailing sign, times with days and without hours.</li>
+      <li>An unreadable <code>MEM</code> cell: its row counts as 0 in a tree with other readable rows; a tree with no readable row has a null <code>footprintBytes</code>; a pid missing from <code>top</code> counts as 0; a pid-0 row with an unreadable <code>MEM</code> cell still gives its reading.</li>
+      <li>A second <code>kernel_task</code> reading read at the same time as the first, read earlier, or with a lower CPU time: the reading is replaced and <code>kernelCores</code> stays as it was. One with the same CPU time read later gives 0.</li>
+      <li>Each command failing in turn gives the documented defaults and never throws.</li>
+      <li><code>kernelCpuMs</code> and <code>kernelCores</code>: null before any footprint sample, the time alone after one, both after two, and both carried on later <code>machine</code> calls.</li>
+      <li>The fallback probe on a non-darwin platform name.</li>
+      <li>The default <code>run</code>: the command's environment has <code>LC_ALL</code> set to <code>C</code>, over an inherited <code>LC_ALL</code> of another value, and keeps the other inherited variables.</li>
+    </ul>
+  </section>
+
+  <section id="sec-interfaces">
+    <h2>Interface table</h2>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+      </tbody>
+    </table>
+
+    <section id="sec-if-s4">
+      <h3>S4 Probe</h3>
+      <pre><code data-lang="ts">export interface MachineSample {
+  at: number;
+  loadAvg1: number;
+  pressureLevel: 1 | 2 | 4;
+  swapUsedBytes: number | null;
+  swapOutPages: number | null;
+  compressorBytes: number | null;
+  freeBytes: number;
+  kernelCpuMs: number | null;
+  kernelCores: number | null;
+}
+
+export interface TreeRoot {
+  grantId: string;
+  rootPid: number;
+  pgid: number | null;
+}
+
+export interface TreeSample {
+  grantId: string;
+  at: number;
+  processes: number;
+  rssBytes: number;
+  footprintBytes: number | null;
+  cpuMs: number | null;
+}
+
+export interface Probe {
+  machine(): Promise&lt;MachineSample&gt;;
+  trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+}
+
+export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+      <dl>
+        <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+        <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+        <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+        <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+        <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+        <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+      </dl>
+      <ul>
+        <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+        <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+        <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+        <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+  </section>
+
+  <section id="sec-not-here">
+    <h2>Not in this spec</h2>
+    <ul>
+      <li>Any file outside this unit's write set. A change needed there is raised as a question, not made.</li>
+      <li>Everything the design lists as out of scope.</li>
+    </ul>
+  </section>
+</article>
