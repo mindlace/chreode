@@ -56,7 +56,7 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
     <ul>
       <li>The module-level functions and <code>jobs</code> are <code>createJobs()</code> with real dependencies.</li>
       <li>The default <code>paths</code> is <code>schedulerPaths(process.env)</code>, read at each call, so <code>CHREODE_SCHEDULER_DIR</code> isolates tests.</li>
-      <li>Jobs work whether or not <code>schedulerEnabled</code> is true.</li>
+      <li>The job functions do not consult <code>schedulerEnabled</code>. The commands that submit jobs do, and submit none when it is false.</li>
     </ul>
   </section>
 
@@ -118,7 +118,8 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
         <li>On <code>SIGTERM</code> it aborts the context's signal and remembers that the job was cancelled.</li>
         <li>A wait for the scheduler ends because the session sees the abort.</li>
         <li>A running step ends because chreode's step runner forwards the same <code>SIGTERM</code> to it.</li>
-        <li>When <code>main</code> returns after a cancel, whatever its code, the runner finishes the job as <code>cancelled</code> with exit code 130.</li>
+        <li>When <code>main</code> returns 0 after a cancel, the work had already completed, and the job is finished as <code>passed</code>.</li>
+        <li>When <code>main</code> returns any other code after a cancel, or rejects, the job is finished as <code>cancelled</code> with exit code 130.</li>
       </ul>
     </section>
   </section>
@@ -331,10 +332,12 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
-        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped. A cancelled signoff never pushes or posts.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
         <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
-        <li>When <code>CHREODE_GRANT</code> is set, or <code>--no-detach</code> is given, a command creates no job and does its work in its own process, as chreode does today.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
       </ul>
@@ -386,6 +389,7 @@ export interface PolicyFile {
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
         <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
         <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
         <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>

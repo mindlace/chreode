@@ -165,7 +165,8 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <li>The steps failed when the last result is not a pass.</li>
       <li>The labels whose outcome is <code>allowed-stderr</code> go to the tail as today.</li>
       <li>The flake phase, the checkout check and the tail are unchanged and run after the session is closed.</li>
-      <li>When the context's signal has aborted, signoff returns exit code 1 after the flake phase and runs no tail.</li>
+      <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff returns exit code 1 and runs no tail.</li>
+      <li>Once the tail has begun, it runs to its end whatever the signal does.</li>
       <li><code>runSignoffReport</code> returns the exit code today's <code>runSignoff</code> returns, with the step results.</li>
       <li>When it stops before the steps, its step list is empty.</li>
       <li><code>runSignoff</code> calls <code>runSignoffReport</code> and returns its exit code.</li>
@@ -191,7 +192,7 @@ export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid:
       <li>The unit's <code>command</code> is the runner commands joined by <code> &amp;&amp; </code>.</li>
       <li>It holds one grant across all the commands.</li>
       <li>Each command runs through <code>runShell</code> with the grant's environment added.</li>
-      <li>The first command's <code>onSpawn</code> calls <code>grant.started(pid, null)</code>; later commands are not reported.</li>
+      <li>Each command's <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
       <li>The grant is released as <code>passed</code> or <code>failed</code>, and the session closed, in a <code>finally</code>.</li>
       <li>Run as a signoff step, the session is inherited and costs nothing.</li>
       <li><code>BurnInDeps</code> loses <code>run</code> and gains <code>runShell</code>, <code>openSession</code> and <code>repo</code>, injected in tests.</li>
@@ -655,10 +656,12 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
-        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped. A cancelled signoff never pushes or posts.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
         <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
-        <li>When <code>CHREODE_GRANT</code> is set, or <code>--no-detach</code> is given, a command creates no job and does its work in its own process, as chreode does today.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
       </ul>

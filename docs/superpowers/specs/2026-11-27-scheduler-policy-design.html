@@ -292,7 +292,7 @@ export interface SchedulerStatus {
         <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
         <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
         <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
-        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
         <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
         <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
         <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>

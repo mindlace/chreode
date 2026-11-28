@@ -350,7 +350,7 @@ export interface SchedulerStatus {
         <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
         <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
         <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
-        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
         <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
         <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
         <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
@@ -856,6 +856,7 @@ export interface PolicyFile {
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
         <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
         <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
         <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
@@ -1026,10 +1027,12 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
-        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped. A cancelled signoff never pushes or posts.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
         <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
-        <li>When <code>CHREODE_GRANT</code> is set, or <code>--no-detach</code> is given, a command creates no job and does its work in its own process, as chreode does today.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
       </ul>
@@ -1075,7 +1078,8 @@ chreode hook</code></pre>
         <li>It writes no note when a step was skipped with <code>--skip</code> or passed only through <code>--allow-stderr</code>, so a partial check never moves the base.</li>
         <li>It applies stderr policing, and the reporters log flakes to the same flake log, so they reach <code>flake-report</code>. It does not run the flake ledger phase.</li>
         <li>It exits non-zero when a step's final outcome is not a pass.</li>
-        <li><code>--json</code> prints the <code>RunReport</code>, the exit code and one <code>StepResult</code> per step, as the only thing on stdout. Everything else goes to stderr.</li>
+        <li><code>--json</code> prints the <code>RunReport</code>: the exit code and one <code>StepResult</code> per step.</li>
+        <li>When the command watched a job, the report is the only thing on stdout and everything else goes to stderr. Run in its own process, the report is the last line of stdout.</li>
       </ul>
     </section>
     <section id="sec-cmd-run">
@@ -1150,11 +1154,13 @@ chreode hook</code></pre>
       <li><code>FlakeEvent.runner</code> widens as in S8.</li>
       <li><code>src/jobs/runner.ts</code> exists as the job runner's entry point, calling <code>runJob</code> with the CLI's <code>main</code>.</li>
       <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions.</li>
+      <li>The plain <code>npm run signoff</code>, which submits a job, is expected to work only once every unit has landed.</li>
+      <li>The stand-ins do not support cancelling. Cancellation is complete once <code>client</code> and <code>runner</code> have landed.</li>
       <li>Three stubs are working stand-ins, so <code>chreode signoff --no-detach</code> works on the branch after every merge, whatever order the units land in.
         <ul>
           <li><code>signoffCommand</code> runs signoff in its own process, as chreode does today.</li>
           <li><code>runSignoffReport</code> calls <code>runSignoff</code> and returns its exit code with no steps.</li>
-          <li><code>openSession</code> returns a serial session that takes the machine lock on its first <code>acquire</code> and releases it on <code>close</code>.</li>
+          <li><code>openSession</code> returns a serial session that takes the machine lock on its first <code>acquire</code> and releases it on <code>close</code>. With <code>CHREODE_GRANT</code> set it returns an inherited session that takes no lock.</li>
         </ul>
       </li>
       <li><code>schedulerPaths</code>, <code>repoId</code>, <code>variantOf</code>, <code>describeWait</code>, <code>parseDuration</code> and the <code>ENV</code> names are implemented, not stubbed.</li>

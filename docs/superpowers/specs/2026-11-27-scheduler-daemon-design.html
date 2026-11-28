@@ -83,6 +83,7 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A grant's id is <code>newId()</code>, a UUID in production.</li>
       <li>A grant with a <code>holderPid</code> has the tree root <code>{ rootPid: holderPid, pgid: null }</code> from the moment it is granted.</li>
       <li>Any other grant has no tree root until its <code>started</code> message arrives.</li>
+      <li>A later <code>started</code> for the same grant replaces its tree root. Its peaks carry on.</li>
     </ul>
   </section>
 
@@ -176,6 +177,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>For <code>abandoned</code> and <code>exited</code>, the duration is the time since the grant and the exit code is null.</li>
       <li>Ending a grant reads its telemetry file and logs a <code>telemetry</code> record if the file held any record.</li>
       <li>It then removes the telemetry file. A missing file is not an error.</li>
+      <li>If reading or removing the telemetry file throws, the failure is reported through <code>error</code> and the grant ends as if the file were empty.</li>
+      <li>Nothing in ending a grant may prevent the <code>released</code> answer from being sent.</li>
       <li>It then logs the <code>release</code> record, with null peaks for a grant that was never sampled.</li>
       <li>It passes the grant's <code>grant</code> and <code>release</code> records to <code>history.observe</code>.</li>
       <li><code>coRan</code> is true when the grant overlapped any other.</li>
@@ -295,7 +298,7 @@ export interface SchedulerStatus {
         <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
         <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
         <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
-        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
         <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
         <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
         <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
@@ -364,6 +367,7 @@ export interface PolicyFile {
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
         <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
         <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
         <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>

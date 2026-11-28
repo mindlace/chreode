@@ -73,7 +73,7 @@ export const stopCommand: CommandFn&lt;Record&lt;string, never&gt;, ClientDeps &
       <li>If step 3 or 4 fails or times out, log one line that says the scheduler is unavailable and why, and return a <code>serial-fallback</code> session.</li>
       <li>The retiring loop of step 5 has no limit of its own. The session's <code>maxWaitMs</code> bounds it; past that, the session falls back as above.</li>
       <li>The request's <code>jobId</code> is <code>CHREODE_JOB</code> from <code>deps.env</code>, or null.</li>
-      <li>When <code>deps.signal</code> is already aborted, <code>openSession</code> rejects with <code>SchedulerCancelled</code>.</li>
+      <li><code>openSession</code> never rejects. When <code>deps.signal</code> is already aborted, it returns a session whose first <code>acquire</code> rejects with <code>SchedulerCancelled</code>.</li>
     </ul>
   </section>
 
@@ -103,6 +103,7 @@ spawn(process.execPath, [entry], {
       <li>The grant's <code>env</code> sets <code>CHREODE_GRANT</code> to the grant id and <code>CHREODE_TELEMETRY</code> to its telemetry path.</li>
       <li><code>Grant.started</code> sends <code>started</code>.</li>
       <li><code>Grant.release</code> sends <code>release</code> and resolves on <code>released</code>.</li>
+      <li>If no <code>released</code> arrives within five seconds, <code>release</code> resolves with <code>coRan</code> false and logs that the scheduler did not answer.</li>
       <li>An <code>acquire</code> that has waited its limit sends <code>cancel</code>, closes the session and rejects with <code>SchedulerWaitTimeout</code>.</li>
       <li>When <code>deps.signal</code> aborts during a wait, the session sends <code>cancel</code>, closes and rejects with <code>SchedulerCancelled</code>.</li>
       <li>An <code>error</code> message for a pending want rejects that <code>acquire</code> with the message text.</li>
@@ -131,6 +132,7 @@ spawn(process.execPath, [entry], {
       <li><code>close</code> releases the lock.</li>
       <li>A grant's id is <code>serial</code>, and its <code>started</code> does nothing.</li>
       <li><code>deps.signal</code> aborting while the lock is awaited rejects the <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
+      <li>The lock module has no abort of its own and is not edited. The session races the lock's promise against the signal, and releases the lock at once if it arrives after the abort.</li>
       <li>Because the scheduler holds the same lock while it lives, a fallback session never runs alongside scheduled work.</li>
     </ul>
   </section>
@@ -425,7 +427,7 @@ export interface SchedulerStatus {
         <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
         <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
         <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
-        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
         <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
         <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
         <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
@@ -494,6 +496,7 @@ export interface PolicyFile {
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
         <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
         <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
         <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>

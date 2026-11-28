@@ -171,6 +171,8 @@ export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;Daemo
       <li><code>signoffCommand</code> ignores the job flags. It calls <code>runSignoff</code> in its own process with the options <code>resolveSignoffOptions</code> gives, as the <code>signoff</code> action does today.</li>
       <li><code>runSignoffReport</code> calls <code>runSignoff</code> and returns its exit code with an empty step list.</li>
       <li><code>openSession</code> returns a session of mode <code>serial-fallback</code>. Its first <code>acquire</code> takes the machine lock at <code>schedulerPaths(env).leaderLock</code> with the existing retrying lock; <code>close</code> releases it.</li>
+      <li>With <code>CHREODE_GRANT</code> set and not empty, the stand-in <code>openSession</code> returns a session of mode <code>inherited</code> that takes no lock.</li>
+      <li>The stand-ins ignore <code>signal</code> and <code>onWait</code>. Cancelling and wait reporting arrive with the <code>client</code> and <code>runner</code> units.</li>
       <li><code>src/scheduler/main.ts</code> calls <code>startDaemon(process.env)</code> and sets the exit code from its result.</li>
       <li><code>src/jobs/runner.ts</code> calls <code>runJob(process.argv[2], main)</code> and sets the exit code from its result.</li>
       <li><code>DaemonDeps</code> is declared in <code>src/scheduler/daemon/index.ts</code> as an empty interface. The daemon unit gives it its fields.</li>
@@ -381,7 +383,7 @@ export interface SchedulerStatus {
         <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
         <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
         <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
-        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant.</dd>
+        <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
         <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
         <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
         <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
@@ -887,6 +889,7 @@ export interface PolicyFile {
         <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
         <li><code>schedulerEnabled</code> is false when <code>CHREODE_NO_SCHEDULER</code> is <code>1</code>, when <code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not, or when the socket path is longer than 100 bytes. Otherwise it is true.</li>
         <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+        <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
         <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
         <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
         <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
@@ -1058,10 +1061,12 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
-        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped. A cancelled signoff never pushes or posts.</li>
+        <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
+        <li>A signoff cancelled before its tail begins never pushes or posts.</li>
+        <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
         <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
-        <li>When <code>CHREODE_GRANT</code> is set, or <code>--no-detach</code> is given, a command creates no job and does its work in its own process, as chreode does today.</li>
+        <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
       </ul>
