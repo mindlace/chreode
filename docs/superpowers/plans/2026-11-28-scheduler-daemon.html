@@ -33,7 +33,7 @@
         <tr><th scope="row"><code>testing.ts</code></th><td>The test harness every core spec uses.</td><td>1</td></tr>
       </tbody>
     </table>
-    <aside data-kind="question"><strong>Open questions</strong> Three questions are filed with the conductor: <code>daemon-2</code> (the wait reason when none was given), <code>daemon-3</code> (how the shell learns a retiring core stopped) and <code>daemon-4</code> (which footprint <code>status</code> shows). Each task that waits on one says so. Those steps are brought into line with the spec once it states the answer.</aside>
+    <aside data-kind="question"><strong>Open questions</strong> Two questions are filed with the conductor: <code>daemon-3</code> (how the shell learns a retiring core stopped) and <code>daemon-4</code> (which footprint <code>status</code> shows). Each task that waits on one says so. Those steps are brought into line with the spec once it states the answer.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -647,7 +647,9 @@ export function harness(opts?: {
       <li><code>advance(ms)</code> moves the clock forward, firing each timer set through <code>setTimer</code> at its due time and in order, and lets pending promises settle after each. It uses no timed wait.</li>
       <li><code>afterChange</code> has an empty body in this task. Tasks 2 and 5 fill it.</li>
     </ul>
-    <aside data-kind="question"><strong>Waits on daemon-2</strong> The <code>reason</code> of a waiting unit in <code>status</code> when no reason has been given. Until the spec states it, the status test in this task asserts everything about a waiting entry except <code>reason</code>.</aside>
+    <ul>
+      <li>In a <code>status</code> answer, a pending want whose <code>reason</code> is null is shown as <code>{ kind: 'ahead', units: n }</code>, with <code>n</code> the number of pending wants before it in arrival order of their requests. The stand-in is built for the answer; <code>want.reason</code> stays null.</li>
+    </ul>
     <ol>
       <li id="t1-s1"><input type="checkbox"> Write <code>testing.ts</code> and the failing tests in <code>messages.spec.ts</code>. One test per line of spec <code>sec-messages</code> that does not need a grant, with these names and assertions:
         <pre><code data-lang="ts">it('answers a message before hello with a protocol error', () => {
@@ -698,7 +700,7 @@ it('logs an enqueue with the client pid', () => {
           <li><code>'rejects started and release for an unknown grant'</code>: both <code>unknown-grant</code>.</li>
           <li><code>'removes a cancelled request and logs the cancel with cause client'</code>: the <code>cancel</code> record is <code>{ type: 'cancel', requestId, cause: 'client' }</code>; a later <code>want</code> is <code>unknown-request</code>.</li>
           <li><code>'removes the requests of a closed connection and logs each cancel with cause disconnect'</code>: two requests on one client, <code>drop()</code>, two <code>cancel</code> records in arrival order.</li>
-          <li><code>'answers status with waiting units in arrival order'</code>, with <code>ready: false</code>: two clients, each with a pending want; <code>status.waiting</code> holds <code>requestId</code>, <code>unit</code>, <code>origin</code>, <code>jobId</code> and <code>enqueuedAt</code> for each, in arrival order; <code>schedulerPid</code> is <code>process.pid</code>, <code>policy</code> is the policy's name, <code>braked</code> is <code>[]</code>, <code>sample</code> is null and <code>running</code> is <code>[]</code>.</li>
+          <li><code>'answers status with waiting units in arrival order'</code>, with <code>ready: false</code>: two clients, each with a pending want; <code>status.waiting</code> holds <code>requestId</code>, <code>unit</code>, <code>origin</code>, <code>jobId</code> and <code>enqueuedAt</code> for each, in arrival order; their reasons are <code>{ kind: 'ahead', units: 0 }</code> and <code>{ kind: 'ahead', units: 1 }</code>, and neither client was sent <code>queued</code>; <code>schedulerPid</code> is <code>process.pid</code>, <code>policy</code> is the policy's name, <code>braked</code> is <code>[]</code>, <code>sample</code> is null and <code>running</code> is <code>[]</code>.</li>
           <li><code>'answers a wrongly shaped message with bad-message and changes nothing'</code> (Review Focus 1): after <code>hello</code>, each of <code>null</code>, <code>'x'</code>, <code>{ type: 'nope' }</code>, <code>{ type: 'enqueue', request: { requestId: 'r', origin: 'run', jobId: null, units: [] } }</code> and <code>{ type: 'want', requestId: 'r1', unitIndex: '0', attempt: 1, exclusive: false, holderPid: null }</code> is answered <code>bad-message</code>; <code>closed</code> stays false; a <code>status</code> afterwards shows nothing waiting.</li>
           <li><code>'reports a handler exception and keeps serving'</code>: the test replaces <code>h.log.append</code> with one that throws once on the <code>enqueue</code> record; the answer is <code>bad-message</code>, <code>h.errors</code> has one entry, and a following <code>status</code> is answered.</li>
           <li><code>'reports a send that throws and carries on'</code> (Review Focus 2): the test calls <code>h.core.connect</code> itself with a connection whose <code>send</code> throws; <code>hello</code> on it puts one entry in <code>h.errors</code>, and a second client is still welcomed.</li>
@@ -761,7 +763,9 @@ git commit -m "feat(daemon): core state and message handling"</code></pre>
       <li>The <code>holds</code> reason is <code>{ kind: 'holds', resource, heldBy }</code>, with the first shared entry in the candidate's own <code>holds</code> order and the key of the earliest grant that holds it.</li>
       <li><code>makeGrant</code> does these in order: takes <code>newId()</code>; builds the entry (an exclusive want gives an exclusive grant; a <code>holderPid</code> gives the root <code>{ grantId, rootPid: holderPid, pgid: null }</code>); marks it and every held grant as overlapping each other; logs the <code>grant</code> record with <code>waitMs = now - want.wantedAt</code> and <code>alongside</code> the held grant ids in grant order; clears the request's want and sets its <code>grantId</code>; sets <code>lastAdmissionAt</code>; sends <code>grant</code> with <code>telemetryPath</code>.</li>
     </ul>
-    <aside data-kind="question"><strong>Waits on daemon-2</strong> What reason a candidate has when the policy returned none for it, or threw. Until the spec states it, such a candidate keeps the reason it had and no <code>queued</code> is sent for it; the tests below do not assert that case.</aside>
+    <ul>
+      <li>A step that gives a pending want no reason leaves <code>want.reason</code> as it was and sends nothing for it. That covers a policy that throws, one that names an unknown id, and one whose <code>reasons</code> has no entry for a candidate it did not admit.</li>
+    </ul>
     <ol>
       <li id="t2-s1"><input type="checkbox"> Write the failing tests in <code>admission.spec.ts</code>:
         <pre><code data-lang="ts">it('grants in arrival order of requests, not of wants', async () => {
@@ -823,6 +827,8 @@ it('logs a grant with its wait and the grants alongside it', async () => {
           <li><code>'gives each unit its estimate from the history'</code>: <code>estimates</code> keyed by <code>keyOf</code>; the policy's input has that estimate on the waiting unit, and on the running unit at the next step.</li>
           <li><code>'passes params to the policy unchanged'</code>: <code>params: { memFraction: 0.5 }</code> is the input's <code>params</code>.</li>
           <li><code>'sends queued when a reason changes, and not again while it stays'</code>: a policy that admits nothing with reason <code>{ kind: 'ceiling', running: 0, max: 1 }</code>; one <code>queued</code> after the want, none after <code>advance(5000)</code>; then the policy's reason changes and a second <code>queued</code> follows.</li>
+          <li><code>'sends no queued for a want with no reason, and shows it as ahead in status'</code>: three cases, each with two clients' wants pending: a policy that throws, a policy that names an unknown id, and a policy that admits nothing with empty <code>reasons</code>. In each, neither client was sent <code>queued</code>, and <code>status.waiting</code> shows the reasons <code>{ kind: 'ahead', units: 0 }</code> and <code>{ kind: 'ahead', units: 1 }</code>.</li>
+          <li><code>'keeps a reason, with no second queued, when a later step gives none'</code>: a policy that gives <code>{ kind: 'ceiling', running: 0, max: 1 }</code> on its first call and throws afterwards; after <code>advance(5000)</code> and a second client's want, the first client has exactly one <code>queued</code> and <code>status</code> still shows the ceiling reason for it.</li>
           <li><code>'counts ahead as the earlier requests still present'</code>: three requests; the third's <code>queued.ahead</code> is 2, and 1 after the first is cancelled and its reason next changes.</li>
           <li><code>'logs a decision when it admits, and otherwise only on change'</code>: a policy that admits nothing: one <code>decision</code> record after the first want, none after two more steps with the same candidates, one more when a second want changes the candidate ids, one more when <code>braked</code> changes. The record's <code>input</code> is the full <code>PolicyInput</code>.</li>
           <li><code>'runs the next step after recheckInMs'</code>: a policy with <code>recheckInMs: 700</code> that admits on its second call; no grant at 699 ms, a grant at 700 ms.</li>
@@ -866,6 +872,7 @@ git commit -m "feat(daemon): admission step and grants"</code></pre>
       <li>The stall note is checked after the policy has declined. The step sets <code>stallSince</code> to <code>now</code> when no grant is held, at least one candidate remains, and it is null. It clears it when a grant is made or no candidate remains.</li>
       <li>When <code>now - stallSince &gt;= STALL_MS</code> and the policy admitted nothing in this step, the core logs <code>{ type: 'forced', unitId, rule: 'empty-machine' }</code> with the first candidate's waiting id, then grants it with <code>makeGrant</code>.</li>
       <li>The stall rule applies when the policy threw, too.</li>
+      <li>The note is never taken before <code>ready</code>: the step returns before it reaches the rule. Add the test <code>'does not count the time before ready towards the stall'</code>: <code>ready: false</code>, a want, <code>advance(STALL_MS)</code>, <code>ready</code> under a policy that admits nothing; no <code>forced</code> record until a further <code>STALL_MS</code> has passed.</li>
     </ul>
     <ol>
       <li id="t3-s1"><input type="checkbox"> Write the failing tests in <code>rerun.spec.ts</code>:
