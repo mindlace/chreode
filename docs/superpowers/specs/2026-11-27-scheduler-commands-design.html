@@ -250,6 +250,10 @@ export function runCheck(
       <li>The exit code is the command's, or 1 when it could not be started or was killed by a signal.</li>
       <li>If <code>acquire</code> rejects, the error's message is written and the exit code is 1.</li>
       <li>It applies no timeout, no stderr policing and no rerun, and its step list is empty.</li>
+      <li>Inline with <code>--json</code> and no context, it writes the <code>RunReport</code> as the last line on stdout: the exit code it is about to return, and an empty step list. The command's own output is not redirected.</li>
+      <li>It writes the report on every inline path that got as far as opening a session: a command that ran, one that could not be started, and a rejected <code>acquire</code>.</li>
+      <li>A missing command writes no report, inline or not: no job is submitted for it either.</li>
+      <li><code>run --json</code> therefore ends with the same report whether the command ran as a job or in this process.</li>
     </ul>
   </section>
 
@@ -307,6 +311,7 @@ nothing waiting</code></pre>
       <li><code>check</code> with a plan of no steps: no session is opened, the exit code is 0 and the note is <code>no-op</code>; when <code>--skip</code> emptied the plan, no note is written.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
       <li><code>run</code>: the unit it builds, the exit code passed through, a command that cannot start, signal forwarding, a rejected <code>acquire</code>.</li>
+      <li><code>run</code> inline with <code>--json</code>: the report is the last stdout line, with the command's exit code and no steps; it is also written for a command that cannot start and for a rejected <code>acquire</code>; none is written with a context, and none for a missing command.</li>
       <li><code>run</code>, with <code>spawn</code>, <code>kill</code>, <code>onSignal</code> and <code>now</code> all faked: a forwarded signal reaches <code>kill</code> with the negative pid when the command has its own group and with the pid when it does not; a <code>kill</code> that throws is ignored; the released <code>durationMs</code> comes from the injected clock.</li>
       <li><code>status</code>: no scheduler, JSON as one line, and the text form from a hand-built status.</li>
       <li><code>status</code>, text form: a null sample, a null swap, a null footprint, an empty and a non-empty <code>braked</code>, each elapsed-time form, both empty blocks, and a unit with and without a job id.</li>
