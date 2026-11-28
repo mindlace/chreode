@@ -26,8 +26,9 @@
     <p>The test file is <code>test/integration/scheduler.spec.ts</code>.</p>
     <ul>
       <li>Every case runs the built CLI as child processes.</li>
-      <li>The file needs <code>dist/cli.js</code>. When it is missing, a <code>beforeAll</code> at the top of the file throws the error below, so every case fails with it and none starts a process.</li>
-      <li>The cases are not skipped and the file does not build. A skipped end-to-end test would pass a run that tested nothing, and a build inside a test would race another build of the same checkout.</li>
+      <li>The file needs <code>dist/cli.js</code>. When it is missing, a <code>beforeAll</code> at the top of the file throws the error below, so the file fails with it, no case runs and none starts a process.</li>
+      <li>The failure is the file's: the test runner reports the file as failed, with that error once, and the run exits non-zero. It counts the cases under a failed file as skipped, because none of them ran, and that count is expected.</li>
+      <li>The file does not pass over its cases to stay green, with <code>skip</code>, <code>skipIf</code> or an early return, and it does not build. An end-to-end file that passed with nothing run would pass a run that tested nothing, and a build inside a test would race another build of the same checkout.</li>
       <li><code>npm test</code> builds first, so it never meets this error.</li>
       <li>Every case sets <code>CHREODE_SCHEDULER_DIR</code> to a fresh temporary directory.</li>
       <li>Every case removes <code>CHREODE_GRANT</code>, <code>CHREODE_TELEMETRY</code>, <code>CHREODE_JOB</code>, <code>CHREODE_LOCK_PATH</code> and <code>CHREODE_NO_SCHEDULER</code> from the environment.</li>
@@ -238,6 +239,7 @@ if (existsSync(built)) {
       <li>The whole suite passes with <code>CI=true</code> as well.</li>
       <li><code>npm run typecheck</code> passes on a checkout with no <code>dist</code> directory.</li>
       <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate. Every file but <code>test/integration/scheduler.spec.ts</code> passes; that one fails with its missing-build error and nothing else.</li>
+      <li>That file has failed in the wanted way when the run exits non-zero, the file is reported as failed, the missing-build error is the only error the run prints, no case of the file is reported as passed, and no <code>dist</code> directory exists afterwards. The runner's count of the file's cases as skipped is part of that result.</li>
       <li>These two checks are made on a checkout that has never been built, which a fresh worktree is. They exercise only <code>vitest.config.ts</code>, the tooling config and the end-to-end file's missing-build error, so they are made once those exist and before the checkout's first build.</li>
     </ul>
   </section>
