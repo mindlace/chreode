@@ -9,6 +9,7 @@ import {
   type UnitOutcome,
   type UnitSpec
 } from '../contract/index.js';
+import { admissionStep } from './admission.js';
 import {
   type ConnState,
   type CoreCtx,
@@ -160,7 +161,9 @@ export function createCore(deps: CoreDeps): Core {
     report(what, err) {
       deps.error(`${what}: ${describe(err)}`);
     },
-    afterChange() {}
+    afterChange() {
+      admissionStep(ctx);
+    }
   };
 
   function append(record: DistributiveOmit<LogRecord, 'v' | 'at'>): void {
