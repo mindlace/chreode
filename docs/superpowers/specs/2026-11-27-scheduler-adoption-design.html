@@ -155,10 +155,11 @@ if (existsSync(built)) {
       <h3><code>README.md</code></h3>
       <ul>
         <li>The new commands join its command list.</li>
-        <li>A short "Test queue" section links to the guide.</li>
+        <li>A short "Test queue" section links to the guide. It says that every chreode repo on the machine shares one scheduler, that <code>signoff</code>, <code>check</code> and <code>run</code> each run as a job whose steps ask that scheduler for a turn, and that the scheduler runs work side by side when the machine can carry it.</li>
+        <li>The section does not say that jobs are submitted to the scheduler. A job lives in the job store; the scheduler only grants its steps their turn.</li>
         <li>The new config keys, <code>holds</code> and <code>mediate</code>, join its config reference.</li>
         <li>Each passage below is rewritten to say what is true now. The text states the present; it does not narrate the change.</li>
-        <li>After the rewrite, no sentence of the README says that steps run under one lock, or that signoff has only two exit codes.</li>
+        <li>After the rewrite, no sentence of the README says that steps run under one lock, that signoff has only two exit codes, or that nothing is recorded as a flake unless a test passes on a retry.</li>
       </ul>
       <table id="tbl-readme-passages">
         <caption>Passages of the README to rewrite</caption>
@@ -171,6 +172,7 @@ if (existsSync(built)) {
           <tr><th scope="row">"Exit codes"</th><td><code>0</code> signed off, already signed off, or dry run; <code>75</code> still pending when <code>--wait</code> ran out; <code>130</code> cancelled; <code>1</code> anything else, a lost job included.</td></tr>
           <tr><th scope="row">The paragraph that begins "The lock lives at"</th><td>The scheduler holds the lock at <code>$TMPDIR/chreode-signoff.lock</code> while it lives. A run that cannot reach a scheduler takes the same lock and runs its steps one at a time, waiting up to an hour. <code>CHREODE_LOCK_PATH</code> moves the lock and, set by itself, also turns the scheduler off; it is for test isolation only. <code>CHREODE_NO_SCHEDULER=1</code> and a set <code>CI</code> turn the scheduler off as well. The paragraph links to the guide for the rest.</td></tr>
           <tr><th scope="row">The opening paragraph of "Flakes"</th><td>Adds the second kind of flake: a step that fails alongside other work and passes when rerun alone. It links to <code>docs/flakes.md</code>.</td></tr>
+          <tr><th scope="row">In step 1, "Record", of "Flakes": the sentence that begins "They record only tests that pass on a retry"</th><td>They record a test that passes on a retry, so with retries off no retry flake is recorded. A load flake needs no retry setting.</td></tr>
         </tbody>
       </table>
     </section>
@@ -206,6 +208,7 @@ if (existsSync(built)) {
           <tr><th scope="row">The "Machine-serialized" principle</th><td>Runs are scheduled machine-wide; the lock is leadership and the serial fallback.</td></tr>
           <tr><th scope="row">Step 5, "Run"</th><td>Each step runs under a grant from the scheduler.</td></tr>
           <tr><th scope="row">The exit on "lock wait timeout"</th><td>The exit on a wait for the scheduler or the lock timing out.</td></tr>
+          <tr><th scope="row">The "Exit codes" line as a whole</th><td>0 success, already signed off, or dry run; 75 still pending when <code>--wait</code> ran out; 130 cancelled; 1 anything else: a step failure, a precondition failure, a merge conflict, a wait for the scheduler or the lock timing out, or a lost job.</td></tr>
           <tr><th scope="row">The dependency list</th><td>Adds <code>unbash</code>.</td></tr>
           <tr><th scope="row">"One machine-global lock across all chreode repos" in the summary of decisions</th><td>One scheduler across all chreode repos on the machine.</td></tr>
         </tbody>
