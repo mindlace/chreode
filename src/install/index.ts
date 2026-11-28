@@ -5,6 +5,7 @@ import type {
   WrapScriptsFlags
 } from '../scheduler/contract/index.js';
 
+export type { InstallDeps } from './deps.js';
 export { planWrap } from './plan-wrap.js';
 export { planHookInstall } from './plan-hooks.js';
 
