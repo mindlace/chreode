@@ -87,7 +87,7 @@ export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</co
     <ul>
       <li>Each default is the real function from its owner's module, or the process's own stream, environment and arguments.</li>
       <li>The CLI's <code>main</code> passes its own <code>env</code> as <code>deps.env</code> to <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>, and nothing else. Every other dependency takes its default there.</li>
-      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> are imported from <code>src/signoff/flags.ts</code>. No module of this unit imports <code>src/cli.ts</code>.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> are imported from <code>src/signoff/flags.ts</code>. <code>SignoffFlags</code> extends <code>JobFlags</code>, so <code>signoffCommand</code> reads <code>wait</code>, <code>detach</code> and <code>json</code> from its flags as the other two commands do. No module of this unit imports <code>src/cli.ts</code>.</li>
       <li>The default <code>argv</code> is the process's arguments after the command name.</li>
       <li>The default <code>loadConfig</code> is <code>repoConfigLoader</code>.</li>
       <li>The default <code>kill</code> is <code>process.kill</code>, where a negative pid names a process group. The default <code>now</code> is <code>Date.now</code>.</li>
@@ -810,7 +810,7 @@ mediate: [
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
