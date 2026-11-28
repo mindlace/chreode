@@ -184,11 +184,31 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
     </section>
   </section>
 
+  <section id="sec-query">
+    <h2><code>queryStatus</code></h2>
+    <ol>
+      <li>If <code>schedulerPaths(env).schedulerEnabled</code> is false, resolve null without connecting.</li>
+      <li>Connect once. If nothing listens, resolve null.</li>
+      <li>Send <code>hello</code> and wait up to five seconds for the answer.</li>
+      <li>On <code>welcome</code>, send <code>status</code> and wait up to five seconds for the <code>status</code> answer.</li>
+      <li>Close the connection and resolve with the answer's <code>SchedulerStatus</code>.</li>
+    </ol>
+    <ul>
+      <li>It resolves null when the answer to <code>hello</code> is <code>retiring</code>.</li>
+      <li>It resolves null when either answer does not arrive within its five seconds, when the connection closes first, and when the answer is an <code>error</code> message.</li>
+      <li>It never rejects, never starts a scheduler, never retries and enqueues nothing.</li>
+      <li>It closes its connection before it resolves, whatever the result.</li>
+      <li>Null therefore means "no scheduler that takes new clients". A retiring scheduler reads as none: it refuses every new <code>hello</code> and exits by itself when its requests and grants are gone.</li>
+      <li><code>CHREODE_GRANT</code> has no effect on <code>queryStatus</code>.</li>
+    </ul>
+  </section>
+
   <section id="sec-stop">
     <h2><code>scheduler stop</code></h2>
     <ul>
-      <li>It calls <code>queryStatus</code>. With no scheduler it writes "[chreode] no scheduler is running" and returns 0.</li>
+      <li>It calls <code>queryStatus</code>. On null it writes "[chreode] no scheduler is running" and returns 0.</li>
       <li>Otherwise it sends <code>SIGTERM</code> to <code>schedulerPid</code>, writes that it did, and returns 0.</li>
+      <li>It sends no signal to a retiring scheduler or to one that does not answer: neither gives its pid.</li>
     </ul>
   </section>
 
@@ -204,7 +224,8 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
       <li><code>jobId</code> taken from <code>CHREODE_JOB</code>.</li>
       <li>The gate's six steps, with <code>spawnSync</code> injected.</li>
       <li>The helper, against the fake scheduler: the grant line, each exit code, <code>holderPid</code>, no <code>started</code>.</li>
-      <li><code>stopCommand</code> with and without a scheduler.</li>
+      <li><code>queryStatus</code>, against the fake scheduler: a status answer; null with <code>schedulerEnabled</code> false and nothing connected; null with nothing listening and nothing spawned; null on <code>retiring</code>; null when no answer to <code>hello</code> or to <code>status</code> arrives in five seconds; null when the connection closes first; the connection closed in every case.</li>
+      <li><code>stopCommand</code> with and without a scheduler, and with a retiring one, which gets no signal.</li>
     </ul>
   </section>
 
