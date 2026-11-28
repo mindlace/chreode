@@ -28,7 +28,7 @@
       </tbody>
     </table>
     <p>Each source file has its spec file beside it (<code>writer.spec.ts</code> and so on). <code>memory-fs.ts</code> has none: the specs that use it exercise it.</p>
-    <aside data-kind="question"><strong>Open questions</strong> Two questions are filed with the conductor: <code>log-1</code> (what the variant fallback of S13 returns) and <code>log-2</code> (report and replay definitions the spec leaves open). The steps marked <strong>held on log-1</strong> or <strong>held on log-2</strong> state the option this plan recommends. They are built only after the ruling, from the spec text as it then reads; where that text differs from the step, the spec governs.</aside>
+    <aside data-kind="question"><strong>Open question</strong> One question is filed with the conductor: <code>log-2</code> (report and replay definitions the spec leaves open). The steps marked <strong>held on log-2</strong> state the option this plan recommends. They are built only after the ruling, from the spec text as it then reads; where that text differs from the step, the spec governs.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -546,7 +546,7 @@ git commit -m "feat(scheduler-log): write and read the decision log"</code></pre
   <section id="sec-task-2">
     <h2>Task 2: History estimates</h2>
     <p>Delivers row real-S13.</p>
-    <p>Spec sections: <code>sec-history</code>, <code>sec-if-s13</code>, and the History line of <code>sec-tests</code>.</p>
+    <p>Spec sections: <code>sec-history</code>, <code>sec-fallback</code>, <code>sec-if-s13</code>, and the History and variant fallback lines of <code>sec-tests</code>.</p>
     <p><strong>Files:</strong></p>
     <ul>
       <li>Create: <code>src/scheduler/log/history.ts</code></li>
@@ -585,7 +585,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }, deps?: Par
           <li><code>cpuCores</code>: the median of <code>cpuMs / durationMs</code> over samples with a non-null <code>cpuMs</code> and a duration above zero; null when there are none.</li>
         </ul>
       </li>
-      <li><strong>Held on log-1.</strong> Variant fallback, recommended option: when the exact key has no sample and its <code>variant</code> is not empty, pool the windows of every key with the same <code>repo</code> and <code>label</code> (the empty variant included) and compute the estimate over the pool by the rules above. A key whose exact window has samples but no peak gets null, not the fallback.</li>
+      <li>Variant fallback (<code>sec-fallback</code>): when the exact key has no sample and its <code>variant</code> is not empty, pool the windows of every key with the same <code>repo</code> and <code>label</code> (the empty variant included) and compute all five fields over the pool by the rules above. <code>samples</code> is the pool's size, which can be more than ten. A key whose own window has samples but no peak gets null, not the fallback. An empty variant never falls back. A pool that is empty or has no peak gives null.</li>
       <li><code>loadHistory</code>: <code>since = deps.now() - (opts.days ?? 30) * 86_400_000</code>. For each line of <code>readLogLines</code> that includes <code>"type":"grant"</code> or <code>"type":"release"</code>: parse it, skip it on a parse error, a non-object, <code>v !== 1</code> or <code>at &lt; since</code>, and pass it to <code>observe</code>.</li>
     </ul>
     <ol>
@@ -621,12 +621,16 @@ function run(h: History, key: UnitKey, o: Partial&lt;{
         <pre><code data-lang="sh">npx vitest run src/scheduler/log/history.spec.ts</code></pre>
       </li>
       <li id="t2-s3"><input type="checkbox"> Implement <code>median</code>, <code>isSample</code>, <code>samplePeak</code> and <code>createHistory</code> (without the variant fallback), and run until those tests pass.</li>
-      <li id="t2-s4"><input type="checkbox"> <strong>Held on log-1.</strong> Add the variant fallback tests, see them fail, implement the fallback in <code>estimate</code>, and see them pass. Build this step from <code>sec-if-s13</code> and <code>sec-history</code> as they read after the ruling. For the recommended option the tests are:
+      <li id="t2-s4"><input type="checkbox"> Add the variant fallback tests, see them fail, implement the fallback in <code>estimate</code>, and see them pass.
         <ul>
-          <li><code>'falls back to every variant of the repo and label'</code>: variant <code>'aaa'</code> has 200 MiB at 1000 ms, variant <code>'bbb'</code> has 300 MiB at 3000 ms; <code>estimate({ ...KEY, variant: 'ccc' })</code> has <code>peakBytes: 300 * MIB, durationMs: 2000, samples: 2</code>.</li>
-          <li><code>'an exact key with history does not fall back'</code>: <code>estimate({ ...KEY, variant: 'aaa' })</code> has <code>peakBytes: 200 * MIB</code>.</li>
+          <li><code>'computes each field over the pool of two variants and the empty variant'</code>: variant <code>'aaa'</code> has one run of 200 MiB, 1000 ms, solo, <code>cpuMs: 1000</code>; variant <code>'bbb'</code> has one run of 300 MiB, 3000 ms, co-ran, <code>cpuMs: 9000</code>; the empty variant has one run of 100 MiB, 5000 ms, solo, <code>cpuMs: null</code>. <code>estimate({ ...KEY, variant: 'ccc' })</code> equals <code>{ samples: 3, peakBytes: 300 * MIB, durationMs: 3000, soloDurationMs: 3000, cpuCores: 2 }</code>.</li>
+          <li><code>'the pool can hold more than ten samples'</code>: ten default runs under <code>'aaa'</code> and two under the empty variant give <code>samples: 12</code> for variant <code>'ccc'</code>.</li>
+          <li><code>'the duration is the pooled median, not a median of medians'</code>: <code>'aaa'</code> with runs of 1000, 1000 and 1000 ms and <code>'bbb'</code> with one run of 9000 ms give <code>durationMs: 1000</code> for <code>'ccc'</code>.</li>
+          <li><code>'an exact key with samples does not fall back'</code>: with the first test's history, <code>estimate({ ...KEY, variant: 'aaa' })</code> has <code>samples: 1, peakBytes: 200 * MIB</code>.</li>
+          <li><code>'no fallback for a key with samples and no peak'</code>: variant <code>'ddd'</code> has one unsampled run of 5000 ms and variant <code>'aaa'</code> has a default run; <code>estimate({ ...KEY, variant: 'ddd' })</code> is null.</li>
           <li><code>'an empty variant never falls back'</code>: with history only under variant <code>'aaa'</code>, <code>estimate(KEY)</code> is null.</li>
-          <li><code>'no history at either level is null'</code>: <code>estimate({ repo: 'o/r', label: 'other', variant: 'ccc' })</code> is null.</li>
+          <li><code>'a pool with no peak gives null'</code>: the only history of the repo and label is one unsampled run of 5000 ms under <code>'aaa'</code>; <code>estimate({ ...KEY, variant: 'ccc' })</code> is null.</li>
+          <li><code>'an empty pool gives null'</code>: <code>estimate({ repo: 'o/r', label: 'other', variant: 'ccc' })</code> is null.</li>
         </ul>
       </li>
       <li id="t2-s5"><input type="checkbox"> Write the failing <code>loadHistory</code> tests. Seed <code>memoryFs</code> through <code>openLog</code>; <code>NOW = Date.UTC(2026, 10, 28, 12)</code> and <code>deps.now = () => NOW</code>.
