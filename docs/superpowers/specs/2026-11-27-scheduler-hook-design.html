@@ -132,6 +132,9 @@ If a run says its result is pending, it names a `chreode wait &lt;job&gt;` comma
       <li>An expansion among a command's arguments never hides anything. Only the program's word is looked at.</li>
       <li>The text of a <code>-c</code> argument of <code>bash</code>, <code>sh</code> or <code>zsh</code> is the argument with its quotes removed and each expansion left in place as it is written. It is parsed and decided by these same rules, so <code>bash -c "cd $DIR &amp;&amp; ls"</code> is allowed, <code>bash -c "vitest $FILES"</code> is denied for <code>vitest</code>, and <code>bash -c "$X"</code> and <code>bash -c "$CMD run"</code> are denied because the program inside is not written out.</li>
       <li>When the hook cannot recover that text from the parsed argument, the shell hides what it runs.</li>
+      <li>That text is parsed once, as it stands. A quote character or a backslash that the argument's own quoting leaves in the text is quoting to that parse, so an expansion written right after one is read there as plain characters, not as an expansion.</li>
+      <li><code>bash -c "'"$X"'"</code> has the text <code>'$X'</code> and <code>bash -c "\\$X"</code> has the text <code>\$X</code>. Each is read as a program whose name is the characters <code>$X</code>, which matches no entry, so both are allowed.</li>
+      <li>The shell would run what <code>$X</code> holds. This is a route the hook does not see: it takes deliberate quoting to write, and the hook breaks a habit, it does not defeat an adversary. The text is not searched for such an expansion.</li>
       <li>The hook reads what is written, not what a variable holds. A variable whose value carries a second command is a route the hook does not see, like a script file that runs a test runner.</li>
     </ul>
     <section id="sec-program">
@@ -196,6 +199,7 @@ const MANAGER_COMMANDS = [
       <li><code>eval</code>, <code>bash -c "$X"</code>, <code>bash -c 'vitest'</code>, a variable as the program.</li>
       <li>A program word with an expansion: <code>$HOME/bin/tool arg</code>, <code>"$HOME/.cargo/bin/cargo" build</code> and <code>"${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"</code> are allowed; <code>"$ROOT/node_modules/.bin/vitest"</code> is denied for <code>vitest</code>; <code>./bin/$TOOL</code>, <code>${X}tool</code> and <code>./scripts/*.sh</code> are denied as hiding.</li>
       <li>A <code>-c</code> argument with an expansion: <code>bash -c "cd $DIR &amp;&amp; ls"</code> is allowed; <code>bash -c "vitest $FILES"</code> is denied for <code>vitest</code>; <code>bash -c "$CMD run"</code> is denied as hiding.</li>
+      <li>A <code>-c</code> argument whose text keeps a quote or a backslash before an expansion: <code>bash -c "'"$X"'"</code> and <code>bash -c "\\$X"</code> are allowed.</li>
       <li>An unparseable command, and one nested past the limit.</li>
       <li>A mediated word that appears only as an argument, such as <code>grep vitest package.json</code>, is allowed.</li>
       <li><code>command -v vitest</code>, <code>command -V tsc</code>, <code>command -pv tsc</code>, <code>command -v tsc &gt;/dev/null 2&gt;&amp;1 &amp;&amp; echo yes</code> and <code>if ! command -v tsc; then npm i; fi</code> are allowed; <code>command tsc</code>, <code>command -p tsc</code> and <code>command -v tsc &amp;&amp; tsc</code> are denied.</li>
