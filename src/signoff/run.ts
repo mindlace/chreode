@@ -350,7 +350,10 @@ export async function runSignoffReport(
   }
 
   // 7. Tail
-  if (ctx?.signal.aborted) return { exitCode: 1, steps: results };
+  if (ctx?.signal.aborted) {
+    d.error('[chreode] signoff was cancelled before the push; nothing was pushed or posted');
+    return { exitCode: 1, steps: results };
+  }
   try {
     runTail(
       {
