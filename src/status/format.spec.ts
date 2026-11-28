@@ -136,6 +136,67 @@ describe('formatStatus', () => {
     expect(out.endsWith(`, ${describeWait(reason)}`)).toBe(true);
     expect(out).toContain('  1. a/b x (run) 0s, ');
   });
+
+  it('numbers several waiting units 1..n in the order the scheduler sent them', () => {
+    const reason = { kind: 'ahead', units: 1 } as const;
+    const wait = (id: string, repo: string, label: string, enqueuedAt: number) => ({
+      requestId: id,
+      unit: unit(repo, label, '/x'),
+      origin: 'run' as const,
+      jobId: null,
+      enqueuedAt,
+      reason
+    });
+    // Neither alphabetical by repo/label nor ascending/descending by enqueuedAt.
+    const out = formatStatus(
+      base({
+        waiting: [
+          wait('r1', 'm/mid', 'b', now - 60_000),
+          wait('r2', 'z/last', 'a', now - 120_000),
+          wait('r3', 'a/first', 'c', now - 10_000)
+        ]
+      }),
+      now
+    );
+    const all = out.split('\n');
+    const lines = all.slice(all.indexOf('waiting:') + 1);
+    const why = describeWait(reason);
+    expect(lines).toEqual([
+      `  1. m/mid b (run) 1m00s, ${why}`,
+      `  2. z/last a (run) 2m00s, ${why}`,
+      `  3. a/first c (run) 10s, ${why}`
+    ]);
+  });
+
+  it('prints future timestamps as 0s elapsed', () => {
+    const out = formatStatus(
+      base({
+        running: [
+          {
+            grantId: 'g1',
+            unit: unit('a/b', 'run', '/r'),
+            origin: 'direct',
+            jobId: null,
+            grantedAt: now + 5_000,
+            footprintBytes: null
+          }
+        ],
+        waiting: [
+          {
+            requestId: 'r1',
+            unit: unit('c/d', 'wait', '/w'),
+            origin: 'run',
+            jobId: null,
+            enqueuedAt: now + 5_000,
+            reason: { kind: 'ahead', units: 1 }
+          }
+        ]
+      }),
+      now
+    );
+    expect(out).toContain('  a/b run (direct) 0s, unknown, /r');
+    expect(out).toContain('  1. c/d wait (run) 0s, ');
+  });
 });
 
 describe('formatElapsed', () => {
