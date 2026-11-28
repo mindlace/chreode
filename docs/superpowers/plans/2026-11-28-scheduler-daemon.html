@@ -33,7 +33,6 @@
         <tr><th scope="row"><code>testing.ts</code></th><td>The test harness every core spec uses.</td><td>1</td></tr>
       </tbody>
     </table>
-    <aside data-kind="question"><strong>Open question</strong> One question is filed with the conductor: <code>daemon-4</code> (which footprint <code>status</code> shows). Task 5 says which step waits on it. That step is brought into line with the spec once it states the answer.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -1064,7 +1063,9 @@ git commit -m "feat(daemon): end grants on release and on disconnect"</code></pr
       <li>Then, for each grant with a <code>holderPid</code> for which <code>pidAlive</code> is false: <code>endGrant</code> with <code>{ state: 'exited', exitCode: null, durationMs: now - grantedAt }</code>.</li>
       <li>The tick ends with <code>admissionStep</code>, in a <code>finally</code> block, so it runs when the probe rejected too. A rejection is reported through <code>ctx.report</code> and no sample is logged.</li>
     </ul>
-    <aside data-kind="question"><strong>Waits on daemon-4</strong> Which value <code>status.running[].footprintBytes</code> is. Until the spec states it, the status test below asserts every field of a running entry except <code>footprintBytes</code>.</aside>
+    <ul>
+      <li><code>GrantEntry</code> in <code>state.ts</code> gains <code>footprintBytes: number | null</code>, the latest measured footprint: set from a tree sample whose <code>footprintBytes</code> is not null, left alone by any other sample and by a later <code>started</code>. <code>status.running[].footprintBytes</code> is this value.</li>
+    </ul>
     <ol>
       <li id="t5-s1"><input type="checkbox"> Write the failing tests in <code>sampling.spec.ts</code>:
         <pre><code data-lang="ts">const machine = (at: number): MachineSample => ({
@@ -1117,6 +1118,7 @@ it('ends a holder-pid grant as exited when its process is gone', async () => {
           <li><code>'does not start a tick while one is running'</code>: a probe whose <code>machine()</code> returns a promise the test resolves; call <code>h.core.tick()</code> twice; <code>machine</code> was called once; resolve it and both promises settle.</li>
           <li><code>'reports a probe that rejects and keeps ticking'</code> (Review Focus 4): a probe whose first <code>machine()</code> rejects; one entry in <code>h.errors</code>, no <code>sample</code> record for that tick, one for the next, and the admission step ran at the first.</li>
           <li><code>'shows running grants in status'</code>: after one tick, <code>status.running</code> is one entry with <code>grantId</code>, <code>unit</code>, <code>origin</code>, <code>jobId</code> and <code>grantedAt</code>, and <code>status.sample</code> is the tick's machine sample.</li>
+          <li><code>'shows the latest measured footprint in status'</code>: a probe that gives <code>footprintBytes: 500</code> when asked for <code>footprint</code> and null otherwise. <code>status.running[0].footprintBytes</code> is null after four ticks, 500 after the fifth, and still 500 after the sixth and after a second <code>started</code> for the grant.</li>
         </ul>
       </li>
       <li id="t5-s2"><input type="checkbox"> Run the tests and see them fail
