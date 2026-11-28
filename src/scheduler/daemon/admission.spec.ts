@@ -79,7 +79,7 @@ describe('admission step', () => {
     await h.advance(5000);
     expect(h.records('grant').map((g) => [g.grantId, g.waitMs, g.alongside, g.exclusive])).toEqual([
       ['g1', 3000, [], false],
-      ['g2', 5000, ['g1'], false]
+      ['g2', 1000, ['g1'], false]
     ]);
   });
 

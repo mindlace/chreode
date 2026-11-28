@@ -11,6 +11,7 @@ import {
 } from '../contract/index.js';
 import { admissionStep } from './admission.js';
 import { endGrant } from './grants.js';
+import { armTick, runTick } from './sampling.js';
 import {
   type ConnState,
   type CoreCtx,
@@ -145,7 +146,10 @@ export function createCore(deps: CoreDeps): Core {
     idleSince: deps.now(),
     recheck: null,
     lastDecision: null,
-    stallSince: null
+    stallSince: null,
+    ticks: 0,
+    ticking: null,
+    tickTimer: null
   };
 
   let resolveStopped: (reason: Reason) => void = () => {};
@@ -167,6 +171,8 @@ export function createCore(deps: CoreDeps): Core {
       deps.error(`${what}: ${describe(err)}`);
     },
     afterChange() {
+      updateIdle();
+      armTick(ctx);
       admissionStep(ctx);
     }
   };
@@ -182,7 +188,6 @@ export function createCore(deps: CoreDeps): Core {
   }
 
   function changed(): void {
-    updateIdle();
     ctx.afterChange();
   }
 
@@ -257,7 +262,7 @@ export function createCore(deps: CoreDeps): Core {
         origin: g.request.spec.origin,
         jobId: g.request.spec.jobId,
         grantedAt: g.grantedAt,
-        footprintBytes: g.tree?.footprintBytes ?? null
+        footprintBytes: g.footprintBytes
       })),
       waiting: pending.map((r, ahead) => {
         const want = r.want as NonNullable<RequestEntry['want']>;
@@ -390,7 +395,7 @@ export function createCore(deps: CoreDeps): Core {
       state.history = history;
       ctx.afterChange();
     },
-    tick: () => Promise.resolve(),
+    tick: () => runTick(ctx),
     retire() {
       state.retiring = true;
     },

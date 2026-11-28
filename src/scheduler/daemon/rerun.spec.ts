@@ -257,11 +257,6 @@ describe('the stall rule', () => {
     const ra = a.enqueue();
     a.want(ra, 0);
     await h.advance(STALL_MS);
-    expect(a.grants()).toEqual([]);
-    const b = h.client();
-    b.hello();
-    const rb = b.enqueue();
-    b.want(rb, 0);
     expect(a.grants().map((g) => g.requestId)).toEqual([ra]);
     expect(h.records('forced').map((f) => f.unitId)).toEqual([`${ra}:0:1`]);
     expect(h.errors.length).toBeGreaterThan(0);

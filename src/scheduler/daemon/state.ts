@@ -51,6 +51,7 @@ export interface GrantEntry {
   holderPid: number | null;
   root: TreeRoot | null;
   tree: TreeSample | null;
+  footprintBytes: number | null; // the latest measured footprint
   peakFootprintBytes: number | null;
   peakRssBytes: number | null;
   cpuMs: number | null;
@@ -80,6 +81,9 @@ export interface CoreState {
   recheck: { cancel(): void } | null; // the admission step's one recheck timer
   lastDecision: LoggedDecision | null; // the decision last logged
   stallSince: number | null; // when the machine was first seen empty with a candidate waiting
+  ticks: number; // ticks started, for the life of the core
+  ticking: Promise<void> | null; // the tick in flight
+  tickTimer: { cancel(): void } | null; // the timer for the next tick
 }
 
 export interface CoreCtx {

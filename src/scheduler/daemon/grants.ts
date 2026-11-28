@@ -98,6 +98,7 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     holderPid: want.holderPid,
     root: want.holderPid === null ? null : { grantId, rootPid: want.holderPid, pgid: null },
     tree: null,
+    footprintBytes: null,
     peakFootprintBytes: null,
     peakRssBytes: null,
     cpuMs: null,
