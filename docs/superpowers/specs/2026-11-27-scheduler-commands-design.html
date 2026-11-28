@@ -98,7 +98,7 @@ export const statusCommand: CommandFn&lt;{ json?: boolean }, StatusDeps&gt;;</co
   <section id="sec-detach">
     <h2>Submit and watch</h2>
     <pre><code data-lang="ts">export function runsInline(flags: JobFlags, ctx: RunContext | null, env: NodeJS.ProcessEnv): boolean;
-export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv): string[];
+export function jobArgv(kind: JobKind, argv: readonly string[], env: NodeJS.ProcessEnv, cwd: string): string[];
 export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps): Promise&lt;number | 'inline'&gt;;</code></pre>
     <ul>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> first asks <code>runsInline</code>.</li>
@@ -115,6 +115,9 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
         <li>It removes <code>--wait</code> with its value, in both the <code>--wait 5m</code> and <code>--wait=5m</code> forms.</li>
         <li>It leaves everything from a <code>--</code> onward untouched.</li>
         <li>For <code>signoff</code>, it appends the flag of each environment form that is set and whose flag is absent.</li>
+        <li>For <code>signoff</code> and <code>check</code>, it makes the value of <code>--config</code> an absolute path, resolved against <code>cwd</code>, in both the <code>--config path</code> and <code>--config=path</code> forms. A value that is already absolute is kept as it is.</li>
+        <li><code>cwd</code> is the directory the command was typed in. A job runner starts in the repository root, so a relative path left as typed would name a different file there than it does when the command runs in its own process.</li>
+        <li>Two invocations that name the same config file from different directories therefore have the same <code>argv</code>, and the second joins the first's job.</li>
       </ul>
       <table id="tbl-env-forms">
         <caption>Signoff environment forms and the flag each becomes</caption>
@@ -145,7 +148,7 @@ export function submitAndWatch(kind: JobKind, flags: JobFlags, deps: CommandDeps
         <li>A refusal is the user's to resolve: another signoff or check is active in this worktree. Any other failure to submit is chreode's own, and it never fails a run by itself.</li>
         <li>A failure of <code>deps.watchToEnd</code> is not a failure to submit. The job exists by then, so the command never runs the work a second time.</li>
         <li>A command that runs inline after a failed submission opens its session as usual. If the scheduler directory is unusable for the session too, the session falls back to serial running by its own rules.</li>
-        <li>The spec's <code>argv</code> is <code>jobArgv</code> of <code>deps.argv</code>.</li>
+        <li>The spec's <code>argv</code> is <code>jobArgv</code> of <code>deps.argv</code>, with <code>deps.env</code> and <code>deps.cwd()</code>.</li>
         <li>For <code>signoff</code> and <code>check</code>, the spec's <code>cwd</code> is the repository root and its <code>head</code> is <code>git rev-parse HEAD</code>.</li>
         <li>For <code>run</code>, the spec's <code>cwd</code> is <code>deps.cwd()</code> and its <code>head</code> is null.</li>
         <li>The spec's <code>env</code> is <code>deps.env</code>.</li>
@@ -227,6 +230,10 @@ export function runCheck(
       <li>A missing command after <code>--</code> is an error and exit code 1.</li>
       <li>Inline, it opens a session of origin <code>run</code> with one unit, acquires it, runs the command, releases and closes.</li>
       <li>The session is opened with the context's <code>onWait</code> and <code>signal</code> when there is a context.</li>
+      <li>The session is always opened with <code>env</code> set to <code>deps.env</code>, so the session and <code>run</code> read the same environment and agree on whether this process is inside a grant.</li>
+      <li>The session is always opened with a <code>log</code> that writes each line, followed by a newline, to <code>deps.io.stderr</code>. A session's lines already carry the <code>[chreode]</code> prefix, so <code>run</code> adds none.</li>
+      <li>Everything chreode itself says during a <code>run</code> therefore goes to stderr: a wait reason, the line that says the scheduler is unavailable, and <code>run</code>'s own messages. Stdout holds only the command's output, and the report with <code>--json</code>, so <code>chreode run -- cmd &gt; out</code> captures what <code>cmd &gt; out</code> would.</li>
+      <li>Inside a grant the session is inherited and logs nothing, so a wrapped script in a policed step writes nothing of chreode's to stderr.</li>
       <li>The unit's label is <code>--label</code>, or <code>run:</code> and the base name of the command's first word.</li>
       <li>The unit's variant is <code>variantOf</code> the command words, and its <code>command</code> is those words joined by spaces.</li>
       <li>The unit's <code>holds</code> are the <code>--holds</code> values, and its <code>cwd</code> is the current directory.</li>
@@ -240,13 +247,19 @@ export function runCheck(
       <li>An error thrown by <code>deps.kill</code> is ignored: the process or group is already gone.</li>
       <li>The <code>deps.onSignal</code> listener is registered once the child has a pid and removed when the child ends.</li>
       <li>The grant is told the child's pid with <code>started(pid, pid)</code>.</li>
-      <li>The grant is released as <code>passed</code> for exit code 0, <code>interrupted</code> after a forwarded signal, and <code>failed</code> otherwise.</li>
+      <li>The grant is released as <code>interrupted</code> when a signal was forwarded to the command, whatever it then exited with. Otherwise it is released as <code>passed</code> for exit code 0 and <code>failed</code> for anything else.</li>
+      <li>A command that was signalled and still exited 0 is therefore released as <code>interrupted</code>, as a planned step is. A run that was cut short is not a measure of how long the command takes, and history ignores an <code>interrupted</code> release.</li>
+      <li>The signal changes only the released state. The exit code <code>run</code> returns is still the command's, 0 in that case.</li>
       <li>The released outcome's <code>durationMs</code> is <code>deps.now()</code> at the child's end minus <code>deps.now()</code> at its spawn. Time spent waiting for the grant is not in it.</li>
       <li>The released outcome's <code>exitCode</code> is the child's, or null when a signal killed it.</li>
       <li>A command that could not be started is released as <code>failed</code> with a null <code>exitCode</code> and a <code>durationMs</code> of 0.</li>
       <li>The exit code is the command's, or 1 when it could not be started or was killed by a signal.</li>
       <li>If <code>acquire</code> rejects, the error's message is written and the exit code is 1.</li>
       <li>It applies no timeout, no stderr policing and no rerun, and its step list is empty.</li>
+      <li>Inline with <code>--json</code> and no context, it writes the <code>RunReport</code> as the last line on stdout: the exit code it is about to return, and an empty step list. The command's own output is not redirected.</li>
+      <li>It writes the report on every inline path that got as far as opening a session: a command that ran, one that could not be started, and a rejected <code>acquire</code>.</li>
+      <li>A missing command writes no report, inline or not: no job is submitted for it either.</li>
+      <li><code>run --json</code> therefore ends with the same report whether the command ran as a job or in this process.</li>
     </ul>
   </section>
 
@@ -295,6 +308,7 @@ nothing waiting</code></pre>
       <li><code>runsInline</code> with <code>CI</code> set to <code>true</code> and no scheduler directory is true.</li>
       <li><code>run</code> with <code>CHREODE_GRANT</code> set starts its command without a new process group; without it, with one.</li>
       <li><code>runsInline</code>, including a disabled scheduler, and <code>jobArgv</code>, including both <code>--wait</code> forms, arguments after <code>--</code>, and each environment form.</li>
+      <li><code>jobArgv</code> with <code>--config</code>: a relative value in each of its two forms becomes absolute against <code>cwd</code>, for <code>signoff</code> and for <code>check</code>; an absolute value is unchanged; a <code>--config</code> after <code>--</code> is untouched.</li>
       <li><code>submitAndWatch</code> with <code>memoryJobs</code> and a fake <code>watchToEnd</code>: a new job, a join, a refusal that returns 1, a bad <code>--wait</code>, the spec built for each kind.</li>
       <li><code>submitAndWatch</code> with <code>memoryJobs({ failSubmit })</code>: it writes the "could not create a job" line and gives <code>inline</code>.</li>
       <li>Each of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code> with a failing submission does its work inline and returns that work's exit code.</li>
@@ -303,6 +317,9 @@ nothing waiting</code></pre>
       <li><code>check</code> with a plan of no steps: no session is opened, the exit code is 0 and the note is <code>no-op</code>; when <code>--skip</code> emptied the plan, no note is written.</li>
       <li><code>check</code> makes no <code>gh</code> call in any case.</li>
       <li><code>run</code>: the unit it builds, the exit code passed through, a command that cannot start, signal forwarding, a rejected <code>acquire</code>.</li>
+      <li><code>run</code> with a forwarded signal and a command that then exits 0: the grant is released as <code>interrupted</code> with <code>exitCode</code> 0, and <code>run</code> returns 0.</li>
+      <li><code>run</code>'s session: <code>openSession</code> is given <code>deps.env</code> as <code>env</code>, and a line passed to the <code>log</code> it is given reaches <code>io.stderr</code> once, unchanged but for its newline, and never <code>io.stdout</code>.</li>
+      <li><code>run</code> inline with <code>--json</code>: the report is the last stdout line, with the command's exit code and no steps; it is also written for a command that cannot start and for a rejected <code>acquire</code>; none is written with a context, and none for a missing command.</li>
       <li><code>run</code>, with <code>spawn</code>, <code>kill</code>, <code>onSignal</code> and <code>now</code> all faked: a forwarded signal reaches <code>kill</code> with the negative pid when the command has its own group and with the pid when it does not; a <code>kill</code> that throws is ignored; the released <code>durationMs</code> comes from the injected clock.</li>
       <li><code>status</code>: no scheduler, JSON as one line, and the text form from a hand-built status.</li>
       <li><code>status</code>, text form: a null sample, a null swap, a null footprint, an empty and a non-empty <code>braked</code>, each elapsed-time form, both empty blocks, and a unit with and without a job id.</li>
@@ -602,8 +619,11 @@ settling   waiting for the machine to settle</code></pre>
         <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
         <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
         <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
       </ul>
     </section>
@@ -819,7 +839,7 @@ mediate: [
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>

@@ -17,6 +17,61 @@ describe('core messages', () => {
     expect(c.closed).toBe(false);
   });
 
+  it('answers a malformed message before hello with a protocol error', () => {
+    const h = harness();
+    const c = h.client();
+    const bad: unknown[] = [
+      null,
+      'x',
+      { type: 'nope' },
+      {
+        type: 'want',
+        requestId: 'r1',
+        unitIndex: '0',
+        attempt: 1,
+        exclusive: false,
+        holderPid: null
+      }
+    ];
+    for (const message of bad) {
+      c.take();
+      c.send(message);
+      expect(c.sent).toEqual([{ type: 'error', code: 'protocol', message: expect.any(String) }]);
+    }
+    expect(c.closed).toBe(false);
+    expect(h.log.records).toEqual([]);
+  });
+
+  it('answers a wrongly shaped hello at or below PROTOCOL with bad-message', () => {
+    const h = harness();
+    const c = h.client();
+    c.send({ type: 'hello', protocol: PROTOCOL, chreodeVersion: 'test' });
+    expect(c.sent).toEqual([{ type: 'error', code: 'bad-message', message: expect.any(String) }]);
+    expect(c.closed).toBe(false);
+  });
+
+  it('rejects non-positive holder and root pids', () => {
+    const h = harness({ ready: false });
+    const c = h.client();
+    c.hello();
+    const id = c.enqueue();
+    for (const holderPid of [0, -5]) {
+      c.take();
+      c.want(id, 0, { holderPid });
+      expect(c.sent).toEqual([{ type: 'error', code: 'bad-message', message: expect.any(String) }]);
+    }
+    for (const [rootPid, pgid] of [
+      [0, null],
+      [-1, null],
+      [5, 0],
+      [5, -2]
+    ]) {
+      c.take();
+      c.send({ type: 'started', grantId: 'g1', rootPid, pgid });
+      expect(c.sent).toEqual([{ type: 'error', code: 'bad-message', message: expect.any(String) }]);
+    }
+  });
+
   it('welcomes a hello', () => {
     const h = harness();
     const c = h.client();

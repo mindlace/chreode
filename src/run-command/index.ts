@@ -9,6 +9,7 @@ import {
   type CommandFn,
   type Grant,
   type RunFlags,
+  type Session,
   type UnitSpec
 } from '../scheduler/contract/index.js';
 import { commandDeps, runsInline, submitAndWatch, type CommandDeps } from '../signoff/command.js';
@@ -75,9 +76,26 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
 
   const session = await d.openSession(
     { origin: 'run', units: [unit] },
-    ctx === null ? {} : { onWait: ctx.onWait, signal: ctx.signal }
+    {
+      env: d.env,
+      log: (m) => {
+        d.io.stderr.write(m + '\n');
+      },
+      ...(ctx === null ? {} : { onWait: ctx.onWait, signal: ctx.signal })
+    }
   );
+  let exitCode: number;
   try {
+    exitCode = await runInSession(session);
+  } finally {
+    await session.close();
+  }
+  if (flags.json === true && ctx === null) {
+    d.io.stdout.write(JSON.stringify({ exitCode, steps: [] }) + '\n');
+  }
+  return exitCode;
+
+  async function runInSession(session: Session): Promise<number> {
     let grant: Grant;
     try {
       grant = await session.acquire(0);
@@ -138,10 +156,8 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
 
     const durationMs = d.now() - startedAt;
     const { code } = result;
-    const state = code === 0 ? 'passed' : forwarded ? 'interrupted' : 'failed';
+    const state = forwarded ? 'interrupted' : code === 0 ? 'passed' : 'failed';
     await grant.release({ state, exitCode: code, durationMs });
     return code ?? 1;
-  } finally {
-    await session.close();
   }
 };

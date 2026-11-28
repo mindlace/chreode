@@ -51,6 +51,10 @@ function isInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v);
 }
 
+function isPid(v: unknown): v is number {
+  return isInt(v) && v > 0;
+}
+
 function isUnit(v: unknown): v is UnitSpec {
   if (!isRecord(v) || !isRecord(v['key'])) return false;
   const key = v['key'];
@@ -105,13 +109,13 @@ function parse(raw: unknown): ClientMessage | null {
         typeof raw['unitIndex'] === 'number' &&
         (raw['attempt'] === 1 || raw['attempt'] === 2) &&
         typeof raw['exclusive'] === 'boolean' &&
-        (raw['holderPid'] === null || isInt(raw['holderPid']))
+        (raw['holderPid'] === null || isPid(raw['holderPid']))
         ? (raw as ClientMessage)
         : null;
     case 'started':
       return typeof raw['grantId'] === 'string' &&
-        isInt(raw['rootPid']) &&
-        (raw['pgid'] === null || isInt(raw['pgid']))
+        isPid(raw['rootPid']) &&
+        (raw['pgid'] === null || isPid(raw['pgid']))
         ? (raw as ClientMessage)
         : null;
     case 'release':
@@ -333,13 +337,17 @@ export function createCore(deps: CoreDeps): Core {
     resolveStopped(reason);
   }
 
+  function refuseHello(cs: ConnState): void {
+    const begins = !state.retiring;
+    ctx.send(cs, { type: 'retiring' });
+    closeByCore(cs);
+    if (begins) retire();
+  }
+
   function handle(cs: ConnState, message: ClientMessage): void {
     if (message.type === 'hello') {
-      if (state.retiring || message.protocol > PROTOCOL) {
-        const begins = !state.retiring;
-        ctx.send(cs, { type: 'retiring' });
-        closeByCore(cs);
-        if (begins) retire();
+      if (state.retiring) {
+        refuseHello(cs);
         return;
       }
       cs.clientPid = message.pid;
@@ -430,6 +438,16 @@ export function createCore(deps: CoreDeps): Core {
         receive(raw) {
           if (!cs.open || state.stopped) return;
           try {
+            // A hello from a newer protocol retires the core whatever else it carries.
+            if (isRecord(raw) && raw['type'] === 'hello' && typeof raw['protocol'] === 'number') {
+              if (raw['protocol'] > PROTOCOL) {
+                refuseHello(cs);
+                return;
+              }
+            }
+            if (cs.clientPid === null && !(isRecord(raw) && raw['type'] === 'hello')) {
+              fail('protocol', 'the first message must be hello');
+            }
             const message = parse(raw);
             if (message === null) fail('bad-message', 'the message is malformed');
             handle(cs, message);

@@ -170,7 +170,7 @@ describe('runStepAttempt', () => {
     expect(a.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('prints the lines runStep prints', async () => {
+  it('prints the timeout, interrupt, failure and stderr lines', async () => {
     const errors: string[] = [];
     const error = (m: string) => void errors.push(m);
     await attempt(step(), { code: null, timedOut: true }, { error });
