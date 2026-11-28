@@ -59,7 +59,8 @@ export function runShell(
   command: string,
   env: NodeJS.ProcessEnv,
   onSpawn: (pid: number) => void,
-  signals?: SignalSource
+  signals?: SignalSource,
+  ownGroup?: boolean
 ): Promise&lt;void&gt;;</code></pre>
     <ul>
       <li><code>runWithTimeout</code> calls <code>onSpawn</code> with the child's pid right after spawning, when it has one.</li>
@@ -73,11 +74,15 @@ export function runShell(
       <li>With <code>allowStderr</code>, unexpected stderr gives <code>allowed-stderr</code>; without it, <code>failed-stderr</code>.</li>
       <li><code>stepRunner(opts)</code> returns a function that calls <code>runStepAttempt</code> with those options.</li>
       <li><code>runStep</code>, <code>runSteps</code> and <code>StepFailure</code> are removed, with their tests rewritten against the new functions.</li>
-      <li><code>runShell</code> starts a shell command in its own process group with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
-      <li><code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does, and rejects on a non-zero exit or a signal.</li>
+      <li><code>runShell</code> starts a shell command with inherited stdio and no timeout, and calls <code>onSpawn</code> with its pid.</li>
+      <li><code>ownGroup</code> defaults to true. With it, the command runs in its own process group, and <code>runShell</code> forwards <code>SIGINT</code> and <code>SIGTERM</code> to the group as <code>runWithTimeout</code> does.</li>
+      <li>With <code>ownGroup</code> false, the command stays in the caller's process group, so whatever kills that group kills the command too. <code>runShell</code> then forwards <code>SIGINT</code> and <code>SIGTERM</code> to the command's process alone, with the same grace period and the same <code>SIGKILL</code> after it.</li>
+      <li>A caller passes <code>ownGroup</code> false when its session's mode is <code>inherited</code>. The process is then inside a grant, which means inside the process group of the step that holds it, and a step that times out kills that group with <code>SIGKILL</code>, which no process can forward.</li>
+      <li>This is the rule <code>chreode run</code> follows for its own command.</li>
+      <li><code>runShell</code> rejects on a non-zero exit or a signal.</li>
       <li><code>signals</code> is where <code>runShell</code> listens for <code>SIGINT</code> and <code>SIGTERM</code>. It is the <code>SignalSource</code> type of <code>src/run/step.ts</code>, imported as a type, and defaults to the process.</li>
       <li><code>runShell</code> registers its listeners after the spawn and removes them when the command ends.</li>
-      <li>Signoff and burn-in call <code>runShell</code> with three arguments. Only tests pass <code>signals</code>.</li>
+      <li>Only tests pass <code>signals</code>. Signoff and burn-in leave it undefined, and pass <code>ownGroup</code> as false in an inherited session and true in any other.</li>
       <li><code>defaultRun</code> stays as it is. <code>src/signoff/tail.ts</code> still uses it.</li>
     </ul>
   </section>
@@ -113,6 +118,7 @@ export function runShell(
       <li>If <code>deps.runStep</code> throws, the runner releases the grant it ran under as <code>failed</code>, with a null exit code and the time since that attempt began as its duration, and then throws the same error.</li>
       <li>That holds for the second attempt as for the first. A step whose <code>runStep</code> threw is not rerun, gets no <code>StepResult</code> and no <code>onStep</code> call.</li>
       <li><code>deps.readTelemetry</code> does not throw: the telemetry unit's gives an empty array for a file that is missing or cannot be read. The runner puts no guard around the call. With no <code>failure</code> record kept, the release and the rerun go on as for any step.</li>
+      <li><code>Grant.release</code> does not reject (S6). The runner awaits it with no guard, here, in the release after a <code>runStep</code> that threw, and around <code>afterMerge</code> and burn-in. A release the scheduler could not answer says <code>coRan</code> false, so the step is not rerun and keeps its outcome.</li>
       <li>The function never closes the session. Its caller opened it and closes it.</li>
     </ul>
 
@@ -200,19 +206,22 @@ export function runShell(
       <li>Signoff keeps each result as <code>onStep</code> reports it. If <code>runScheduledSteps</code> rejects, signoff logs the error as a <code>[chreode]</code> line through <code>error</code>, the steps count as failed, and the report holds the results kept so far.</li>
       <li>The labels whose outcome is <code>allowed-stderr</code> go to the tail as today.</li>
       <li>The flake phase, the checkout check and the tail are unchanged and run after the session is closed.</li>
-      <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff returns exit code 1 and runs no tail.</li>
+      <li>Signoff checks the context's signal once, immediately before the tail. If it has aborted, signoff writes the line below through <code>error</code>, returns exit code 1 and runs no tail.</li>
+      <li>The line is written because the steps may all have passed by then: without it, the output of a cancelled run would end on a passing step and an exit code of 1.</li>
       <li>Once the tail has begun, it runs to its end whatever the signal does.</li>
       <li><code>runSignoffReport</code> returns the exit code today's <code>runSignoff</code> returns, with the step results.</li>
       <li>When it stops before the steps, its step list is empty.</li>
       <li><code>runSignoff</code> calls <code>runSignoffReport</code> and returns its exit code.</li>
     </ul>
+    <pre><code data-lang="text">[chreode] signoff was cancelled before the push; nothing was pushed or posted</code></pre>
 
     <section id="sec-after-merge">
       <h3><code>afterMerge</code></h3>
       <ul>
         <li>When <code>afterMerge</code> runs, it runs inside a session of its own, of origin <code>signoff</code>, with one unit labelled <code>afterMerge</code>.</li>
         <li>The unit's variant is empty, its <code>command</code> is the configured <code>afterMerge</code> command, and its <code>holds</code> is empty.</li>
-        <li>The command runs through <code>runShell</code>, with the grant's environment added and <code>grant.started(pid, pid)</code> called from <code>onSpawn</code>.</li>
+        <li>The command runs through <code>runShell</code>, with the grant's environment added.</li>
+        <li>In an inherited session the command stays in signoff's process group and <code>onSpawn</code> calls <code>grant.started(pid, null)</code>. In any other session it has its own group and <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>.</li>
         <li>The grant is released as <code>passed</code> when <code>runShell</code> resolves and <code>failed</code> when it rejects.</li>
         <li>The released outcome's <code>exitCode</code> is 0 for <code>passed</code> and null for <code>failed</code>. <code>runShell</code> does not report the code it rejected on.</li>
         <li>The released outcome's <code>durationMs</code> is <code>now()</code> when <code>runShell</code> settles minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
@@ -233,7 +242,9 @@ export function runShell(
       <li>The unit's <code>command</code> is the runner commands joined by <code> &amp;&amp; </code>.</li>
       <li>It holds one grant across all the commands.</li>
       <li>Each command runs through <code>runShell</code> with the grant's environment added.</li>
-      <li>Each command's <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
+      <li>Run by itself, burn-in has a session of its own. Each command then runs in its own process group, and its <code>onSpawn</code> calls <code>grant.started(pid, pid)</code>, so the scheduler samples whichever command is running.</li>
+      <li>Run as a signoff step, burn-in's session is inherited. Each command then stays in burn-in's process group, which is the step's, and its <code>onSpawn</code> calls <code>grant.started(pid, null)</code>, which does nothing in an inherited session.</li>
+      <li>A burn-in step that times out, or is killed after an interrupt's grace period, therefore takes its test runner with it: the step's group is killed, and the runner is in it.</li>
       <li>The grant is released as <code>passed</code> or <code>failed</code>, and the session closed, in a <code>finally</code>.</li>
       <li>It is released as <code>passed</code>, with <code>exitCode</code> 0, when every command resolved, and as <code>failed</code>, with a null <code>exitCode</code>, when one rejected.</li>
       <li>The released outcome's <code>durationMs</code> is <code>now()</code> at the release minus <code>now()</code> when the grant was acquired. Time spent waiting for the grant is not in it.</li>
@@ -267,6 +278,9 @@ export function runShell(
       <li>Signoff: the existing <code>run.spec.ts</code> cases, rewritten onto <code>openSession</code>; an empty plan; the session closed when a step throws; an aborted context.</li>
       <li><code>afterMerge</code>: its own session, the unit it builds, <code>started</code>, both release outcomes with their <code>exitCode</code>, and a <code>durationMs</code> taken from the injected clock.</li>
       <li>Burn-in: one session around all commands; the unit it builds; both release outcomes with their <code>exitCode</code> and a <code>durationMs</code> from the injected clock; none when there is nothing to run.</li>
+      <li><code>runShell</code> with <code>ownGroup</code> false: the command's process group is the caller's, and a signal emitted on the injected <code>signals</code> reaches the command.</li>
+      <li>Burn-in and <code>afterMerge</code>, each with a <code>fakeSession</code> of mode <code>inherited</code> and one of mode <code>scheduled</code>: <code>runShell</code> is given <code>ownGroup</code> false and <code>started</code> a null group in the first, <code>ownGroup</code> true and the pid as the group in the second.</li>
+      <li>Signoff with a context aborted before the tail: the cancelled line is written, the exit code is 1 and the tail does not run.</li>
     </ul>
   </section>
 
@@ -472,8 +486,11 @@ settling   waiting for the machine to settle</code></pre>
         <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
         <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
         <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
       </ul>
     </section>
@@ -642,6 +659,7 @@ export interface JobSpec {
 export interface WatchOptions {
   waitMs: number | null;
   out: NodeJS.WritableStream;
+  signal?: AbortSignal;
 }
 
 export interface RunContext {
@@ -691,7 +709,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>lost</code></dt><dd>The job runner process is gone and left no final state.</dd>
         <dt><code>waitingFor</code></dt><dd>The latest wait reason in words while a unit is queued, otherwise null.</dd>
         <dt><code>joined</code></dt><dd>True when an existing job was returned instead of a new one.</dd>
-        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state or <code>waitMs</code> passes.</dd>
+        <dt><code>watchJob</code></dt><dd>Streams the job's output from the start, then resolves when the job reaches a final state, <code>waitMs</code> passes or <code>signal</code> aborts.</dd>
         <dt><code>runJob</code></dt><dd>The body of the detached job runner: it does the job's work by calling <code>main</code> and writes the result.</dd>
         <dt><code>InlineMain</code></dt><dd>The CLI's own entry function. The job runner calls it with the job's kind, its <code>argv</code> and <code>--no-detach</code>, so a job parses its flags exactly as the command line does.</dd>
         <dt><code>RunContext</code></dt><dd>How the work reports progress to its job: the current wait reason and each finished step.</dd>
@@ -700,10 +718,11 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
       </dl>
       <ul>
-        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code>, <code>runner.pid</code> and <code>runner.start</code> (S11).</li>
         <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
         <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
         <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>The job runner writes the time its own process started to <code>runner.start</code>, once, before it first writes <code>job.json</code>. It is the only writer of that file, and writes none where that time cannot be read.</li>
         <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
@@ -720,12 +739,20 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <li><code>waitMs</code> defaults to null, meaning the watcher stays until the job finishes. <code>--wait</code> sets a limit.</li>
         <li>Measured in Claude Code: a foreground command that outlives the shell tool's timeout is moved to the background, and the agent that ran it is told when it exits. An attached watcher is therefore the normal way an agent, main or subagent, hears a result.</li>
         <li><code>SIGINT</code> to a watcher whose stdin is a terminal cancels the job. Any other end of a watcher leaves the job running.</li>
+        <li>When the <code>signal</code> of its <code>WatchOptions</code> aborts, <code>watchJob</code> copies no more output and resolves with the record as it then reads. It does not touch the job.</li>
+        <li><code>watchToEnd</code> gives its watch a <code>signal</code> and aborts it whenever it returns before the watch has resolved, so no watch outlives the command that started it.</li>
         <li><code>cancelJob</code> sends <code>SIGTERM</code> to the job runner. The job runner aborts its context's signal, which ends a wait for the scheduler; a running step is terminated as chreode does today.</li>
         <li>A cancelled job is recorded as <code>cancelled</code> once its work has stopped.</li>
         <li>A signoff cancelled before its tail begins never pushes or posts.</li>
         <li>A signoff whose tail has begun finishes it. If the work then ends with exit code 0, the job is recorded as <code>passed</code>, not <code>cancelled</code>.</li>
         <li>In a <code>RunReport</code> built from a job, <code>exitCode</code> is the code the watching command exits with.</li>
-        <li>A reader that finds an active job whose <code>runnerPid</code> no longer exists reports it as <code>lost</code>.</li>
+        <li>A reader that finds an active job whose runner is gone reports it as <code>lost</code>. The runner is gone in three cases.
+          <ul>
+            <li>No process has its <code>runnerPid</code>.</li>
+            <li>The process that has its <code>runnerPid</code> did not start at the time in <code>runner.start</code>: the number now belongs to another process.</li>
+            <li>The record still reads <code>queued</code> five minutes after the job was created.</li>
+          </ul>
+        </li>
         <li>A command creates no job, and does its work in its own process as chreode does today, in three cases: <code>CHREODE_GRANT</code> is set, <code>--no-detach</code> is given, or <code>schedulerEnabled</code> is false.</li>
         <li><code>submitJob</code> deletes job directories that finished more than <code>JOB_RETENTION_MS</code> ago.</li>
         <li>A job runner writes <code>[chreode]</code> lines and step output to <code>output.log</code> in the order they happen; a watcher copies them to its output.</li>
@@ -738,7 +765,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>

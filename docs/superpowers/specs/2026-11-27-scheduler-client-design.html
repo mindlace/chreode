@@ -73,9 +73,15 @@ export const stopCommand: CommandFn&lt;Record&lt;string, never&gt;, ClientDeps &
       <li>If step 3 or 4 fails or times out, log one line that says the scheduler is unavailable and why, and return a <code>serial-fallback</code> session.</li>
       <li>The retiring loop of step 5 has no limit of its own. The session's <code>maxWaitMs</code> bounds it; past that, the session falls back as above.</li>
       <li>An inherited session's grant has the value of <code>CHREODE_GRANT</code> as its id, and its <code>started</code> does nothing.</li>
+      <li>An inherited session's <code>close</code> only marks it closed. An <code>acquire</code> after it rejects with <code>SchedulerCancelled</code>, as in the other two modes.</li>
       <li>The request's <code>jobId</code> is <code>CHREODE_JOB</code> from <code>deps.env</code>, or null.</li>
+      <li>On the first <code>retiring</code> answer of an opening, the session logs the line below, once. A scheduler retires when a newer chreode says hello, so this wait is the normal state after an upgrade, and it can last as long as the older scheduler's work.</li>
       <li><code>openSession</code> never rejects. When <code>deps.signal</code> is already aborted, it returns a session whose first <code>acquire</code> rejects with <code>SchedulerCancelled</code>.</li>
+      <li>When <code>deps.signal</code> aborts during step 3, 4 or 5, opening stops at once: a connection that is open is closed, no further connection is made, no scheduler is started and nothing is enqueued. <code>openSession</code> resolves with the same session it returns for a signal that was already aborted.</li>
+      <li>A wait inside opening, such as the two seconds of step 5 or the 100 ms between connection attempts, ends when the signal aborts. A cancelled job therefore never sits out the retiring loop.</li>
+      <li>An abort during opening logs nothing and is not a reason to fall back to serial running.</li>
     </ul>
+    <pre><code data-lang="text">[chreode] waiting for an older scheduler to finish its work</code></pre>
   </section>
 
   <section id="sec-spawn">
@@ -109,9 +115,15 @@ child.unref();</code></pre>
       <li><code>Grant.started</code> sends <code>started</code>.</li>
       <li><code>Grant.release</code> sends <code>release</code> and resolves on <code>released</code>.</li>
       <li>If no <code>released</code> arrives within five seconds, <code>release</code> resolves with <code>coRan</code> false and logs that the scheduler did not answer.</li>
+      <li>An <code>error</code> message that arrives while a release is waiting for its <code>released</code> resolves that release with <code>coRan</code> false, and the session logs the message's text.</li>
+      <li>If sending <code>release</code> throws, the connection is lost, and the release resolves as <a href="#sec-lost">Losing the scheduler</a> says.</li>
+      <li><code>release</code> therefore never rejects. A scheduler that fails at the end of a unit costs that unit its rerun alone and nothing else.</li>
       <li>An <code>acquire</code> that has waited its limit sends <code>cancel</code>, closes the session and rejects with <code>SchedulerWaitTimeout</code>.</li>
       <li>When <code>deps.signal</code> aborts during a wait, the session sends <code>cancel</code>, closes and rejects with <code>SchedulerCancelled</code>.</li>
       <li>An <code>error</code> message for a pending want rejects that <code>acquire</code> with the message text.</li>
+      <li>A <code>close</code> made while a want is pending sends <code>cancel</code>, closes the connection and rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
+      <li>An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>. It does not reconnect and enqueues nothing.</li>
+      <li>On a grant that outlives its session's <code>close</code>, <code>started</code> does nothing and <code>release</code> resolves with <code>coRan</code> false. The scheduler ended that grant when the connection closed.</li>
     </ul>
     <pre><code data-lang="text">[chreode] &lt;unit label&gt;: &lt;wait sentence&gt;</code></pre>
 
@@ -133,13 +145,20 @@ child.unref();</code></pre>
     <h2>Serial fallback</h2>
     <ul>
       <li>The first <code>acquire</code> takes the machine lock at <code>schedulerPaths(env).leaderLock</code>, with the existing retrying lock and its one-hour limit.</li>
+      <li>The default <code>lock</code> is <code>fileLock</code> with the label <code>machine</code>, the hint below, and the session's <code>log</code> as its log. The holder can be the scheduler or a session of any origin, so neither text names signoff.</li>
+      <li>A waiter therefore logs "[chreode] another run holds the machine lock; waiting…", in the lock module's own wording.</li>
       <li>Later <code>acquire</code> calls resolve at once.</li>
       <li><code>close</code> releases the lock.</li>
       <li>A grant's id is <code>serial</code>, and its <code>started</code> does nothing.</li>
       <li><code>deps.signal</code> aborting while the lock is awaited rejects the <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
       <li>The lock module has no abort of its own and is not edited. The session races the lock's promise against the signal, and releases the lock at once if it arrives after the abort.</li>
+      <li>A <code>close</code> made while the lock is awaited ends the wait in the same way: the <code>acquire</code> rejects with <code>SchedulerCancelled</code>, and the lock is released at once if it arrives afterwards. <code>close</code> does not wait for it.</li>
+      <li>An <code>acquire</code> therefore never resolves with a grant while the session holds no lock.</li>
+      <li>An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code> and does not take the lock again. One session holds the lock for one stretch.</li>
+      <li>The same holds for a session that began as <code>scheduled</code> and fell back.</li>
       <li>Because the scheduler holds the same lock while it lives, a fallback session never runs alongside scheduled work.</li>
     </ul>
+    <pre><code data-lang="text">The holder is the chreode scheduler or another chreode run on this machine (any repo). Do not kill it; wait it out.</code></pre>
   </section>
 
   <section id="sec-gate">
@@ -183,6 +202,7 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
         <li>The unit's <code>command</code> is the request's <code>argv</code> joined by spaces.</li>
         <li>It sends <code>want</code> with <code>holderPid</code> from the request. It never sends <code>started</code>; the scheduler samples the holder itself.</li>
         <li>It writes each wait sentence to stderr in the same form a session logs it.</li>
+        <li>On the first <code>retiring</code> answer it writes the session's retiring line to stderr, once.</li>
         <li>On the grant it prints the <code>GateGrant</code> as one JSON line and exits with <code>granted</code>.</li>
         <li>After one hour without a grant it sends <code>cancel</code> and exits with <code>timedOut</code>.</li>
       </ul>
@@ -221,11 +241,17 @@ export const GATE_EXIT = { granted: 0, unavailable: 2, timedOut: 3 } as const;</
     <h2>Tests</h2>
     <ul>
       <li>Each opening step, including starting the scheduler, the ten-second limit, the five-second <code>welcome</code> limit and the retiring loop.</li>
+      <li>The retiring line: logged once across several <code>retiring</code> answers, by a session and by the helper; not logged when the first answer is <code>welcome</code>.</li>
+      <li>The signal aborting during opening: while connection attempts are retried, while <code>hello</code> is unanswered, and during the retiring wait. In each, <code>openSession</code> resolves without waiting out the step, nothing more is connected, started or enqueued, an open connection is closed, and the first <code>acquire</code> rejects with <code>SchedulerCancelled</code>.</li>
+      <li>The fallback lock's label and hint, as the default <code>lock</code> builds them.</li>
       <li><code>schedulerEnabled</code> false: a serial session, nothing spawned, nothing logged.</li>
       <li>Scheduled session: grant, the grant's environment, queued texts and their de-duplication, <code>onWait</code>, started, release.</li>
+      <li>A release that cannot be answered: no <code>released</code> in five seconds, an <code>error</code> message in its place, a send that throws, and a connection already lost. Each resolves with <code>coRan</code> false and none rejects.</li>
       <li>The wait limit, per session and per <code>acquire</code>; the abort signal while waiting, in both modes.</li>
       <li>Connection loss while waiting, while holding a grant, and twice.</li>
       <li>Inherited and fallback sessions, including the lock taken once and released on close.</li>
+      <li>A closed session, in each of the three modes: an <code>acquire</code> after <code>close</code> rejects with <code>SchedulerCancelled</code>, takes no lock and sends nothing.</li>
+      <li>A <code>close</code> while an <code>acquire</code> is pending: a scheduled session sends <code>cancel</code> and rejects it; a serial session rejects it and releases the lock when it arrives.</li>
       <li><code>jobId</code> taken from <code>CHREODE_JOB</code>.</li>
       <li>The gate's six steps, with <code>spawnSync</code> injected.</li>
       <li>The helper, against the fake scheduler: the grant line, each exit code, <code>holderPid</code>, no <code>started</code>.</li>
@@ -309,8 +335,11 @@ settling   waiting for the machine to settle</code></pre>
         <li>While a unit waits, the session logs each <code>queued</code> reason once, in words.</li>
         <li><code>acquire</code> rejects with <code>SchedulerWaitTimeout</code> after <code>maxWaitMs</code>, default one hour, the same as the lock's limit today.</li>
         <li>In <code>inherited</code> and <code>serial-fallback</code> mode, <code>release</code> resolves with <code>coRan</code> false.</li>
+        <li><code>release</code> never rejects, in any mode. When the scheduler cannot answer it, because the connection is lost, no answer arrives or the answer is an error, it resolves with <code>coRan</code> false. Its callers put no guard around it.</li>
         <li>In <code>serial-fallback</code> mode, <code>Grant.env</code> sets <code>CHREODE_GRANT</code> to <code>serial</code> and leaves <code>CHREODE_TELEMETRY</code> out. In <code>inherited</code> mode it is empty.</li>
         <li><code>close</code> cancels the request if units remain and closes the connection. It is safe to call twice.</li>
+        <li>A closed session is finished, in every mode. An <code>acquire</code> made after <code>close</code> rejects with <code>SchedulerCancelled</code>; it takes no lock and sends nothing.</li>
+        <li>A <code>close</code> made while an <code>acquire</code> is pending rejects that <code>acquire</code> with <code>SchedulerCancelled</code>.</li>
         <li>If the connection drops while a grant is held, the unit keeps running and the session logs that the scheduler was lost.</li>
       </ul>
     </section>
@@ -550,7 +579,7 @@ export interface PolicyFile {
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
