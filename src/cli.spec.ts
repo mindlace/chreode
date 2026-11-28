@@ -556,17 +556,23 @@ describe('main', () => {
       expect(commandCalls[0]!.args[0]).toMatchObject({ label: 'a', command: ['x'] });
     });
 
-    it.each([[['run', '--help']], [['run', '-h']], [['run', '--help', '--', 'x']]])(
-      '%j prints no form line and reaches the help of run',
-      async (words) => {
-        const { lines, out, exits } = await mainErr(...words);
-        expect(lines.filter((l) => l.includes(FORM))).toEqual([]);
-        expect(out).toMatch(/^Usage: chreode run /);
-        expect(out).toContain('run a command through the scheduler');
-        expect(exits).toEqual([0]);
-        expect(commandCalls).toEqual([]);
-      }
-    );
+    it.each([
+      [['run', '--help']],
+      [['run', '-h']],
+      [['run', '--help', '--', 'x']],
+      [['run', '--label', '--help', '--', 'x']],
+      [['run', '--label', '-h', '--', 'x']],
+      [['run', '--wait', '--help', '--', 'x']],
+      [['run', '--holds', '--help', '--', 'x']],
+      [['run', '--label', '--help']]
+    ])('%j prints no form line and reaches the help of run', async (words) => {
+      const { lines, out, exits } = await mainErr(...words);
+      expect(lines.filter((l) => l.includes(FORM))).toEqual([]);
+      expect(out).toMatch(/^Usage: chreode run /);
+      expect(out).toContain('run a command through the scheduler');
+      expect(exits).toEqual([0]);
+      expect(commandCalls).toEqual([]);
+    });
 
     it('after --, --help is a word of the command', async () => {
       const { code, lines, exits } = await mainErr('run', '--', 'x', '--help');
