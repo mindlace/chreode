@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { MachineLock } from '../../lock/machine-lock.js';
 import type { UnitOutcome, UnitSpec } from '../contract/index.js';
-import { SchedulerCancelled } from '../contract/session.js';
-import { fakeScheduler, flush, manualClock, testDeps } from './fake-scheduler.js';
-import { openSession } from './index.js';
+import { SchedulerCancelled, type Session } from '../contract/session.js';
+import {
+  fakeScheduler,
+  flush,
+  manualClock,
+  testDeps,
+  WELCOME,
+  type FakeScheduler
+} from './fake-scheduler.js';
+import { openSession, queryStatus } from './index.js';
 
 const REQUEST = { origin: 'check' as const, units: [] };
 const PASSED: UnitOutcome = { state: 'passed', exitCode: 0, durationMs: 1 };
@@ -219,6 +226,7 @@ describe('openSession', () => {
     const session = await opening;
     expect(session.mode).toBe('serial-fallback');
     expect(deps.logs).toEqual([
+      '[chreode] waiting for an older scheduler to finish its work',
       '[chreode] scheduler unavailable (it was still retiring after the wait limit); running serially'
     ]);
   });
@@ -295,6 +303,106 @@ describe('a closed session', () => {
       expect(sched.connections).toHaveLength(connections);
       expect(sched.connections.map((c) => c.received.length)).toEqual(received);
       expect(deps.spawned).toEqual([]);
+    }
+  );
+});
+
+const RETIRING_LINE = '[chreode] waiting for an older scheduler to finish its work';
+
+describe('opening while an older scheduler retires', () => {
+  it('logs the retiring line once across several retiring answers', async () => {
+    const { sched, clock, deps } = setup();
+    let hellos = 0;
+    sched.respond = (message, conn) => {
+      if (message.type !== 'hello') return;
+      hellos++;
+      conn.send(hellos <= 2 ? { type: 'retiring' } : WELCOME);
+    };
+    const opening = openSession(request, deps);
+    await flush();
+    await clock.advance(4_000);
+    const session = await opening;
+    expect(session.mode).toBe('scheduled');
+    expect(hellos).toBe(3);
+    expect(deps.logs).toEqual([RETIRING_LINE]);
+  });
+
+  it('does not log the retiring line when the first answer is welcome', async () => {
+    const { deps } = setup();
+    const session = await openSession(request, deps);
+    expect(session.mode).toBe('scheduled');
+    expect(deps.logs).toEqual([]);
+  });
+
+  it('queryStatus logs nothing on a retiring answer', async () => {
+    const { sched, deps } = setup();
+    sched.respond = (message, conn) => {
+      if (message.type === 'hello') conn.send({ type: 'retiring' });
+    };
+    expect(await queryStatus(deps)).toBeNull();
+    expect(deps.logs).toEqual([]);
+  });
+});
+
+describe('an abort while opening', () => {
+  const cases = {
+    'while connection attempts are retried': {
+      arrange: (sched: FakeScheduler) => {
+        sched.listening = false;
+      },
+      before: 250
+    },
+    'while hello is unanswered': {
+      arrange: (sched: FakeScheduler) => {
+        sched.respond = () => {};
+      },
+      before: 1_000
+    },
+    'during the retiring wait': {
+      arrange: (sched: FakeScheduler) => {
+        sched.respond = (message, conn) => {
+          if (message.type === 'hello') conn.send({ type: 'retiring' });
+        };
+      },
+      before: 500
+    }
+  } as const;
+
+  it.each(Object.keys(cases) as (keyof typeof cases)[])(
+    'stops opening when the signal aborts %s',
+    async (name) => {
+      const controller = new AbortController();
+      const { sched, clock, deps } = setup({ signal: controller.signal });
+      cases[name].arrange(sched);
+      let session: Session | null = null;
+      void openSession(request, deps).then((opened) => (session = opened));
+      await flush();
+      await clock.advance(cases[name].before);
+      expect(session).toBeNull();
+      const at = clock.now();
+      const calls = sched.connectCalls.length;
+      const spawned = deps.spawned.length;
+      controller.abort();
+      await flush();
+      expect(session).not.toBeNull();
+      const opened = session as unknown as Session;
+      expect(clock.now()).toBe(at);
+      expect(opened.mode).toBe('scheduled');
+      expect(sched.connectCalls).toHaveLength(calls);
+      expect(deps.spawned).toHaveLength(spawned);
+      expect(sched.connections.every((c) => c.closedByClient)).toBe(true);
+      expect(sched.connections.flatMap((c) => c.received).map((m) => m.type)).not.toContain(
+        'enqueue'
+      );
+      expect(deps.logs.filter((l) => l.includes('scheduler unavailable'))).toEqual([]);
+      expect(deps.locks).toEqual([]);
+      await expect(opened.acquire(0)).rejects.toBeInstanceOf(SchedulerCancelled);
+      await opened.close();
+      await opened.close();
+      await clock.advance(20_000);
+      expect(sched.connectCalls).toHaveLength(calls);
+      expect(deps.spawned).toHaveLength(spawned);
+      expect(deps.locks).toEqual([]);
     }
   );
 });

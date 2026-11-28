@@ -105,7 +105,8 @@ export async function runHelper(
     const deadline = deps.now() + GATE_WAIT_MS;
     let channel: Channel;
     try {
-      channel = (await connectScheduler(deps, { start: true, deadline })).channel;
+      channel = (await connectScheduler(deps, { start: true, deadline, onRetiring: deps.err }))
+        .channel;
     } catch (error) {
       return error instanceof SchedulerUnavailable && error.kind === 'retiring'
         ? GATE_EXIT.timedOut

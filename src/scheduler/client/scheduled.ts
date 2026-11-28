@@ -21,13 +21,28 @@ export interface Established {
   request: RequestSpec;
 }
 
+/**
+ * Connects, starting the scheduler when needed, and enqueues the request. `signal` (when given)
+ * stops it at once; it then rejects and has enqueued nothing.
+ */
 export async function establish(
   request: Pick<RequestSpec, 'origin' | 'units'>,
   deps: ClientDeps,
   deadline: number,
-  stopped?: () => boolean
+  stopped?: () => boolean,
+  signal: AbortSignal | null = null
 ): Promise<Established> {
-  const connected = await connectScheduler(deps, { start: true, deadline, stopped });
+  const connected = await connectScheduler(deps, {
+    start: true,
+    deadline,
+    stopped,
+    signal,
+    onRetiring: deps.log
+  });
+  if (signal?.aborted) {
+    connected.channel.close();
+    throw cancelled();
+  }
   const job = deps.env[ENV.job];
   const spec: RequestSpec = {
     requestId: deps.newId(),
@@ -88,6 +103,18 @@ const ABORTED: unique symbol = Symbol('aborted');
 const FELL_BACK: unique symbol = Symbol('fell-back');
 
 const cancelled = (): SchedulerCancelled => new SchedulerCancelled('the run was cancelled');
+
+/**
+ * What an opening that the signal stopped returns: to its caller it is the session an opening
+ * under an already aborted signal returns, so its first acquire rejects with SchedulerCancelled.
+ */
+export function cancelledSession(): Session {
+  return {
+    mode: 'scheduled',
+    acquire: () => Promise.reject(cancelled()),
+    close: () => Promise.resolve()
+  };
+}
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -173,9 +200,10 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
     const ended = (): boolean => closed || want !== pending;
     let next: Established;
     try {
-      next = await establish(request, deps, pending.deadline, ended);
+      next = await establish(request, deps, pending.deadline, ended, deps.signal);
     } catch (error) {
-      if (!ended()) fallBack(unavailableLine(errorText(error)));
+      // An abort ends the acquire, which may not have noticed it yet: that is no fall-back.
+      if (!ended() && deps.signal?.aborted !== true) fallBack(unavailableLine(errorText(error)));
       return;
     }
     if (ended()) {
