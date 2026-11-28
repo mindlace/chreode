@@ -1,9 +1,45 @@
-import type { TelemetryRecord } from '../scheduler/contract/index.js';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { ENV, type TelemetryRecord } from '../scheduler/contract/index.js';
 
-export function appendTelemetry(_record: TelemetryRecord, _env?: NodeJS.ProcessEnv): void {
-  throw new Error('not implemented: appendTelemetry');
+/** Append one record as a jsonl line to the file named by CHREODE_TELEMETRY. Telemetry must never
+ *  affect a test run: unset means off, and every failure is swallowed silently. */
+export function appendTelemetry(
+  record: TelemetryRecord,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const path = env[ENV.telemetry];
+  if (path === undefined || path === '') return;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, `${JSON.stringify(record)}\n`);
+  } catch {
+    // Deliberately silent: no logging of any kind.
+  }
 }
 
-export function readTelemetry(_path: string): TelemetryRecord[] {
-  throw new Error('not implemented: readTelemetry');
+function isTelemetryRecord(v: unknown): v is TelemetryRecord {
+  if (typeof v !== 'object' || v === null) return false;
+  const type = (v as { type?: unknown }).type;
+  return type === 'file' || type === 'failure';
+}
+
+export function readTelemetry(path: string): TelemetryRecord[] {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const records: TelemetryRecord[] = [];
+  for (const line of text.split('\n')) {
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (isTelemetryRecord(parsed)) records.push(parsed);
+    } catch {
+      // Blank, interrupted or corrupt line: skip it.
+    }
+  }
+  return records;
 }

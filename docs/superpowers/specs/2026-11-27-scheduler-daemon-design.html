@@ -100,7 +100,11 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A retiring core answers every later <code>hello</code> with <code>retiring</code> and closes that connection.</li>
       <li><code>enqueue</code> appends the request and logs an <code>enqueue</code> record.</li>
       <li>An <code>enqueue</code> whose request id is already known is answered with <code>error</code> code <code>bad-message</code>.</li>
+      <li>A request belongs to the connection that enqueued it. Only that connection can name it, and every <code>queued</code> and <code>grant</code> for it goes to that connection.</li>
+      <li>To any other connection the request is unknown. A <code>want</code> or a <code>cancel</code> that names it from there is answered as for a request id the core has never seen, and changes nothing.</li>
       <li><code>want</code> for an unknown request is answered with <code>error</code> code <code>unknown-request</code>.</li>
+      <li><code>cancel</code> for an unknown request is answered with <code>error</code> code <code>unknown-request</code>.</li>
+      <li>A <code>want</code> whose <code>attempt</code> is not 1 or 2 is malformed and is answered with <code>error</code> code <code>bad-message</code>.</li>
       <li><code>want</code> is answered with <code>error</code> code <code>bad-message</code> when the request already has a grant or a pending want, or when the index is outside the request.</li>
       <li><code>want</code> may name any index in the request. The core does not check the order of indices.</li>
       <li><code>started</code> and <code>release</code> for an unknown grant are answered with <code>error</code> code <code>unknown-grant</code>.</li>
@@ -248,6 +252,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li><code>footprintBytes</code> in a <code>status</code> answer: null before a footprint tick, the measured value after one, and the same value after later ticks that took no footprint.</li>
       <li><code>coRan</code> for overlapping and non-overlapping grants; <code>waitMs</code>; both <code>cancel</code> causes.</li>
       <li>Every error answer in <a href="#sec-messages">Handling messages</a>.</li>
+      <li>A <code>want</code> and a <code>cancel</code> that name another connection's request: each is answered <code>unknown-request</code>, the request keeps its pending want, and its own connection is sent nothing.</li>
+      <li>A <code>want</code> with <code>attempt</code> 3 is answered <code>bad-message</code> and leaves no pending want.</li>
       <li>Nothing is admitted before <code>ready</code>; wants received earlier are admitted after it.</li>
       <li>A want with no reason yet: before <code>ready</code>, after a policy that throws, and after a policy that leaves it out of <code>reasons</code>. No <code>queued</code> is sent, and <code>status</code> shows <code>ahead</code> with the number of pending wants before it.</li>
       <li>A want that has a reason keeps it, with no second <code>queued</code>, when a later step gives it none.</li>
@@ -706,7 +712,9 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
