@@ -222,8 +222,21 @@ export function memoryJobs(
         return Promise.reject(err as Error);
       }
       if (watchOpts.waitMs !== null || !isActive(record)) return Promise.resolve(copy(record));
+      const signal = watchOpts.signal;
+      if (signal?.aborted === true) return Promise.resolve(copy(record));
       return new Promise((resolve) => {
-        watchers.set(id, [...(watchers.get(id) ?? []), resolve]);
+        const watcher = (settled: JobRecord): void => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(settled);
+        };
+        const onAbort = (): void => {
+          const rest = (watchers.get(id) ?? []).filter((w) => w !== watcher);
+          if (rest.length > 0) watchers.set(id, rest);
+          else watchers.delete(id);
+          resolve(copy(find(id)));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        watchers.set(id, [...(watchers.get(id) ?? []), watcher]);
       });
     },
     cancelJob: (id) => {
