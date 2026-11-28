@@ -81,6 +81,7 @@
       <li>A stub's body is one statement that throws <code>new Error('not implemented: &lt;name&gt;')</code>.</li>
       <li>Five of these do not throw. They are described under <a href="#sec-live-stubs">Stand-ins that work</a>.</li>
       <li>Every stub has the full signature its row or the code below gives it, including the optional dependencies parameter.</li>
+      <li>This unit also creates <code>src/signoff/flags.ts</code>, which holds <code>SignoffFlags</code> and <code>resolveSignoffOptions</code>. It is complete as created; no later unit fills it.</li>
     </ul>
   </section>
 
@@ -162,7 +163,11 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
       <li>The <code>actions</code> object of <code>buildProgram</code> gains <code>hookInstall</code>, <code>wrapScripts</code> and <code>install</code>, beside one member per other new command.</li>
       <li><code>install</code> takes <code>--no-protect</code>, which commander gives as <code>protect: false</code>.</li>
       <li><code>main</code> passes its <code>ctx</code>, or null, to <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>. Every other command gets null.</li>
-      <li><code>main</code> never passes the dependencies parameter. It exists for tests.</li>
+      <li><code>main</code> passes <code>{ env }</code>, its own <code>env</code> argument, as the dependencies of <code>signoffCommand</code>, <code>checkCommand</code> and <code>runCommand</code>. The environment <code>main</code> was called with is therefore the one those commands read, as it is for <code>signoff</code> today.</li>
+      <li><code>main</code> passes no other dependency, and none at all to any other command. The rest of the parameter exists for tests.</li>
+      <li><code>CommandDeps</code> is declared in <code>src/signoff/command.ts</code> with one field, <code>env: NodeJS.ProcessEnv</code>, and is the dependencies type of the three stubs. The commands unit gives it the rest of its fields.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> move unchanged from <code>src/cli.ts</code> to <code>src/signoff/flags.ts</code>. <code>src/cli.ts</code> exports them again, so nothing that imports them from it changes.</li>
+      <li><code>src/signoff/command.ts</code> imports them from <code>src/signoff/flags.ts</code>, so it and <code>src/cli.ts</code> do not import each other.</li>
       <li><code>--skip</code> and <code>--holds</code> repeat.</li>
       <li><code>--no-detach</code> is the commander negation that sets <code>detach</code> to false.</li>
       <li><code>signoff</code>, <code>check</code> and <code>run</code> all take <code>--json</code>, <code>--wait</code> and <code>--no-detach</code>.</li>
@@ -175,16 +180,32 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
   <section id="sec-live-stubs">
     <h2>Stand-ins that work</h2>
     <pre><code data-lang="ts">// src/scheduler/daemon/index.ts
-export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;DaemonDeps&gt;): Promise&lt;number&gt;;</code></pre>
+export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;DaemonDeps&gt;): Promise&lt;number&gt;;
+
+// src/scheduler/client/index.ts
+export interface StandInDeps extends SessionDeps {
+  lock: (path: string) => MachineLock;
+}
+
+export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;StandInDeps&gt;): Promise&lt;Session&gt;;</code></pre>
     <ul>
-      <li><code>signoffCommand</code> ignores the job flags. It calls <code>runSignoff</code> in its own process with the options <code>resolveSignoffOptions</code> gives, as the <code>signoff</code> action does today.</li>
+      <li><code>signoffCommand</code> ignores the job flags. It calls <code>runSignoff</code> in its own process with the options <code>resolveSignoffOptions</code> gives, as the <code>signoff</code> action does today. The environment it reads is <code>deps.env</code>, or the process's when none was passed.</li>
       <li><code>runSignoffReport</code> calls <code>runSignoff</code> and returns its exit code with an empty step list.</li>
       <li><code>openSession</code> returns a session of mode <code>serial-fallback</code>. Its first <code>acquire</code> takes the machine lock at <code>schedulerPaths(env).leaderLock</code> with the existing retrying lock; <code>close</code> releases it.</li>
+      <li>The stand-in gets its lock by calling <code>deps.lock</code> with that path. A caller that passes only <code>SessionDeps</code> fields gets the default.</li>
+      <li>The default <code>lock</code> is <code>fileLock</code> from <code>src/lock/machine-lock.ts</code> with the label <code>signoff</code>, the hint <code>signoffLock</code> gives, and the session's <code>log</code> as its log. A waiter therefore prints what a signoff waiting for the lock prints today.</li>
+      <li>Later <code>acquire</code> calls resolve at once. <code>close</code> is safe to call twice, and releases nothing when no <code>acquire</code> was made.</li>
+      <li>A serial grant has the id <code>serial</code> and the environment S6 gives for <code>serial-fallback</code> mode.</li>
       <li>With <code>CHREODE_GRANT</code> set and not empty, the stand-in <code>openSession</code> returns a session of mode <code>inherited</code> that takes no lock.</li>
-      <li>The stand-ins ignore <code>signal</code> and <code>onWait</code>. Cancelling and wait reporting arrive with the <code>client</code> and <code>runner</code> units.</li>
+      <li>An inherited grant has the value of <code>CHREODE_GRANT</code> as its id and an empty environment.</li>
+      <li>In both modes <code>Grant.started</code> does nothing and <code>release</code> resolves with <code>coRan</code> false.</li>
+      <li>The stand-in <code>openSession</code> never tries the scheduler and logs nothing of its own, whatever <code>schedulerEnabled</code> says. The lock's waiting line is the only thing it can print.</li>
+      <li>The stand-ins ignore <code>signal</code>, <code>onWait</code> and <code>maxWaitMs</code>, on the session and on <code>acquire</code>. A wait for the lock ends by the lock's own one-hour limit, with the lock's own error.</li>
+      <li>Cancelling, wait reporting and wait limits arrive with the <code>client</code> and <code>runner</code> units.</li>
       <li><code>src/scheduler/main.ts</code> calls <code>startDaemon(process.env)</code> and sets the exit code from its result.</li>
       <li><code>src/jobs/runner.ts</code> calls <code>runJob(process.argv[2], main)</code> and sets the exit code from its result.</li>
-      <li><code>DaemonDeps</code> is declared in <code>src/scheduler/daemon/index.ts</code> as an empty interface. The daemon unit gives it its fields.</li>
+      <li><code>DaemonDeps</code> is declared in <code>src/scheduler/daemon/index.ts</code> as an interface with one field, <code>paths: SchedulerPaths</code>. The daemon unit gives it the rest of its fields.</li>
+      <li>The one field is there because the repo's lint refuses an empty interface, and no lint rule is switched off for it.</li>
     </ul>
   </section>
 
@@ -194,13 +215,20 @@ export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;Daemo
 export function describeWait(reason: WaitReason): string;</code></pre>
     <ul>
       <li><code>repoId(exec)</code> runs <code>git remote get-url origin</code>. From a URL ending in <code>owner/name</code> or <code>owner/name.git</code>, over SSH or HTTPS, it returns <code>owner/name</code>.</li>
+      <li>The URL is read by its end: trailing slashes are dropped, then one <code>.git</code> suffix, and the last two parts of what remains are the owner and the name. Parts are separated by <code>/</code>, and by the <code>:</code> of the <code>git@host:owner/name</code> form.</li>
+      <li>A scheme, a user, a host and a port are never parts. <code>ssh://git@host:2222/owner/name.git</code> and <code>https://host/owner/name/</code> both give <code>owner/name</code>, and <code>https://host/group/sub/name</code> gives <code>sub/name</code>.</li>
+      <li>A URL with fewer than two parts, such as <code>git@host:name.git</code>, is treated as no <code>origin</code>.</li>
       <li>When there is no <code>origin</code>, <code>repoId</code> returns the base name of the directory that holds the repository's common git directory.</li>
       <li>When git fails altogether, <code>repoId</code> returns the base name of the current directory.</li>
       <li><code>variantOf(argv)</code> returns the empty string for an empty array.</li>
       <li>Otherwise <code>variantOf</code> returns the first 12 hex characters of the SHA-1 of the arguments joined by a NUL character.</li>
       <li><code>schedulerPaths(env)</code> follows the path table and the <code>schedulerEnabled</code> rule in S11, and expands <code>~</code> with <code>os.homedir()</code>.</li>
+      <li>Only the default <code>dir</code> has a <code>~</code> to expand. A <code>CHREODE_SCHEDULER_DIR</code> or <code>CHREODE_LOCK_PATH</code> value is used as it is given.</li>
+      <li><code>$TMPDIR</code> in the default <code>leaderLock</code> is <code>os.tmpdir()</code>, as in <code>defaultLockPath</code> today, not a <code>TMPDIR</code> read from the <code>env</code> argument.</li>
+      <li>A <code>CHREODE_SCHEDULER_DIR</code> or <code>CHREODE_LOCK_PATH</code> that is an empty string counts as not set, in the path table and in the <code>schedulerEnabled</code> rule alike.</li>
       <li><code>parseDuration</code> accepts a whole number followed by <code>s</code>, <code>m</code>, <code>h</code> or <code>d</code> and returns milliseconds. Anything else throws an error that quotes the text.</li>
       <li><code>describeWait</code> returns the sentence S6 gives for each reason.</li>
+      <li>The text <code>unit(s)</code> is printed as it stands, whatever the number. The signals of a <code>brake</code> reason are joined by a comma and a space.</li>
     </ul>
   </section>
 
@@ -215,6 +243,7 @@ export function describeWait(reason: WaitReason): string;</code></pre>
       <li><code>package.json</code> gains the export <code>./gate</code>, pointing at <code>dist/gate/index.js</code> and its types.</li>
       <li><code>package.json</code> gains the dependency <code>unbash</code>, for the hook, and <code>package-lock.json</code> follows.</li>
       <li><code>package.json</code> gains the script <code>pretest</code>, which runs the build.</li>
+      <li>The test in <code>src/cli.spec.ts</code> that starts <code>chreode signoff</code> as a child process sets <code>CHREODE_NO_SCHEDULER</code> to <code>1</code> in the child's environment, beside the environment it inherits. The child then creates no job and contacts no scheduler, whichever <code>signoffCommand</code> is in place.</li>
       <li>Every existing test keeps passing. A test that builds a <code>PlannedStep</code> or a resolved config by hand gains the new fields.</li>
     </ul>
   </section>
@@ -249,13 +278,39 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li>The n-th <code>release</code> resolves with the n-th entry of <code>coRan</code>, or false.</li>
       <li>With <code>rejectAcquire</code>, the <code>acquire</code> call numbered <code>at</code>, counting from 0, rejects with the error.</li>
       <li>With <code>waits</code>, each <code>acquire</code> first calls <code>onWait</code> with each text, then with null.</li>
+      <li>The default <code>mode</code> of a <code>fakeSession</code> is <code>scheduled</code>, and the default <code>env</code> is empty.</li>
+      <li>Every <code>acquire</code> call is recorded in <code>acquired</code>, a rejected one included. An option the caller left out is recorded as <code>attempt</code> 1, <code>exclusive</code> false and a null <code>maxWaitMs</code>.</li>
+      <li>A rejected <code>acquire</code> calls no <code>onWait</code> and uses up no grant id: the next grant has the next number.</li>
+      <li>A grant's <code>started</code> and <code>release</code> are recorded in <code>started</code> and <code>released</code>. <code>close</code> sets <code>closed</code>.</li>
       <li><code>fakeProbe</code> returns its scripted samples in order and repeats the last one.</li>
+      <li>With no <code>machine</code> script, or an empty one, <code>machine()</code> returns the idle sample below. With no <code>trees</code> script, or an empty one, <code>trees()</code> returns an empty array.</li>
       <li><code>fakePolicy</code> fills the fields its function leaves out: no admission, no brake, no reasons, a recheck of 5000.</li>
+      <li>A <code>fakePolicy</code> has the name <code>fake</code>, the version 1 and no defaults.</li>
       <li><code>fakeHistory</code> is keyed by <code>keyOf</code>, which joins repo, label and variant with a space.</li>
-      <li><code>memoryJobs.submitJob</code> follows the join and refusal rules of S14 and creates jobs in state <code>running</code>. Its refusal is a <code>JobRefused</code>.</li>
+      <li><code>memoryJobs.submitJob</code> follows the join and refusal rules of S14 and creates jobs in state <code>running</code>. Its refusal is a <code>JobRefused</code>, with the message below.</li>
       <li>With <code>failSubmit</code>, every <code>submitJob</code> rejects with that error and creates nothing.</li>
+      <li>A <code>memoryJobs</code> job id is eight digits counting from <code>00000001</code>, so a test can name it.</li>
+      <li>A new job has its <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code> from the spec, <code>createdAt</code> and <code>startedAt</code> 0, an empty <code>steps</code>, and null in every other field.</li>
+      <li><code>finish</code> lays its patch over the record and resolves every watcher of that job.</li>
       <li><code>memoryJobs.watchJob</code> resolves when <code>finish</code> is called for that job. With a <code>waitMs</code>, it resolves at once with the job as it is.</li>
+      <li><code>watchJob</code> on a job whose state is already final resolves at once. It writes nothing to <code>out</code>.</li>
+      <li><code>memoryJobs.cancelJob</code> on an active job sets its state to <code>cancelled</code>, its <code>exitCode</code> to 130 and its <code>finishedAt</code> to 0, resolves its watchers and returns the record. On a job in a final state it returns the record unchanged.</li>
+      <li><code>watchJob</code> and <code>cancelJob</code> reject for an unknown id, and <code>finish</code> throws. <code>readJob</code> returns null.</li>
+      <li><code>memoryJobs.listJobs</code> filters by an equal <code>cwd</code> and, with <code>active</code>, by state <code>queued</code> or <code>running</code>, in the order the jobs were created.</li>
     </ul>
+    <pre><code data-lang="ts">// fakeProbe's idle sample
+const idle: MachineSample = {
+  at: 0,
+  loadAvg1: 0,
+  pressureLevel: 1,
+  swapUsedBytes: null,
+  swapOutPages: null,
+  compressorBytes: null,
+  freeBytes: 0,
+  kernelCpuMs: null,
+  kernelCores: null
+};</code></pre>
+    <pre><code data-lang="text">job &lt;id&gt; (&lt;kind&gt;) is already active in &lt;cwd&gt;</code></pre>
   </section>
 
   <section id="sec-tests">
@@ -263,15 +318,18 @@ export function keyOf(key: UnitKey): string;</code></pre>
     <ul>
       <li>The whole repo type-checks and the existing suite passes.</li>
       <li><code>repoId</code>: SSH URL, HTTPS URL, <code>.git</code> suffix, no remote, git failure.</li>
+      <li><code>repoId</code>: an <code>ssh://</code> URL with a port, a trailing slash, a path of three parts, and a URL with no owner part.</li>
       <li><code>variantOf</code>: empty array, one argument, and that argument order changes the result.</li>
       <li><code>schedulerPaths</code>: defaults, <code>CHREODE_SCHEDULER_DIR</code>, <code>CHREODE_LOCK_PATH</code> with and without it, and each way <code>schedulerEnabled</code> becomes false.</li>
       <li><code>schedulerPaths</code> with <code>CI</code>: <code>true</code>, <code>1</code>, an empty string, <code>false</code>, <code>0</code>, and <code>true</code> beside <code>CHREODE_SCHEDULER_DIR</code>.</li>
+      <li><code>schedulerPaths</code>: an empty <code>CHREODE_SCHEDULER_DIR</code> and an empty <code>CHREODE_LOCK_PATH</code> give the defaults; a <code>CHREODE_SCHEDULER_DIR</code> that begins with <code>~</code> is used as given.</li>
       <li><code>parseDuration</code>: each unit, and each kind of bad text.</li>
-      <li><code>describeWait</code>: each reason, both exclusive roles.</li>
+      <li><code>describeWait</code>: each reason, both exclusive roles, and a <code>brake</code> with two signals.</li>
       <li>Validator: <code>holds</code> and <code>mediate</code> accepted and defaulted; whitespace in <code>holds</code>, an empty <code>use</code>, and a duplicate <code>match</code> rejected.</li>
       <li><code>planSignoff</code> copies <code>holds</code>.</li>
-      <li>CLI: each command in the table parses its flags and calls its action; <code>main</code> hands its context through.</li>
-      <li>The stand-in <code>openSession</code> takes and releases the lock, with the lock injected.</li>
+      <li>CLI: each command in the table parses its flags and calls its action; <code>main</code> hands its context through, and its <code>env</code> to the three job commands.</li>
+      <li>The stand-in <code>openSession</code>, with <code>deps.lock</code> injected: the lock is asked for at <code>leaderLock</code>, taken once across several <code>acquire</code> calls and released on <code>close</code>; a second <code>close</code> does nothing.</li>
+      <li>The stand-in's grants: the id and environment in each mode, and no lock taken in <code>inherited</code> mode.</li>
       <li>Each fake behaves as described above.</li>
     </ul>
   </section>
@@ -411,6 +469,7 @@ export interface SchedulerStatus {
         <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
         <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
         <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
         <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
         <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
         <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
@@ -571,7 +630,8 @@ export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;Log
         <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
         <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
         <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
-        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
         <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
         <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
         <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
@@ -802,11 +862,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -1189,6 +1253,8 @@ export interface InstallFlags {
       </dl>
       <ul>
         <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
         <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
         <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
         <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>

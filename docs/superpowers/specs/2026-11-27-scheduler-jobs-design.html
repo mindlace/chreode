@@ -161,7 +161,11 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
     <ul>
       <li><code>cancelJob</code> rejects when the job does not exist.</li>
       <li>For a job in a final state it returns the record unchanged.</li>
-      <li>Otherwise it sends <code>SIGTERM</code> to the runner pid and watches the job for up to ten seconds, then returns the record.</li>
+      <li>Otherwise it watches the job for up to ten seconds, reading it every 250 ms, and returns the record as it reads when the job reaches a final state or the ten seconds pass.</li>
+      <li>It sends <code>SIGTERM</code> to the runner pid once: before the watch when the job already has a runner pid, else at the first reading that finds one.</li>
+      <li>An active job can have no runner pid: between the start of its runner and the writing of <code>runner.pid</code>, or for good when <code>runner.pid</code> cannot be read.</li>
+      <li>A job that has no runner pid for the whole ten seconds is sent no signal and is returned still active. <code>cancelJob</code> does not reject for it.</li>
+      <li>If the signal cannot be sent because the process is gone, <code>cancelJob</code> carries on watching; the job then reads <code>lost</code>.</li>
     </ul>
   </section>
 
@@ -227,6 +231,7 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>Submit failing: the refusal is a <code>JobRefused</code>; a jobs directory that cannot be created, a runner that cannot be started and a <code>runner.pid</code> that cannot be written each reject with the original error, leave no job directory and no live runner, and release the lock.</li>
       <li>The runner: pass, fail, a rejecting <code>main</code>, both argument forms, progress written through the context.</li>
       <li>Cancellation: while <code>main</code> is waiting on the signal, and while it is running; the record reads <code>cancelled</code> either way.</li>
+      <li><code>cancelJob</code> on an active job with no runner pid: a pid that appears during the watch is signalled once; with none in ten seconds, no signal is sent and the job is returned still active.</li>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
       <li>Record writes are atomic: a reader never sees a partial file.</li>
       <li>The submitter writes <code>job.json</code> exactly once, before <code>spawnRunner</code> is called; a runner that finishes inside <code>spawnRunner</code> keeps its final state.</li>

@@ -375,6 +375,7 @@ export interface SchedulerStatus {
         <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
         <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
         <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
         <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
         <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
         <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
@@ -535,7 +536,8 @@ export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;Log
         <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
         <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
         <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
-        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
         <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
         <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
         <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
@@ -766,11 +768,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -1152,6 +1158,8 @@ export interface InstallFlags {
       </dl>
       <ul>
         <li>A wrapped script is <code>chreode run --label &lt;script name&gt; -- </code> followed by the script's body, unchanged.</li>
+        <li>A script whose name is not a plain word is wrapped without the option, as <code>chreode run -- </code> followed by its body. Its unit takes the default label of <code>chreode run</code>.</li>
+        <li>A plain word is one or more ASCII letters, digits and the characters <code>_ . : / @ + -</code>, and does not start with <code>-</code>. Such a name needs no quoting in any shell npm uses.</li>
         <li>A script is wrapped only when <code>analyse</code> returns <code>mediated</code> with <code>simple</code> true, and its name is not in <code>LIFECYCLE_SCRIPTS</code>.</li>
         <li>Only <code>mediate</code> entries whose <code>match</code> is one word are given to <code>analyse</code>. An entry that names a script, such as <code>npm run build</code>, is the hook's business alone.</li>
         <li>A mediated script that is not simple is skipped as <code>compound</code>. <code>chreode run</code> starts its command without a shell, so it cannot carry <code>&amp;&amp;</code>, a pipe or an assignment.</li>
@@ -1317,7 +1325,8 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
       <li>The config types, validator and tests gain S10. <code>PlannedStep</code> gains <code>holds</code>.</li>
       <li><code>FlakeEvent.runner</code> widens as in S8.</li>
       <li><code>src/jobs/runner.ts</code> exists as the job runner's entry point, calling <code>runJob</code> with the CLI's <code>main</code>.</li>
-      <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions.</li>
+      <li><code>main</code> in <code>src/cli.ts</code> takes an optional <code>RunContext</code> and hands it to the <code>signoff</code>, <code>check</code> and <code>run</code> actions, with the environment it was called with.</li>
+      <li><code>SignoffFlags</code> and <code>resolveSignoffOptions</code> live in <code>src/signoff/flags.ts</code>, so the command modules and <code>src/cli.ts</code> do not import each other.</li>
       <li>The plain <code>npm run signoff</code>, which submits a job, is expected to work only once every unit has landed.</li>
       <li>The stand-ins do not support cancelling. Cancellation is complete once <code>client</code> and <code>runner</code> have landed.</li>
       <li>Three stubs are working stand-ins, so <code>chreode signoff --no-detach</code> works on the branch after every merge, whatever order the units land in.
@@ -1343,7 +1352,7 @@ chreode install [--dry-run] [--no-protect] [--repo &lt;owner/name&gt;] [--config
         <tr><th scope="col">Subsystem</th><th scope="col">Writes</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">contracts</th><td><code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, one stub export in <code>src/signoff/run.ts</code>, and the stub files of every directory below.</td></tr>
+        <tr><th scope="row">contracts</th><td><code>src/scheduler/contract/**</code>, <code>src/cli.ts</code>, <code>src/config/**</code>, <code>src/signoff/plan.ts</code>, <code>src/signoff/flags.ts</code>, <code>src/flakes/log.ts</code>, <code>src/index.ts</code>, <code>package.json</code>, <code>package-lock.json</code>, one stub export in <code>src/signoff/run.ts</code>, and the stub files of every directory below.</td></tr>
         <tr><th scope="row">probe</th><td><code>src/scheduler/probe/**</code></td></tr>
         <tr><th scope="row">log</th><td><code>src/scheduler/log/**</code></td></tr>
         <tr><th scope="row">policy</th><td><code>src/scheduler/policy/**</code></td></tr>
