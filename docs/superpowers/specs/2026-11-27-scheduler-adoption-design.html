@@ -78,12 +78,20 @@
   <section id="sec-self">
     <h2>chreode gates itself</h2>
     <pre><code data-lang="ts">// vitest.config.ts
-import { gate } from './dist/gate/index.js';
+import { existsSync } from 'node:fs';
 
-gate({ label: 'test' });</code></pre>
+const built = new URL('./dist/gate/index.js', import.meta.url);
+if (existsSync(built)) {
+  const { gate } = (await import(built.href)) as typeof import('./src/gate/index.js');
+  gate({ label: 'test' });
+}</code></pre>
     <ul>
-      <li>The import is from <code>dist</code>, because the gate starts a built helper file. The <code>pretest</code> script from contracts builds it.</li>
-      <li><code>dist</code> is ignored by git, so a fresh checkout has no gate until its first build. <code>npm test</code> always builds first.</li>
+      <li>The gate is loaded from <code>dist</code>, because it starts a built helper file. The <code>pretest</code> script from contracts builds it.</li>
+      <li>The gate is loaded at run time from a computed address, and its type comes from <code>src</code>. The type checker therefore never resolves a file under <code>dist</code>.</li>
+      <li><code>npm run typecheck</code>, <code>npm run lint</code> and an editor work on a checkout with no <code>dist</code>. No tooling config and no script changes for this.</li>
+      <li>The address is built from <code>import.meta.url</code>, so it names the repo's own <code>dist</code> wherever the test runner evaluates the config from.</li>
+      <li><code>dist</code> is ignored by git, so a fresh checkout has no gate until its first build. Until then the config loads without the gate and a direct vitest run is not queued. <code>npm test</code> always builds first.</li>
+      <li>Only a missing file is passed over. A built gate that fails to load stops the run with its error.</li>
       <li><code>chreode.config.ts</code> gains a <code>mediate</code> list with one entry: <code>vitest</code> to <code>npm test</code>.</li>
       <li><code>tsc</code> is not mediated here. Its script cannot be wrapped, because chreode is not installed in its own <code>node_modules</code>, and a redirect to an unwrapped script would mislead.</li>
       <li>No step gains <code>holds</code>; chreode's own steps share no fixed resource.</li>
@@ -158,6 +166,8 @@ gate({ label: 'test' });</code></pre>
       <li><code>npm run signoff</code> passes on the finished branch, with the scheduler running the steps.</li>
       <li>The whole suite passes with <code>CHREODE_NO_SCHEDULER=1</code> as well.</li>
       <li>The whole suite passes with <code>CI=true</code> as well.</li>
+      <li><code>npm run typecheck</code> passes on a checkout with no <code>dist</code> directory.</li>
+      <li><code>npx vitest run</code> on a checkout with no <code>dist</code> directory loads the config and runs, without the gate.</li>
     </ul>
   </section>
 
