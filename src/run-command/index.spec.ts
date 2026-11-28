@@ -156,6 +156,7 @@ describe('runCommand', () => {
     (await started(t)).emit('exit', 0, null);
     await done;
     expect(t.spawned[0].options.detached).toBe(false);
+    expect(t.session.started).toEqual([{ grantId: 'g1', rootPid: 4242, pgid: 4242 }]);
   });
 
   it('passes the exit code through', async () => {
@@ -194,6 +195,21 @@ describe('runCommand', () => {
       { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 0 } }
     ]);
     expect(t.session.started).toEqual([]);
+    expect(t.state.onSignalCalls).toBe(0);
+    expect(t.session.closed).toBe(true);
+  });
+
+  it('reports a spawn that throws', async () => {
+    const t = setup({
+      spawn: (() => {
+        throw new Error('bad argument');
+      }) as unknown as RunCommandDeps['spawn']
+    });
+    expect(await runCommand(flags({ command: ['nope'] }), null, t.deps)).toBe(1);
+    expect(t.rec.err).toBe('[chreode] could not start nope: bad argument\n');
+    expect(t.session.released).toEqual([
+      { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 0 } }
+    ]);
     expect(t.state.onSignalCalls).toBe(0);
     expect(t.session.closed).toBe(true);
   });

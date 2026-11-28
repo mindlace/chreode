@@ -87,12 +87,23 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
     }
 
     const startedAt = d.now();
-    const child = d.spawn(file, args, {
-      detached: !insideGrant,
-      stdio: ['ignore', 'inherit', 'inherit'],
-      cwd: unit.cwd,
-      env: { ...d.env, ...grant.env }
-    });
+    const couldNotStart = async (error: Error): Promise<number> => {
+      say(`could not start ${file}: ${error.message}`);
+      await grant.release({ state: 'failed', exitCode: null, durationMs: 0 });
+      return 1;
+    };
+
+    let child: ReturnType<typeof d.spawn>;
+    try {
+      child = d.spawn(file, args, {
+        detached: !insideGrant,
+        stdio: ['ignore', 'inherit', 'inherit'],
+        cwd: unit.cwd,
+        env: { ...d.env, ...grant.env }
+      });
+    } catch (err) {
+      return await couldNotStart(err instanceof Error ? err : new Error(String(err)));
+    }
 
     let forwarded = false;
     let unsubscribe: (() => void) | null = null;
@@ -107,7 +118,7 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
 
     const pid = child.pid;
     if (pid !== undefined) {
-      grant.started(pid, insideGrant ? null : pid);
+      grant.started(pid, pid);
       unsubscribe = d.onSignal((signal) => {
         forwarded = true;
         try {
@@ -122,9 +133,7 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
     unsubscribe?.();
 
     if ('error' in result) {
-      say(`could not start ${file}: ${result.error.message}`);
-      await grant.release({ state: 'failed', exitCode: null, durationMs: 0 });
-      return 1;
+      return await couldNotStart(result.error);
     }
 
     const durationMs = d.now() - startedAt;
