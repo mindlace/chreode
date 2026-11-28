@@ -22,13 +22,14 @@
       <ul>
         <li>Work only in <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler-runner</code> (branch <code>test-scheduler-runner</code>). Create no other worktree.</li>
         <li>Write set. A task may create or modify only: <code>src/run/**</code>, <code>src/signoff/run.ts</code>, <code>src/signoff/run.spec.ts</code>, <code>src/burn-in/run.ts</code>, <code>src/burn-in/run.spec.ts</code>. If a task seems to need a change anywhere else, stop and report it as a question; do not make it.</li>
-        <li>The <code>contracts</code> unit is merged into this branch before any task runs. Line numbers in this plan were read before that merge and may have shifted; the names have not.</li>
+        <li>Line numbers in this plan were read at commit <code>9bf5f7d</code>. Part of the <code>contracts</code> unit is in the branch at that commit; the rest lands before any task runs. A task that finds one of the files below missing stops and reports it; it never writes a stand-in for it.</li>
         <li>What <code>contracts</code> provides, and where to import it from:
           <ul>
             <li><code>src/scheduler/contract/index.ts</code> re-exports every contract type, constant and class used here: <code>UnitSpec</code>, <code>RequestSpec</code>, <code>repoId</code> (S1); <code>UnitOutcome</code> (S2); <code>Session</code>, <code>Grant</code>, <code>SchedulerWaitTimeout</code>, <code>SchedulerCancelled</code> (S6); <code>ENV</code> (S7); <code>TelemetryRecord</code> (S8); <code>StepResult</code>, <code>StepAttempt</code>, <code>ScheduledRunDeps</code>, <code>StepRunnerOptions</code>, <code>RunReport</code>, <code>RERUN_DRAIN_MS</code> (S9); <code>RunContext</code> (S14).</li>
-            <li><code>src/scheduler/contract/fakes.ts</code> exports <code>fakeSession</code>, <code>FakeSession</code> and <code>FakeSessionOptions</code>.</li>
-            <li><code>src/scheduler/client/index.ts</code> exports <code>openSession</code>. <code>src/telemetry/index.ts</code> exports <code>readTelemetry</code>.</li>
-            <li><code>src/run/scheduled.ts</code> exists with <code>unitsFor</code>, <code>runScheduledSteps</code> and <code>stepRunner</code> as throwing stubs. <code>src/signoff/run.ts</code> has a <code>runSignoffReport</code> stand-in.</li>
+            <li>Those exist at <code>9bf5f7d</code>: <code>units.ts</code>, <code>protocol.ts</code>, <code>session.ts</code>, <code>env.ts</code>, <code>telemetry.ts</code>, <code>steps.ts</code>, <code>jobs.ts</code>, all under <code>src/scheduler/contract/</code>.</li>
+            <li>Still to land from <code>contracts</code>: <code>src/scheduler/contract/fakes.ts</code>, exporting <code>fakeSession</code>, <code>FakeSession</code> and <code>FakeSessionOptions</code>. It is not re-exported from <code>index.ts</code>; import it as <code>../scheduler/contract/fakes.js</code>.</li>
+            <li>Still to land: <code>src/scheduler/client/index.ts</code>, exporting <code>openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?): Promise&lt;Session&gt;</code>, whose <code>deps</code> accepts <code>onWait</code> and <code>signal</code>; and <code>src/telemetry/index.ts</code>, exporting <code>readTelemetry(path: string): TelemetryRecord[]</code>.</li>
+            <li>Still to land: <code>src/run/scheduled.ts</code> with <code>unitsFor</code>, <code>runScheduledSteps</code> and <code>stepRunner</code> as throwing stubs, and a <code>runSignoffReport</code> stand-in in <code>src/signoff/run.ts</code>, after <code>runSignoff</code>.</li>
             <li><code>PlannedStep</code> (<code>src/signoff/plan.ts</code>) has <code>holds: string[]</code>. <code>FlakeEvent.runner</code> (<code>src/flakes/log.ts</code>) includes <code>'step'</code>. <code>ResolvedConfig</code> has <code>mediate</code> and <code>ResolvedStep</code> has <code>holds</code>.</li>
           </ul>
         </li>
@@ -55,6 +56,10 @@ export function fakeSession(opts?: FakeSessionOptions): FakeSession;</code></pre
             <li><code>fakeSession</code> grants every <code>acquire</code> at once, with grant ids <code>g1</code>, <code>g2</code> and so on, and <code>env</code> as each grant's environment.</li>
             <li>The n-th <code>release</code> resolves with the n-th entry of <code>coRan</code>, or false.</li>
             <li>With <code>rejectAcquire</code>, the <code>acquire</code> call numbered <code>at</code>, counting from 0, rejects with the error.</li>
+            <li>The default <code>mode</code> of a <code>fakeSession</code> is <code>scheduled</code>, and the default <code>env</code> is empty.</li>
+            <li>Every <code>acquire</code> call is recorded in <code>acquired</code>, a rejected one included. An option the caller left out is recorded as <code>attempt</code> 1, <code>exclusive</code> false and a null <code>maxWaitMs</code>.</li>
+            <li>A rejected <code>acquire</code> calls no <code>onWait</code> and uses up no grant id: the next grant has the next number.</li>
+            <li>A grant's <code>started</code> and <code>release</code> are recorded in <code>started</code> and <code>released</code>. <code>close</code> sets <code>closed</code>.</li>
           </ul>
         </li>
         <li>Commands allowed: <code>npm test</code>, <code>npm run &lt;script&gt;</code>, <code>npx vitest</code>, <code>npx tsc</code>, <code>npx prettier</code>, <code>npx eslint</code>. One spec file: <code>npx vitest run &lt;path&gt;</code>. Types: <code>npx tsc -p tsconfig.json</code>.</li>
@@ -73,7 +78,7 @@ export function fakeSession(opts?: FakeSessionOptions): FakeSession;</code></pre
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
       <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
-      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
       <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
@@ -184,11 +189,15 @@ export function runSignoffReport(
         <li>The runner passes <code>onSpawn</code>'s pid to <code>Grant.started</code>.</li>
         <li>A step that fails with <code>failed-stderr</code> or is <code>interrupted</code> is never rerun.</li>
         <li>When the rerun passes, the step's outcome is <code>passed-on-rerun</code> and the run continues.</li>
+        <li>A rerun whose attempt is <code>allowed-stderr</code> also passes, but the step's outcome is then <code>allowed-stderr</code>, so a waived step is never reported as a clean pass. Its <code>rerun</code> still says it passed.</li>
         <li>When the rerun passes and <code>appendFlake</code> is not null, one flake event is appended for each <code>failure</code> telemetry record of the first attempt.</li>
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
@@ -558,7 +567,7 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
 
   <section id="sec-review-focus">
     <h2>Review Focus</h2>
-    <p>Conditions the spec implies and its test list does not name. Each has a test in the task that owns the code.</p>
+    <p>Conditions the spec implies and its test list does not name. Each has a test in the task that owns the code, marked "Review Focus N" there.</p>
     <ol>
       <li><strong>A step whose process never gets a pid</strong> (the spawn fails, <code>src/run/step.ts:120</code>). <code>onSpawn</code> is never called. The attempt must still come back as <code>failed</code>, and the grant must still be released, with no <code>started</code>. Tests: Task 1 and Task 2.</li>
       <li><strong>A failed step under an inherited or serial session.</strong> The grant's environment has no <code>CHREODE_TELEMETRY</code> and <code>coRan</code> is false. Nothing is read, nothing is rerun, the step fails once. Test: Task 2.</li>
@@ -619,7 +628,7 @@ export function runStepAttempt(
       </li>
       <li><code>StepRunOptions</code> keeps its fields (<code>allowStderr</code>, <code>allowlist</code>, <code>env?</code>, <code>log?</code>, <code>error?</code>, <code>writeStderr?</code>, <code>runImpl?</code>). <code>runStep</code>, <code>runSteps</code>, <code>StepFailure</code> and <code>StepOutcome</code> stay exported in this task; <code>src/signoff/run.ts</code> still imports them. Task 4 removes them.</li>
     </ul>
-    <aside data-kind="question"><strong>Question</strong> The spec gives <code>StepRunOptions</code> no clock, so this task adds none. Its tests pin only that <code>durationMs</code> is a non-negative number; the "duration" test of <code>sec-tests</code> waits for a ruling.</aside>
+    <p><code>StepRunOptions</code> gets no clock: the spec gives it none. The duration is tested as a lower bound through the existing <code>runImpl</code> seam.</p>
     <ol>
       <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>src/run/step.spec.ts</code>. Add <code>runStepAttempt</code>, <code>timeoutMessage</code> and <code>type StepRunOptions</code> to the import from <code>./step.js</code>. Leave the <code>runStep</code> and <code>runSteps</code> blocks alone. Add one case to <code>describe('runWithTimeout')</code> and one new block:
         <pre><code data-lang="ts">it('calls onSpawn once with the pid of the child', async () => {
@@ -707,6 +716,22 @@ describe('runStepAttempt', () => {
     expect(pids).toEqual([4242]);
     expect(never).toMatchObject({ outcome: 'failed', exitCode: 1 });
   });
+
+  it('measures durationMs from the spawn to the result', async () => {
+    const DELAY_MS = 40;
+    const SLACK_MS = 5;
+    const slow = (_cmd: string, _ms: number, o: RunOptions) => {
+      o.onSpawn?.(1);
+      return new Promise&lt;RunResult&gt;((resolve) => setTimeout(() => resolve(result({})), DELAY_MS));
+    };
+    const a = await runStepAttempt(
+      step(),
+      { allowStderr: false, allowlist: [], runImpl: slow, ...quiet },
+      {},
+      () => {}
+    );
+    expect(a.durationMs).toBeGreaterThanOrEqual(DELAY_MS - SLACK_MS);
+  });
 });</code></pre>
         Import <code>type RunOptions</code> too. Type the <code>it.each</code> rows as the compiler needs; the values are the contract.
       </li>
@@ -721,7 +746,7 @@ describe('runStepAttempt', () => {
           <li>Where <code>runStep</code> throws or returns, it returns <code>{ outcome, exitCode, durationMs }</code>: <code>exitCode</code> is the run result's <code>code</code>; <code>outcome</code> follows the table in the test.</li>
           <li>The child's environment is <code>{ ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1', ...env }</code>.</li>
           <li>It passes its <code>onSpawn</code> to <code>runImpl</code> in the run options.</li>
-          <li><code>durationMs</code> runs from the spawn to the result.</li>
+          <li><code>durationMs</code> runs from the spawn to the result, in milliseconds. It never includes time before <code>runImpl</code> is called.</li>
         </ul>
       </li>
       <li id="t1-s5"><input type="checkbox"> Run the tests and see them pass
@@ -814,7 +839,7 @@ function rig(
     onStep: (r) => void results.push(r),
     ...over
   };
-  return { session, deps, ran, logs, results, read };
+  return { session, deps, ran, logs, results, read, clock };
 }
 const A = step({ label: 'a' });
 const B = step({ label: 'b' });</code></pre>
@@ -888,14 +913,16 @@ expect(r.read).toEqual([]);
 expect(out[0]).toMatchObject({ outcome: 'failed', rerun: null });
 expect(r.session.acquired).toHaveLength(1);
 
-// a rejected first acquire: interrupted, logged, and the run stops
+// a rejected first acquire: interrupted, its wait counted, logged, and the run stops
 const r = rig([], { rejectAcquire: { at: 0, error: new Error('cancelled by test') } });
 const out = await runScheduledSteps([A, B], r.deps);
-expect(out).toHaveLength(1);
-expect(out[0]).toMatchObject({ label: 'a', outcome: 'interrupted', exitCode: null, durationMs: 0, rerun: null });
-expect(r.logs).toContain('[chreode] cancelled by test');
+expect(out).toEqual([
+  { label: 'a', outcome: 'interrupted', exitCode: null, durationMs: 0, waitMs: 30, rerun: null }
+]);
+expect(r.logs).toEqual(['[chreode] cancelled by test']);
 expect(r.ran).toEqual([]);
 expect(r.results).toEqual(out);
+expect(r.session.released).toEqual([]);
 
 // Review Focus 1: a step that never reports a pid is still released
 const r = rig([]);
@@ -904,12 +931,19 @@ await runScheduledSteps([A], r.deps);
 expect(r.session.started).toEqual([]);
 expect(r.session.released.map((x) => x.outcome.state)).toEqual(['failed']);
 
-// an error thrown by runStep reaches the caller
+// a runStep that throws: the grant is released as failed, then the same error leaves
+const boom = new Error('boom');
 const r = rig([]);
 r.deps.runStep = async () => {
-  throw new Error('boom');
+  r.clock.t += 7;
+  throw boom;
 };
-await expect(runScheduledSteps([A], r.deps)).rejects.toThrow('boom');</code></pre>
+await expect(runScheduledSteps([A, B], r.deps)).rejects.toBe(boom);
+expect(r.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 7 } }
+]);
+expect(r.session.acquired).toHaveLength(1);   // not rerun, and b never asked for
+expect(r.results).toEqual([]);                // no StepResult, no onStep</code></pre>
       </li>
       <li id="t2-s2"><input type="checkbox"> Run them and see them fail
         <pre><code data-lang="sh">npx vitest run src/run/scheduled.spec.ts</code></pre>
@@ -920,14 +954,16 @@ await expect(runScheduledSteps([A], r.deps)).rejects.toThrow('boom');</code></pr
       <li id="t2-s5"><input type="checkbox"> Implement <code>runScheduledSteps</code>. For step <em>i</em>, in order:
         <ol>
           <li>Note <code>deps.now()</code> and call <code>deps.session.acquire(i)</code>. <code>waitMs</code> is the time until it resolves.</li>
-          <li>If <code>acquire</code> rejects: the result is <code>{ label, outcome: 'interrupted', exitCode: null, durationMs: 0, rerun: null }</code>, <code>deps.log</code> gets <code>[chreode] </code> followed by the error's message, <code>onStep</code> is called, and the run stops.</li>
+          <li>If <code>acquire</code> rejects: the result is <code>{ label, outcome: 'interrupted', exitCode: null, durationMs: 0, rerun: null }</code> with <code>waitMs</code> the time from the noted <code>deps.now()</code> to the rejection, <code>deps.log</code> gets <code>[chreode] </code> followed by the error's message, <code>onStep</code> is called, and the run stops.</li>
           <li>Call <code>deps.runStep(step, grant.env, (pid) => grant.started(pid, pid))</code>.</li>
+          <li>If <code>deps.runStep</code> throws: release the grant with <code>{ state: 'failed', exitCode: null, durationMs }</code>, where <code>durationMs</code> is <code>deps.now()</code> now minus <code>deps.now()</code> when that attempt began, then throw the same error. That step is not rerun, gets no <code>StepResult</code> and no <code>onStep</code> call. Write this so Task 3's second attempt goes through the same path.</li>
           <li>If the attempt is <code>failed</code> or <code>timed-out</code> and <code>grant.env</code> has <code>CHREODE_TELEMETRY</code>, call <code>deps.readTelemetry</code> with that path and keep the records whose <code>type</code> is <code>failure</code>. Task 3 uses them.</li>
-          <li>Release the grant with <code>{ state, exitCode: attempt.exitCode, durationMs: attempt.durationMs }</code>, where <code>state</code> is <code>passed</code> for <code>passed</code> and <code>allowed-stderr</code>, <code>failed</code> for <code>failed</code> and <code>failed-stderr</code>, and the attempt's own outcome for <code>timed-out</code> and <code>interrupted</code>. Carrying the attempt's exit code and duration is the builder's call: <code>UnitOutcome</code> has the fields and the attempt is their only source.</li>
+          <li>Release the grant with <code>{ state, exitCode: attempt.exitCode, durationMs: attempt.durationMs }</code>, where <code>state</code> is <code>passed</code> for <code>passed</code> and <code>allowed-stderr</code>, <code>failed</code> for <code>failed</code> and <code>failed-stderr</code>, and the attempt's own outcome for <code>timed-out</code> and <code>interrupted</code>. Carrying the attempt's exit code and duration is the builder's call: the spec maps only the state, <code>UnitOutcome</code> has the two fields, and the attempt is their only source.</li>
           <li>Build the <code>StepResult</code>: the attempt's <code>exitCode</code> and <code>durationMs</code>, <code>rerun: null</code>, and the attempt's outcome with <code>failed-stderr</code> shown as <code>failed</code>. Call <code>deps.onStep</code> with it.</li>
           <li>Stop unless the outcome is <code>passed</code> or <code>allowed-stderr</code>. Return the results so far.</li>
         </ol>
-        Never close the session. An error thrown by <code>deps.runStep</code> is not swallowed: it rejects the returned promise. Keep the value <code>release</code> resolves with in reach: Task 3 branches on its <code>coRan</code> between steps 5 and 6.
+        The list above has eight items; "between steps 6 and 7" in Task 3 means between releasing the grant and building the result.
+        Never close the session. Keep the value <code>release</code> resolves with in reach: Task 3 branches on its <code>coRan</code> there.
       </li>
       <li id="t2-s6"><input type="checkbox"> Run the tests and see them pass
         <pre><code data-lang="sh">npx vitest run src/run/scheduled.spec.ts</code></pre>
@@ -957,8 +993,8 @@ git commit -m "feat(run): run planned steps through a session, one grant each"</
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes from Task 2: <code>runScheduledSteps</code> and, in the spec file, <code>rig(attempts, sessionOptions?, depsOverrides?)</code>, <code>step</code>, <code>attempt</code>, <code>A</code>, <code>B</code>, <code>T0</code>, <code>TELEMETRY</code>. The rig's every <code>acquire</code> costs 30 ms; its <code>now</code> otherwise stands still.</li>
-      <li>Consumes from contracts: <code>RERUN_DRAIN_MS</code>, <code>SchedulerWaitTimeout</code>, <code>TelemetryRecord</code>; <code>FlakeEvent</code> from <code>../flakes/log.js</code>.</li>
+      <li>Consumes from Task 2: <code>runScheduledSteps</code>, whose path for a throwing <code>runStep</code> (release as <code>failed</code> with a null exit code and the attempt's elapsed time, then rethrow) must also cover the second attempt; and, in the spec file, <code>rig(attempts, sessionOptions?, depsOverrides?)</code> returning <code>{ session, deps, ran, logs, results, read, clock }</code>, with <code>step</code>, <code>attempt</code>, <code>A</code>, <code>B</code>, <code>T0</code>, <code>TELEMETRY</code>. The rig's every <code>acquire</code>, granted or rejected, costs 30 ms of <code>clock.t</code>; its <code>now</code> otherwise stands still.</li>
+      <li>Consumes from contracts: <code>RERUN_DRAIN_MS</code>, <code>SchedulerWaitTimeout</code>, <code>SchedulerCancelled</code>, <code>TelemetryRecord</code>; <code>FlakeEvent</code> from <code>../flakes/log.js</code>.</li>
       <li>Produces: no new export. <code>runScheduledSteps</code> gains the rerun rule; its signature is unchanged.</li>
     </ul>
     <ol>
@@ -1030,14 +1066,52 @@ expect(out).toHaveLength(1);
 expect(out[0]).toMatchObject({ outcome: 'failed', rerun: { passed: false, exitCode: 0 } });
 expect(flake.events).toEqual([]);
 
-// a rerun that cannot get the machine to itself keeps the first failure
-const r = rig([FAILED], { coRan: [true], rejectAcquire: { at: 1, error: new SchedulerWaitTimeout('drain') } });
+// it.each: a rerun whose acquire rejects keeps the first failure, and its wait is counted
+//   [new SchedulerWaitTimeout('drain'), LINE_3]
+//   [new SchedulerCancelled('cancelled'), '[chreode] cancelled']
+const r = rig([FAILED], { coRan: [true], rejectAcquire: { at: 1, error } });
 const out = await runScheduledSteps([A, B], r.deps);
-expect(out).toHaveLength(1);
-expect(out[0]).toMatchObject({ outcome: 'failed', exitCode: 1, durationMs: 50, rerun: null });
-expect(r.logs).toEqual([LINE_1, LINE_3]);
+expect(out).toEqual([
+  { label: 'a', outcome: 'failed', exitCode: 1, durationMs: 50, waitMs: 60, rerun: null }
+]);
+expect(r.logs).toEqual([LINE_1, secondLine]);
 expect(r.ran).toHaveLength(1);
 expect(r.results).toEqual(out);
+
+// a rerun that ends allowed-stderr: the step is allowed-stderr, its rerun passed, the flake is recorded
+const flake = flakes([], 'h');
+const r = rig([FAILED, attempt({ outcome: 'allowed-stderr', durationMs: 20 })], { coRan: [true] }, flake.over);
+const out = await runScheduledSteps([A, B], r.deps);
+expect(out[0]).toEqual({
+  label: 'a',
+  outcome: 'allowed-stderr',
+  exitCode: 1,
+  durationMs: 50,
+  waitMs: 60,
+  rerun: { passed: true, exitCode: 0, durationMs: 20 }
+});
+expect(out.map((s) => s.label)).toEqual(['a', 'b']);
+expect(r.logs).toEqual([LINE_1, LINE_2]);
+expect(flake.events).toHaveLength(1);
+expect(r.session.released.map((x) => x.outcome.state)).toEqual(['failed', 'passed', 'passed']);
+
+// a runStep that throws on the second attempt: that grant is released as failed, then the error leaves
+const boom = new Error('boom');
+const flake = flakes([], 'h');
+const r = rig([], { coRan: [true] }, flake.over);
+let calls = 0;
+r.deps.runStep = async () => {
+  if (calls++ === 0) return FAILED;
+  r.clock.t += 7;
+  throw boom;
+};
+await expect(runScheduledSteps([A, B], r.deps)).rejects.toBe(boom);
+expect(r.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: 1, durationMs: 50 } },
+  { grantId: 'g2', outcome: { state: 'failed', exitCode: null, durationMs: 7 } }
+]);
+expect(r.results).toEqual([]);
+expect(flake.events).toEqual([]);
 
 // it.each: no rerun
 //   [attempt({ outcome: 'failed', exitCode: 1 }), [false]]      not co-run
@@ -1093,14 +1167,16 @@ expect((await runScheduledSteps([A], r.deps))[0].outcome).toBe('passed-on-rerun'
         <pre><code data-lang="sh">npx vitest run src/run/scheduled.spec.ts</code></pre>
         Expected: the new cases FAIL (outcome <code>failed</code>, one acquire); Task 2's cases pass.
       </li>
-      <li id="t3-s3"><input type="checkbox"> Add the rerun to <code>runScheduledSteps</code>, between releasing the first grant and building the result. It applies when the first attempt is <code>failed</code> or <code>timed-out</code> and its release said <code>coRan</code> true.
+      <li id="t3-s3"><input type="checkbox"> Add the rerun to <code>runScheduledSteps</code>, between releasing the first grant and building the result (between steps 6 and 7 of Task 2's list). It applies when the first attempt is <code>failed</code> or <code>timed-out</code> and its release said <code>coRan</code> true.
         <ul>
           <li>Log line 1, then <code>acquire(i, { attempt: 2, exclusive: true, maxWaitMs: RERUN_DRAIN_MS })</code>, timing the wait as for the first.</li>
-          <li>If it rejects with a <code>SchedulerWaitTimeout</code>: log line 3; the result keeps the first attempt's outcome and has <code>rerun: null</code>; the run stops.</li>
-          <li>Otherwise run the step again with the second grant's <code>env</code> and <code>started</code>, and release the second grant with the mapping of Task 2. No telemetry is read for the second attempt.</li>
-          <li>The result's <code>exitCode</code> and <code>durationMs</code> are the first attempt's. <code>rerun</code> is <code>{ passed, exitCode, durationMs }</code> of the second. <code>waitMs</code> is the sum of both waits.</li>
-          <li>A second attempt that is <code>passed</code> or <code>allowed-stderr</code>: outcome <code>passed-on-rerun</code>, log line 2, record the flake, and the run goes on.</li>
-          <li>A second attempt that is anything else: its outcome is the result's, with <code>failed-stderr</code> shown as <code>failed</code>, and the run stops.</li>
+          <li>If it rejects with a <code>SchedulerWaitTimeout</code>, log line 3. If it rejects with any other error, such as <code>SchedulerCancelled</code>, log <code>[chreode] </code> followed by the error's message. In both cases the result keeps the first attempt's outcome and exit code and has <code>rerun: null</code>, and the run stops.</li>
+          <li>When the acquire resolves, run the step again with the second grant's <code>env</code> and <code>started</code>, and release the second grant with the mapping of Task 2. No telemetry is read for the second attempt. A second attempt whose <code>runStep</code> throws takes Task 2's path: its grant released as <code>failed</code>, the error rethrown, no result, no <code>onStep</code>, no flake.</li>
+          <li>The result's <code>exitCode</code> and <code>durationMs</code> are the first attempt's. <code>rerun</code> is <code>{ passed, exitCode, durationMs }</code> of the second. <code>waitMs</code> is the sum of both waits, a second wait that ended in a rejection included.</li>
+          <li>A second attempt that is <code>passed</code>: outcome <code>passed-on-rerun</code>.</li>
+          <li>A second attempt that is <code>allowed-stderr</code>: outcome <code>allowed-stderr</code>, so the label still reaches the tail as waived.</li>
+          <li>In both of those cases <code>rerun.passed</code> is true, line 2 is logged, the flake is recorded, and the run goes on.</li>
+          <li>A second attempt that is anything else: its outcome is the result's, with <code>failed-stderr</code> shown as <code>failed</code>, <code>rerun.passed</code> is false, and the run stops.</li>
         </ul>
         The three lines are fixed text; <code>&lt;label&gt;</code> is the step's label:
         <pre><code data-lang="text">[chreode] &lt;label&gt; failed while other work was running; rerunning it alone
@@ -1155,7 +1231,7 @@ git commit -m "feat(run): rerun a co-run failure alone and record a pass as a fl
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes from Tasks 2 and 3, in <code>../run/scheduled.js</code>: <code>unitsFor(steps, repo, cwd): UnitSpec[]</code>; <code>stepRunner(opts: StepRunnerOptions): ScheduledRunDeps['runStep']</code>; <code>runScheduledSteps(steps, deps: ScheduledRunDeps): Promise&lt;StepResult[]&gt;</code>, which never closes the session and returns the results up to and including the first step that did not pass.</li>
+      <li>Consumes from Tasks 2 and 3, in <code>../run/scheduled.js</code>: <code>unitsFor(steps, repo, cwd): UnitSpec[]</code>; <code>stepRunner(opts: StepRunnerOptions): ScheduledRunDeps['runStep']</code>; <code>runScheduledSteps(steps, deps: ScheduledRunDeps): Promise&lt;StepResult[]&gt;</code>. It never closes the session. It returns the results up to and including the first step that did not pass, having called <code>deps.onStep</code> with each. When <code>deps.runStep</code> throws it releases that grant as <code>failed</code> and rejects with the same error, with no result and no <code>onStep</code> for that step. A rerun that ends <code>allowed-stderr</code> gives the step the outcome <code>allowed-stderr</code>.</li>
       <li>Consumes from contracts: <code>openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;SessionDeps&gt;): Promise&lt;Session&gt;</code> from <code>../scheduler/client/index.js</code>; <code>readTelemetry(path: string): TelemetryRecord[]</code> from <code>../telemetry/index.js</code>; <code>repoId(exec: Exec): string</code>, <code>RunContext</code>, <code>RunReport</code>, <code>ScheduledRunDeps</code> from <code>../scheduler/contract/index.js</code>; <code>appendFlakeEvent(event: FlakeEvent, logPath: string): void</code> from <code>../flakes/log.js</code>.</li>
       <li>Produces, in <code>src/signoff/run.ts</code>:
         <pre><code data-lang="ts">export interface SignoffDeps {
@@ -1203,14 +1279,21 @@ export function runSignoff(
   const { exec, calls } = scripted(over);
   const sessions: FakeSession[] = [];
   const requests: Pick&lt;RequestSpec, 'origin' | 'units'&gt;[] = [];
+  /** Every acquire, granted or rejected, takes 30 ms of this clock. */
+  const clock = { t: 0 };
   let ran = 0;
-  const tail: TailEffects = { /* as today, lines 90-95 */ };
+  const tail: TailEffects = { /* as today, lines 92-97 */ };
   const deps: Partial&lt;SignoffDeps&gt; = {
     exec,
     run: () => {},
     tail,
     openSession: async (request) => {
       const session = fakeSession(sessionOpts);
+      const acquire = session.acquire.bind(session);
+      session.acquire = async (...args) => {
+        clock.t += 30;
+        return acquire(...args);
+      };
       const close = session.close.bind(session);
       session.close = async () => {
         events.push('close');
@@ -1228,12 +1311,12 @@ export function runSignoff(
     readTelemetry: () => [],
     repo: () => 'o/r',
     cwd: () => '/r',
-    now: () => 0,
+    now: () => clock.t,
     log: () => {},
     warn: () => {},
     error: (m) => void errors.push(m)
   };
-  return { events, errors, calls, deps, sessions, requests };
+  return { events, errors, calls, deps, sessions, requests, clock };
 }
 const FAILS = [{ outcome: 'failed', exitCode: 1 }] as const;</code></pre>
         Then move every existing case over, keeping its name's meaning and its other assertions:
@@ -1254,7 +1337,7 @@ const FAILS = [{ outcome: 'failed', exitCode: 1 }] as const;</code></pre>
 const h = harness();
 expect(await runSignoffReport(load(CONFIG), OPTS, h.deps)).toEqual({
   exitCode: 0,
-  steps: [{ label: 'lint', outcome: 'passed', exitCode: 0, durationMs: 5, waitMs: 0, rerun: null }]
+  steps: [{ label: 'lint', outcome: 'passed', exitCode: 0, durationMs: 5, waitMs: 30, rerun: null }]
 });
 expect(h.requests).toEqual([
   {
@@ -1280,15 +1363,41 @@ expect(report.exitCode).toBe(1);
 expect(report.steps.map((s) => s.outcome)).toEqual(['failed']);
 expect(h.events).toEqual(['open', 'run lint', 'close']);
 
-// the session is closed when a step throws
-const h = harness();
-h.deps.runStep = async () => {
-  throw new Error('boom');
+// a runStep that throws on the second step: the session is closed, exit 1, one error line,
+// and the report holds the first step's result
+const TWO: ResolvedConfig = {
+  ...CONFIG,
+  rules: [{ match: 'src/**', triggers: ['lint', 'unit'] }],
+  steps: [CONFIG.steps[0]!, { ...CONFIG.steps[0]!, label: 'unit', run: 'npm test', when: ['unit'] }]
 };
-expect((await runSignoffReport(load(CONFIG), OPTS, h.deps)).exitCode).toBe(1);
+const h = harness();
+const passing = h.deps.runStep!;
+h.deps.runStep = async (s, env, onSpawn) => {
+  if (s.label === 'unit') throw new Error('boom');
+  return passing(s, env, onSpawn);
+};
+expect(await runSignoffReport(load(TWO), OPTS, h.deps)).toEqual({
+  exitCode: 1,
+  steps: [{ label: 'lint', outcome: 'passed', exitCode: 0, durationMs: 5, waitMs: 30, rerun: null }]
+});
+expect(h.errors).toEqual(['[chreode] boom']);
 expect(h.sessions[0].closed).toBe(true);
-expect(h.errors).toContain('[chreode] boom');
-expect(h.events).toEqual(['open', 'close']);
+expect(h.sessions[0].released.map((x) => x.outcome.state)).toEqual(['passed', 'failed']);
+expect(h.events).toEqual(['open', 'run lint', 'close']);
+
+// a rerun that ends allowed-stderr reaches the tail as waived: posted, no note
+const h = harness({}, [...FAILS, { outcome: 'allowed-stderr' }], { coRan: [true] });
+const report = await runSignoffReport(load(CONFIG), { ...OPTS, allowStderr: true }, h.deps);
+expect(report.exitCode).toBe(0);
+expect(report.steps[0]).toMatchObject({ outcome: 'allowed-stderr', rerun: { passed: true } });
+expect(h.events).toEqual([
+  'open',
+  'run lint',
+  'run lint',
+  'close',
+  'push',
+  'status h signed off by me@example.com (allowed stderr: lint)'
+]);
 
 // a pass on rerun signs off, and with a flakes block its flake is filed
 const h = harness(IGNORED, [...FAILS, {}], { coRan: [true] });
@@ -1338,7 +1447,7 @@ expect(h.events).toEqual(['open', 'close']);</code></pre>
       </li>
       <li id="t4-s3"><input type="checkbox"> Run them and see them fail
         <pre><code data-lang="sh">npx vitest run src/signoff/run.spec.ts</code></pre>
-        Expected: FAIL. The stand-in reports no steps and <code>runSignoff</code> still takes <code>deps.lock</code>; <code>npx tsc -p tsconfig.json</code> rejects <code>openSession</code> in <code>Partial&lt;SignoffDeps&gt;</code>.
+        Expected: FAIL. The contracts stand-in reports no steps and <code>runSignoff</code> still takes <code>deps.lock</code>; <code>npx tsc -p tsconfig.json</code> rejects <code>openSession</code> in <code>Partial&lt;SignoffDeps&gt;</code>.
       </li>
       <li id="t4-s4"><input type="checkbox"> Reshape <code>SignoffDeps</code> and <code>defaultDeps</code> in <code>src/signoff/run.ts</code>. <code>defaultDeps</code> also takes the context (or undefined).
         <ul>
@@ -1346,16 +1455,17 @@ expect(h.events).toEqual(['open', 'close']);</code></pre>
           <li><code>openSession</code>: the client's <code>openSession</code>, given <code>{ onWait: ctx.onWait, signal: ctx.signal }</code> when there is a context, and no second argument when there is none.</li>
           <li><code>runStep</code>: <code>stepRunner({ allowStderr: opts.allowStderr, allowlist: config.stderrAllowlist, env })</code>, where <code>env</code> is the one built at line 55 today (<code>process.env</code>, <code>CHREODE_SIGNOFF=1</code>, then the step variables <code>CHREODE_HEAD</code> and <code>CHREODE_FLAKE_LOG</code>).</li>
           <li><code>readTelemetry</code>: the telemetry unit's <code>readTelemetry</code>.</li>
-          <li>Builder's calls, each the one value the type admits: <code>repo</code> is <code>() => repoId(defaultExec)</code>; <code>cwd</code> is <code>() => process.cwd()</code> (the CLI has already changed to the repository root, as the comment at line 66 says); <code>now</code> is <code>Date.now</code>.</li>
+          <li><code>repo</code>: <code>repoId</code> with <code>defaultExec</code>. <code>cwd</code>: the process's current directory, which the CLI has already made the repository root. <code>now</code>: <code>Date.now</code>.</li>
         </ul>
       </li>
       <li id="t4-s5"><input type="checkbox"> Turn the body of <code>runSignoff</code> into <code>runSignoffReport(loadConfig, opts, overrides = {}, ctx?)</code> and make <code>runSignoff</code> return <code>(await runSignoffReport(loadConfig, opts, overrides)).exitCode</code>. Delete the contracts stand-in.
         <ul>
           <li>Every <code>return n</code> before the steps becomes <code>{ exitCode: n, steps: [] }</code>.</li>
           <li>Section 5 (lines 229-241). An empty plan opens no session. Otherwise: <code>d.openSession({ origin: 'signoff', units: unitsFor(plan.steps, d.repo(), d.cwd()) })</code>, then <code>runScheduledSteps(plan.steps, …)</code>, and <code>session.close()</code> in a <code>finally</code>.</li>
-          <li>The <code>ScheduledRunDeps</code> it passes: <code>session</code>; <code>runStep</code>, <code>readTelemetry</code>, <code>now</code>, <code>log</code> from <code>d</code>; <code>sha</code> the head; <code>appendFlake</code> is <code>(event) => appendFlakeEvent(event, d.flakeLog)</code> when <code>config.flakes</code> is not null, else null; <code>onStep</code> the context's, or a no-op.</li>
+          <li>The <code>ScheduledRunDeps</code> it passes: <code>session</code>; <code>runStep</code>, <code>readTelemetry</code>, <code>now</code>, <code>log</code> from <code>d</code>; <code>sha</code> the head; <code>appendFlake</code> is <code>(event) => appendFlakeEvent(event, d.flakeLog)</code> when <code>config.flakes</code> is not null, else null; <code>onStep</code> as the next item says.</li>
+          <li>Signoff keeps each result as <code>onStep</code> reports it: the <code>onStep</code> it passes stores the result, then calls the context's. The report's steps are those kept results.</li>
           <li>The steps failed when the last result's outcome is not <code>passed</code>, <code>allowed-stderr</code> or <code>passed-on-rerun</code>. With no results they did not fail.</li>
-          <li>An error thrown out of the session block is handled as line 239-240 handles one today: <code>d.error</code> gets <code>[chreode] </code> and its message, and the steps failed.</li>
+          <li>If <code>runScheduledSteps</code> rejects: <code>d.error</code> gets one line, <code>[chreode] </code> and the error's message (as line 239-240 does today), the steps count as failed, and the report holds the results kept so far.</li>
           <li><code>allowedStderr</code> for the tail is the labels of the results whose outcome is <code>allowed-stderr</code>.</li>
           <li>Sections 6 and 7 (the flake phase, the checkout check, the tail) keep their code and order. They run after the session is closed.</li>
           <li>Immediately before <code>runTail</code>, once: if <code>ctx?.signal.aborted</code>, return exit code 1 with the step results and run no tail. Nothing checks the signal after that.</li>
@@ -1391,16 +1501,20 @@ git commit -m "feat(signoff): run steps in a scheduler session and report their 
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes: <code>INTERRUPT_GRACE_MS</code> from <code>./step.js</code> (<code>src/run/step.ts:35</code>). <code>step.ts</code> does not import <code>exec.ts</code>, so there is no cycle.</li>
+      <li>Consumes from <code>./step.js</code>: the type <code>SignalSource</code> (<code>src/run/step.ts:16-19</code>), imported as a type, and <code>INTERRUPT_GRACE_MS</code> (<code>src/run/step.ts:35</code>). <code>step.ts</code> does not import <code>exec.ts</code>, so there is no cycle.</li>
       <li>Produces:
         <pre><code data-lang="ts">// src/run/exec.ts
-export function runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void): Promise&lt;void&gt;;</code></pre>
+export function runShell(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  onSpawn: (pid: number) => void,
+  signals?: SignalSource
+): Promise&lt;void&gt;;</code></pre>
       </li>
       <li><code>Run</code>, <code>defaultRun</code>, <code>Exec</code>, <code>defaultExec</code> and <code>lines</code> stay exactly as they are; <code>src/signoff/tail.ts:3</code> still uses <code>defaultRun</code>.</li>
     </ul>
-    <aside data-kind="question"><strong>Question</strong> The spec's signature gives <code>runShell</code> no <code>SignalSource</code>, so the "signal forwarding" test of <code>sec-tests</code> cannot be written the way <code>runWithTimeout</code>'s is. This task implements the forwarding and leaves that one test out, pending a ruling.</aside>
     <ol>
-      <li id="t5-s1"><input type="checkbox"> Write the failing tests in <code>src/run/exec.spec.ts</code>. Like the <code>runWithTimeout</code> cases (<code>src/run/step.spec.ts:26-37</code>) they start a real shell; the signature leaves no other way.
+      <li id="t5-s1"><input type="checkbox"> Write the failing tests in <code>src/run/exec.spec.ts</code>. Like the <code>runWithTimeout</code> cases (<code>src/run/step.spec.ts:27-38</code>) they start a real shell; the signature leaves no other way.
         <pre><code data-lang="ts">const scratch = () => join(mkdtempSync(join(tmpdir(), 'chreode-exec-')), 'out');
 
 describe('runShell', () => {
@@ -1426,7 +1540,28 @@ describe('runShell', () => {
     expect(pids).toEqual([pid]);
     expect(pgid).toBe(pid);
   });
+
+  it('forwards a signal from the injected source to the group, and leaves no listener on it', async () => {
+    const signals = new EventEmitter();
+    // setImmediate: runShell has registered its listeners by the time its caller's turn ends.
+    const pending = runShell(
+      'sleep 30',
+      process.env,
+      () => void setImmediate(() => signals.emit('SIGINT')),
+      signals
+    );
+    await expect(pending).rejects.toBeInstanceOf(Error);
+    expect(signals.listenerCount('SIGINT')).toBe(0);
+    expect(signals.listenerCount('SIGTERM')).toBe(0);
+  });
+
+  it('leaves no listener after a clean exit', async () => {
+    const signals = new EventEmitter();
+    await runShell('exit 0', process.env, () => {}, signals);
+    expect(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM')).toBe(0);
+  });
 });</code></pre>
+        A command that is not signalled would sleep 30 seconds and fail the test by vitest's own limit; the test raises no timeout.
       </li>
       <li id="t5-s2"><input type="checkbox"> Run them and see them fail
         <pre><code data-lang="sh">npx vitest run src/run/exec.spec.ts</code></pre>
@@ -1436,7 +1571,8 @@ describe('runShell', () => {
         <ul>
           <li><code>spawn(command, { shell: true, stdio: 'inherit', detached: true, env })</code>: its own process group, inherited stdio, no timeout.</li>
           <li>Call <code>onSpawn</code> with the child's pid right after spawning, when it has one.</li>
-          <li>Forward <code>SIGINT</code> and <code>SIGTERM</code> arriving at <code>process</code> to the group exactly as <code>runWithTimeout</code> does (<code>src/run/step.ts:65-83</code> and <code>96-99</code>): <code>SIGTERM</code> to the group, <code>SIGKILL</code> after <code>INTERRUPT_GRACE_MS</code>, <code>SIGKILL</code> at once on a second signal, and both listeners removed when the child ends.</li>
+          <li><code>signals</code> defaults to <code>process</code>. Register the <code>SIGINT</code> and <code>SIGTERM</code> listeners on it after the spawn, in the same synchronous turn, and remove them when the command ends.</li>
+          <li>Forward a signal to the group exactly as <code>runWithTimeout</code> does (<code>src/run/step.ts:65-83</code> and <code>96-99</code>): <code>SIGTERM</code> to the group, <code>SIGKILL</code> after <code>INTERRUPT_GRACE_MS</code>, <code>SIGKILL</code> at once on a second signal.</li>
           <li>Resolve on exit code 0. Reject with an <code>Error</code> on a non-zero exit, on death by signal, and on a spawn error.</li>
         </ul>
       </li>
@@ -1468,8 +1604,8 @@ git commit -m "feat(run): runShell runs a command in its own group and reports i
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes from Task 5: <code>runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void): Promise&lt;void&gt;</code> in <code>../run/exec.js</code>. It rejects on a non-zero exit or a signal.</li>
-      <li>Consumes from Task 4: <code>SignoffDeps</code> with <code>openSession</code>, <code>repo</code>, <code>cwd</code>; the spec harness <code>harness(execOverrides?, attempts?, sessionOptions?)</code> returning <code>{ events, errors, calls, deps, sessions, requests }</code>, which makes a fresh <code>fakeSession(sessionOptions)</code> per <code>openSession</code> call and pushes <code>'open'</code> and <code>'close'</code> to <code>events</code>.</li>
+      <li>Consumes from Task 5: <code>runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void, signals?: SignalSource): Promise&lt;void&gt;</code> in <code>../run/exec.js</code>. It rejects on a non-zero exit or a signal and does not report the code. Signoff calls it with three arguments.</li>
+      <li>Consumes from Task 4: <code>SignoffDeps</code> with <code>openSession</code>, <code>repo</code>, <code>cwd</code>, <code>now</code>; the spec harness <code>harness(execOverrides?, attempts?, sessionOptions?)</code> returning <code>{ events, errors, calls, deps, sessions, requests, clock }</code>. It makes a fresh <code>fakeSession(sessionOptions)</code> per <code>openSession</code> call, pushes <code>'open'</code> and <code>'close'</code> to <code>events</code>, has <code>now: () => clock.t</code>, and adds 30 to <code>clock.t</code> on every <code>acquire</code>.</li>
       <li>Produces: <code>SignoffDeps</code> in its final shape. <code>run: Run</code> is replaced by <code>runShell: typeof runShell</code>; nothing else changes:
         <pre><code data-lang="ts">export interface SignoffDeps {
   exec: Exec;
@@ -1489,7 +1625,6 @@ git commit -m "feat(run): runShell runs a command in its own group and reports i
 }</code></pre>
       </li>
     </ul>
-    <aside data-kind="question"><strong>Question</strong> <code>UnitOutcome</code> needs an <code>exitCode</code> and a <code>durationMs</code>; the spec says only "released as <code>passed</code>" or "<code>failed</code>", and <code>runShell</code> returns neither. The tests here pin only <code>state</code>. What <code>afterMerge</code> does when its <code>acquire</code> rejects is also not stated and not tested. Both wait for a ruling.</aside>
     <ol>
       <li id="t6-s1"><input type="checkbox"> Write the failing tests in <code>src/signoff/run.spec.ts</code>. In <code>harness</code>, replace <code>run: () => {}</code> with a recording <code>runShell</code> and return <code>shells</code>:
         <pre><code data-lang="ts">const shells: { command: string; env: NodeJS.ProcessEnv }[] = [];
@@ -1497,6 +1632,7 @@ git commit -m "feat(run): runShell runs a command in its own group and reports i
 runShell: async (command, env, onSpawn) => {
   shells.push({ command, env });
   onSpawn(77);
+  clock.t += 40;
 },</code></pre>
         Then, in a <code>describe('afterMerge')</code>:
         <pre><code data-lang="ts">const AFTER = { ...CONFIG, afterMerge: 'npm install' };
@@ -1526,7 +1662,10 @@ expect(h.shells).toHaveLength(1);
 expect(h.shells[0].command).toBe('npm install');
 expect(h.shells[0].env).toMatchObject({ ...GRANT_ENV, CHREODE_SIGNOFF: '1' });
 expect(h.sessions[0].started).toEqual([{ grantId: 'g1', rootPid: 77, pgid: 77 }]);
-expect(h.sessions[0].released.map((x) => x.outcome.state)).toEqual(['passed']);
+// 40 ms in runShell; the 30 ms spent waiting for the grant is not in it
+expect(h.sessions[0].released).toEqual([
+  { grantId: 'g1', outcome: { state: 'passed', exitCode: 0, durationMs: 40 } }
+]);
 expect(h.events.slice(0, 5)).toEqual(['open', 'close', 'open', 'run lint', 'close']);
 expect(h.calls.slice(0, callsAtFirstClose)).not.toContain(PLAN_DIFF);
 expect(h.calls).toContain(PLAN_DIFF);
@@ -1534,13 +1673,25 @@ expect(h.calls).toContain(PLAN_DIFF);
 // a failing afterMerge is released as failed, and signoff stops
 const h = harness(MERGED);
 h.deps.runShell = async () => {
+  h.clock.t += 40;
   throw new Error('exit 1');
 };
 expect(await runSignoffReport(load(AFTER), MERGING, h.deps)).toEqual({ exitCode: 1, steps: [] });
 expect(h.sessions).toHaveLength(1);
-expect(h.sessions[0].released.map((x) => x.outcome.state)).toEqual(['failed']);
+expect(h.sessions[0].released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 40 } }
+]);
 expect(h.events).toEqual(['open', 'close']);
 expect(h.errors).toContain('[chreode] afterMerge failed');
+
+// a rejected acquire: the command is not run, the session is closed, exit 1 with no steps
+const h = harness(MERGED, [], { rejectAcquire: { at: 0, error: new SchedulerCancelled('cancelled') } });
+expect(await runSignoffReport(load(AFTER), MERGING, h.deps)).toEqual({ exitCode: 1, steps: [] });
+expect(h.shells).toEqual([]);
+expect(h.errors).toEqual(['[chreode] cancelled']);
+expect(h.sessions[0].closed).toBe(true);
+expect(h.sessions[0].released).toEqual([]);
+expect(h.events).toEqual(['open', 'close']);
 
 // with nothing merged, afterMerge opens no session
 const h = harness();
@@ -1553,12 +1704,14 @@ expect(h.requests.map((r) => r.units[0].key.label)).toEqual(['lint']);</code></p
         <pre><code data-lang="sh">npx vitest run src/signoff/run.spec.ts</code></pre>
         Expected: FAIL: <code>shells</code> stays empty and only the steps' session is opened.
       </li>
-      <li id="t6-s3"><input type="checkbox"> In <code>SignoffDeps</code> replace <code>run: Run</code> with <code>runShell: typeof runShell</code>; the default is <code>runShell</code> itself (builder's call: the only value of that type). Remove the <code>defaultRun</code> and <code>Run</code> imports from <code>src/signoff/run.ts</code>.</li>
+      <li id="t6-s3"><input type="checkbox"> In <code>SignoffDeps</code> replace <code>run: Run</code> with <code>runShell: typeof runShell</code>; the default is <code>runShell</code> itself. Remove the <code>defaultRun</code> and <code>Run</code> imports from <code>src/signoff/run.ts</code>.</li>
       <li id="t6-s4"><input type="checkbox"> Rewrite the <code>afterMerge</code> block (149-165).
         <ul>
-          <li>Open a session: origin <code>signoff</code>, one unit with key <code>{ repo: d.repo(), label: 'afterMerge', variant: '' }</code>, <code>cwd: d.cwd()</code>, <code>command: config.afterMerge</code>, <code>holds: []</code> (builder's call: <code>afterMerge</code> has no <code>holds</code> key in S10).</li>
-          <li>Acquire unit 0. Run <code>d.runShell(config.afterMerge, { ...env, ...grant.env }, (pid) => grant.started(pid, pid))</code>, where <code>env</code> is what <code>afterMerge</code> gets today: <code>process.env</code> with <code>CHREODE_SIGNOFF=1</code> (line 55, with no step variables).</li>
-          <li>Release the grant with state <code>passed</code> when <code>runShell</code> resolves and <code>failed</code> when it rejects. Close the session in a <code>finally</code>, before the config is reloaded and the plan made.</li>
+          <li>Open a session: origin <code>signoff</code>, one unit with key <code>{ repo: d.repo(), label: 'afterMerge', variant: '' }</code>, <code>cwd: d.cwd()</code>, <code>command: config.afterMerge</code>, <code>holds: []</code>.</li>
+          <li>Acquire unit 0. If the <code>acquire</code> rejects, the command is not run: <code>d.error</code> gets <code>[chreode] </code> and the error's message, and signoff returns exit code 1 with no steps.</li>
+          <li>Run <code>d.runShell(config.afterMerge, { ...env, ...grant.env }, (pid) => grant.started(pid, pid))</code>, with three arguments, where <code>env</code> is what <code>afterMerge</code> gets today: <code>process.env</code> with <code>CHREODE_SIGNOFF=1</code> (line 55, with no step variables).</li>
+          <li>Release the grant as <code>{ state: 'passed', exitCode: 0, durationMs }</code> when <code>runShell</code> resolves and <code>{ state: 'failed', exitCode: null, durationMs }</code> when it rejects. <code>durationMs</code> is <code>d.now()</code> when <code>runShell</code> settles minus <code>d.now()</code> when the grant was acquired.</li>
+          <li>Close the session in a <code>finally</code>, before the config is reloaded and the plan made.</li>
           <li>The messages and exits are today's: the <code>[chreode] afterMerge: …</code> log, <code>[chreode] afterMerge failed</code> with exit 1 on a rejection, and the checkout check after it.</li>
         </ul>
       </li>
@@ -1590,8 +1743,8 @@ git commit -m "feat(signoff): run afterMerge as a unit in its own session"</code
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes from Task 5: <code>runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void): Promise&lt;void&gt;</code> in <code>../run/exec.js</code>. It rejects on a non-zero exit or a signal.</li>
-      <li>Consumes from contracts: <code>openSession</code> from <code>../scheduler/client/index.js</code>; <code>repoId</code>, <code>RequestSpec</code>, <code>Session</code> from <code>../scheduler/contract/index.js</code>; <code>fakeSession</code> from <code>../scheduler/contract/fakes.js</code>.</li>
+      <li>Consumes from Task 5: <code>runShell(command: string, env: NodeJS.ProcessEnv, onSpawn: (pid: number) => void, signals?: SignalSource): Promise&lt;void&gt;</code> in <code>../run/exec.js</code>. It rejects on a non-zero exit or a signal and does not report the code. Burn-in calls it with three arguments.</li>
+      <li>Consumes from contracts: <code>openSession</code> from <code>../scheduler/client/index.js</code>; <code>repoId</code>, <code>RequestSpec</code>, <code>Session</code> from <code>../scheduler/contract/index.js</code>; <code>fakeSession</code>, <code>FakeSessionOptions</code> from <code>../scheduler/contract/fakes.js</code>; <code>SchedulerCancelled</code> for the test.</li>
       <li>Produces:
         <pre><code data-lang="ts">export interface BurnInDeps {
   exec: Exec;
@@ -1599,6 +1752,8 @@ git commit -m "feat(signoff): run afterMerge as a unit in its own session"</code
   runShell: typeof runShell;
   openSession: (request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;) => Promise&lt;Session&gt;;
   repo: () => string;
+  cwd: () => string;
+  now: () => number;
   mtime: (path: string) => number | null;
   log: (m: string) => void;
 }
@@ -1611,21 +1766,31 @@ export function runBurnIn(
       </li>
       <li>The one caller, <code>src/cli.ts:164-165</code>, returns <code>runBurnIn(…)</code> from an <code>async</code> arrow typed <code>Promise&lt;number&gt;</code> (<code>src/cli.ts:76</code>), so it needs no change. If <code>tsc</code> says otherwise, stop and report it; <code>src/cli.ts</code> is outside the write set.</li>
     </ul>
-    <aside data-kind="question"><strong>Question</strong> Three points of <code>sec-burn-in</code> are not decided and are not tested here: where "the repository root" for the unit's <code>cwd</code> comes from (<code>BurnInDeps</code> gains no <code>cwd</code>); the <code>exitCode</code> and <code>durationMs</code> of the released <code>UnitOutcome</code> (<code>BurnInDeps</code> has no clock and <code>runShell</code> returns no code); and what happens when <code>acquire</code> rejects. The tests pin the unit's key and command and the released <code>state</code> only.</aside>
     <ol>
       <li id="t7-s1"><input type="checkbox"> Rewrite the harness of <code>src/burn-in/run.spec.ts</code> and make every existing case <code>async</code>, awaiting <code>runBurnIn</code>. Their expectations do not change.
-        <pre><code data-lang="ts">function harness(diff: string, failOn?: string) {
+        <pre><code data-lang="ts">function harness(diff: string, failOn?: string, sessionOpts: FakeSessionOptions = {}) {
   const out: string[] = [];
   const ran: string[] = [];
   const envs: NodeJS.ProcessEnv[] = [];
   const requests: Pick&lt;RequestSpec, 'origin' | 'units'&gt;[] = [];
-  const session = fakeSession({ env: { CHREODE_GRANT: 'g', CHREODE_TELEMETRY: '/t/1' } });
+  /** The acquire takes 30 ms of this clock and each command 40 ms. */
+  const clock = { t: 0 };
+  const session = fakeSession({
+    env: { CHREODE_GRANT: 'g', CHREODE_TELEMETRY: '/t/1' },
+    ...sessionOpts
+  });
+  const acquire = session.acquire.bind(session);
+  session.acquire = async (...args) => {
+    clock.t += 30;
+    return acquire(...args);
+  };
   const deps: Partial&lt;BurnInDeps&gt; = {
     exec: fakeExec({ [DIFF]: diff }).exec,
     runShell: async (command, env, onSpawn) => {
       ran.push(command);
       envs.push(env);
       onSpawn(ran.length);
+      clock.t += 40;
       if (command === failOn) throw new Error('exit 1');
     },
     openSession: async (request) => {
@@ -1633,6 +1798,8 @@ export function runBurnIn(
       return session;
     },
     repo: () => 'o/r',
+    cwd: () => '/r',
+    now: () => clock.t,
     mtime: () => 1,
     log: (m: string) => void out.push(m)
   };
@@ -1643,14 +1810,19 @@ export function runBurnIn(
         <pre><code data-lang="ts">// holds one grant, in one session, around all the commands
 const h = harness('src/a.spec.ts\0src/a.ts\0');
 expect(await runBurnIn(CONFIG, range, h.deps)).toBe(0);
-expect(h.requests).toHaveLength(1);
-expect(h.requests[0].origin).toBe('burn-in');
-expect(h.requests[0].units).toHaveLength(1);
-expect(h.requests[0].units[0]).toMatchObject({
-  key: { repo: 'o/r', label: 'burn-in', variant: '' },
-  command: 'vitest#0 src/a.spec.ts &amp;&amp; vitest#1 src/a.spec.ts',
-  holds: []
-});
+expect(h.requests).toEqual([
+  {
+    origin: 'burn-in',
+    units: [
+      {
+        key: { repo: 'o/r', label: 'burn-in', variant: '' },
+        cwd: '/r',
+        command: 'vitest#0 src/a.spec.ts &amp;&amp; vitest#1 src/a.spec.ts',
+        holds: []
+      }
+    ]
+  }
+]);
 expect(h.session.acquired.map((a) => a.unitIndex)).toEqual([0]);
 expect(h.session.started).toEqual([
   { grantId: 'g1', rootPid: 1, pgid: 1 },
@@ -1658,7 +1830,10 @@ expect(h.session.started).toEqual([
 ]);
 expect(h.envs.map((e) => e.CHREODE_GRANT)).toEqual(['g', 'g']);
 expect(h.envs.map((e) => e.CHREODE_TELEMETRY)).toEqual(['/t/1', '/t/1']);
-expect(h.session.released.map((x) => x.outcome.state)).toEqual(['passed']);
+// two commands of 40 ms; the 30 ms spent waiting for the grant is not in it
+expect(h.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'passed', exitCode: 0, durationMs: 80 } }
+]);
 expect(h.session.closed).toBe(true);
 
 // it.each: opens no session when there is nothing to run
@@ -1670,7 +1845,19 @@ expect(h.requests).toEqual([]);
 // a failing command releases the grant as failed and closes the session
 const h = harness('src/a.spec.ts\0', 'vitest#0 src/a.spec.ts');
 expect(await runBurnIn(CONFIG, range, h.deps)).toBe(1);
-expect(h.session.released.map((x) => x.outcome.state)).toEqual(['failed']);
+expect(h.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 40 } }
+]);
+expect(h.session.closed).toBe(true);
+
+// a rejected acquire: no command is run, the session is closed, exit 1
+const h = harness('src/a.spec.ts\0', undefined, {
+  rejectAcquire: { at: 0, error: new SchedulerCancelled('cancelled') }
+});
+expect(await runBurnIn(CONFIG, range, h.deps)).toBe(1);
+expect(h.ran).toEqual([]);
+expect(h.out).toContain('[chreode] burn-in: cancelled');
+expect(h.session.released).toEqual([]);
 expect(h.session.closed).toBe(true);
 
 // Review Focus 5: a later command failing still releases once, and starts nothing more
@@ -1678,7 +1865,9 @@ const three = { ...CONFIG, repeats: 3 };
 const h = harness('src/a.spec.ts\0', 'vitest#1 src/a.spec.ts');
 expect(await runBurnIn(three, range, h.deps)).toBe(1);
 expect(h.ran).toEqual(['vitest#0 src/a.spec.ts', 'vitest#1 src/a.spec.ts']);
-expect(h.session.released.map((x) => x.outcome.state)).toEqual(['failed']);
+expect(h.session.released).toEqual([
+  { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 80 } }
+]);
 expect(h.session.closed).toBe(true);</code></pre>
       </li>
       <li id="t7-s3"><input type="checkbox"> Run them and see them fail
@@ -1687,12 +1876,13 @@ expect(h.session.closed).toBe(true);</code></pre>
       </li>
       <li id="t7-s4"><input type="checkbox"> Change <code>BurnInDeps</code> and make <code>runBurnIn</code> <code>async</code>.
         <ul>
-          <li><code>run</code> goes. Defaults (builder's calls, as in signoff): <code>runShell</code> is <code>runShell</code>; <code>openSession</code> is the client's with no second argument; <code>repo</code> is <code>() => repoId(defaultExec)</code>.</li>
+          <li><code>run</code> goes. The defaults of the new fields: <code>runShell</code> itself, the client's <code>openSession</code>, <code>repoId</code> with <code>defaultExec</code>, the process's current directory, and <code>Date.now</code>.</li>
           <li>Everything up to and including the listing of files and the cap notice (45-75) is unchanged: every early return still happens before any session is opened.</li>
-          <li>Then open one session: origin <code>burn-in</code>, one unit with key <code>{ repo: d.repo(), label: 'burn-in', variant: '' }</code>, <code>command</code> the runner commands joined by <code> &amp;&amp; </code>, <code>holds: []</code>, and the repository root as <code>cwd</code>.</li>
-          <li>Acquire unit 0 once and hold that grant across the loop at 76-88. Each command runs through <code>d.runShell(c.command, { ...process.env, ...grant.env }, (pid) => grant.started(pid, pid))</code>.</li>
+          <li>Then open one session: origin <code>burn-in</code>, one unit with key <code>{ repo: d.repo(), label: 'burn-in', variant: '' }</code>, <code>command</code> the runner commands joined by <code> &amp;&amp; </code>, <code>holds: []</code>, and <code>cwd: d.cwd()</code>.</li>
+          <li>Acquire unit 0 once. If the <code>acquire</code> rejects, no command is run: <code>d.log</code> gets <code>[chreode] burn-in: </code> followed by the error's message, the session is closed, and the result is 1.</li>
+          <li>Hold that grant across the loop at 76-88. Each command runs through <code>d.runShell(c.command, { ...process.env, ...grant.env }, (pid) => grant.started(pid, pid))</code>, with three arguments.</li>
           <li>The log lines, the failure message and the exit codes are today's. A <code>runShell</code> rejection is what the <code>catch</code> at 80 handles now.</li>
-          <li>In a <code>finally</code>: release the grant, state <code>passed</code> when every command resolved and <code>failed</code> otherwise, then close the session.</li>
+          <li>In a <code>finally</code>: release the grant, as <code>{ state: 'passed', exitCode: 0, durationMs }</code> when every command resolved and <code>{ state: 'failed', exitCode: null, durationMs }</code> when one rejected, then close the session. <code>durationMs</code> is <code>d.now()</code> at the release minus <code>d.now()</code> when the grant was acquired.</li>
         </ul>
       </li>
       <li id="t7-s5"><input type="checkbox"> Run the tests and see them pass
