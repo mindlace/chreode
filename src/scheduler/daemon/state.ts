@@ -1,0 +1,89 @@
+import type {
+  History,
+  LogRecord,
+  MachineSample,
+  RequestSpec,
+  SchedulerMessage,
+  SchedulerPaths,
+  TreeRoot,
+  TreeSample,
+  UnitKey,
+  UnitSpec,
+  WaitReason
+} from '../contract/index.js';
+import type { Connection, DaemonDeps } from './types.js';
+
+export type CoreDeps = Omit<DaemonDeps, 'loadHistory'>;
+
+export interface ConnState {
+  conn: Connection;
+  clientPid: number | null; // null until hello
+  open: boolean;
+}
+
+export interface PendingWant {
+  unitIndex: number;
+  attempt: number;
+  exclusive: boolean;
+  holderPid: number | null;
+  wantedAt: number;
+  reason: WaitReason | null; // the latest reason sent
+}
+
+export interface RequestEntry {
+  spec: RequestSpec;
+  conn: ConnState;
+  enqueuedAt: number;
+  want: PendingWant | null;
+  grantId: string | null;
+  lastUnitReleased: boolean; // a grant for the highest index has ended
+}
+
+export interface GrantEntry {
+  grantId: string;
+  request: RequestEntry; // stays readable after the request is removed
+  conn: ConnState;
+  unitIndex: number;
+  unit: UnitSpec;
+  attempt: number;
+  exclusive: boolean;
+  grantedAt: number;
+  holderPid: number | null;
+  root: TreeRoot | null;
+  tree: TreeSample | null;
+  peakFootprintBytes: number | null;
+  peakRssBytes: number | null;
+  cpuMs: number | null;
+  overlapped: Map<string, UnitKey>; // grant id to that grant's unit key
+  record: Extract<LogRecord, { type: 'grant' }>;
+}
+
+export interface CoreState {
+  conns: Set<ConnState>;
+  requests: RequestEntry[]; // arrival order
+  grants: Map<string, GrantEntry>; // insertion order is grant order
+  history: History | null; // null until ready
+  retiring: boolean;
+  stopped: boolean;
+  sample: MachineSample | null;
+  previousSample: MachineSample | null;
+  braked: string[];
+  lastAdmissionAt: number | null;
+  idleSince: number | null;
+}
+
+export interface CoreCtx {
+  state: CoreState;
+  deps: CoreDeps;
+  send(to: ConnState, message: SchedulerMessage): void; // never throws
+  report(what: string, err: unknown): void; // deps.error(`${what}: ${message of err}`)
+  afterChange(): void; // runs after every state change
+}
+
+export function waitingId(requestId: string, unitIndex: number, attempt: number): string {
+  return `${requestId}:${unitIndex}:${attempt}`;
+}
+
+export function telemetryPath(paths: SchedulerPaths, grantId: string): string {
+  return `${paths.telemetryDir}/${grantId}.jsonl`;
+}

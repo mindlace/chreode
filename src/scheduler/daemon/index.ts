@@ -1,8 +1,7 @@
-import type { SchedulerPaths } from '../contract/index.js';
+import type { DaemonDeps } from './types.js';
 
-export interface DaemonDeps {
-  paths: SchedulerPaths;
-}
+export { createCore } from './core.js';
+export type { Connection, Core, DaemonDeps } from './types.js';
 
 export function startDaemon(
   _env: NodeJS.ProcessEnv,
