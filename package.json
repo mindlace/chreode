@@ -45,6 +45,10 @@
     "./reporters/vitest": {
       "types": "./dist/reporters/vitest.d.ts",
       "default": "./dist/reporters/vitest.js"
+    },
+    "./gate": {
+      "types": "./dist/gate/index.d.ts",
+      "default": "./dist/gate/index.js"
     }
   },
   "scripts": {
@@ -61,7 +65,8 @@
     "commander": "^15.1.0",
     "jiti": "^2.7.0",
     "picomatch": "^4.0.7",
-    "proper-lockfile": "^4.1.2"
+    "proper-lockfile": "^4.1.2",
+    "unbash": "^6.0.5"
   },
   "peerDependencies": {
     "playwright": ">=1.40",
