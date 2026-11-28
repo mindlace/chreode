@@ -93,6 +93,12 @@ export const START_SLACK_MS = 5_000;</code></pre>
       <li>Step 7 is the submitter's only write of <code>job.json</code>. Once the runner exists, the submitter never touches that file again.</li>
       <li>The runner never writes <code>runner.pid</code>, so neither file has two writers at once.</li>
       <li>A job is active when its state is <code>queued</code> or <code>running</code> and it is not lost.</li>
+      <li>The submit lock is held only for steps 3 to 9, a few milliseconds of file work, so a submitter that finds it held waits quietly and looks again soon.</li>
+      <li>The default <code>lock</code> is <code>fileLock</code> from <code>src/lock/machine-lock.ts</code> with the options below: it looks again every 50 ms, gives up after one minute, and logs nothing.</li>
+      <li>A wait for the submit lock prints no line, on stdout or on stderr. Stdout may be carrying a command's JSON, and stderr may be policed.</li>
+      <li>A holder that died leaves the lock to go stale, and the next submitter takes it after the file lock's usual 30 seconds. That wait is silent too.</li>
+      <li>When the lock cannot be taken, <code>submitJob</code> has done nothing yet and rejects with an error whose message is the text below and whose <code>cause</code> is the lock's own error. That covers the one-minute limit and any other failure of the lock.</li>
+      <li>The message has no <code>[chreode]</code> prefix, as for a runner that could not be started. It is not a <code>JobRefused</code>, so the command that submitted does its work in its own process.</li>
       <li>Two <code>argv</code> arrays are the same when they have the same strings in the same order.</li>
       <li>A new id that already names a directory is drawn again.</li>
       <li><code>JobRefused</code> is thrown by step 6 and by nothing else.</li>
@@ -119,6 +125,19 @@ child.unref();
 if (child.pid === undefined) throw new Error('could not start the job runner');
 return child.pid;</code></pre>
     <pre><code data-lang="text">could not start the job runner</code></pre>
+    <pre><code data-lang="ts">// the default lock
+export const SUBMIT_LOCK_POLL_MS = 50;
+export const SUBMIT_LOCK_MAX_WAIT_MS = 60_000;
+
+const lock = (path: string) =>
+  fileLock({
+    label: 'jobs',
+    lockPath: path,
+    pollMs: SUBMIT_LOCK_POLL_MS,
+    maxWaitMs: SUBMIT_LOCK_MAX_WAIT_MS,
+    log: () => {}
+  });</code></pre>
+    <pre><code data-lang="text">could not take the job store's lock (&lt;lock path&gt;)</code></pre>
   </section>
 
   <section id="sec-run">
@@ -284,6 +303,8 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
     <ul>
       <li>Submit: a new job, a join, the per-worktree refusal, <code>run</code> jobs never joining, retention cleanup, an id collision.</li>
       <li>Submit failing: the refusal is a <code>JobRefused</code>; a jobs directory that cannot be created, a runner that cannot be started and a <code>runner.pid</code> that cannot be written each reject with the original error, leave no job directory and no live runner, and release the lock.</li>
+      <li>The submit lock: with an injected <code>lock</code> whose <code>acquire</code> rejects, <code>submitJob</code> rejects with the "could not take the job store's lock" message and that error as its cause, is not a <code>JobRefused</code>, and creates no directory and starts no runner.</li>
+      <li>The default <code>lock</code>, on a path in a temporary directory that the test already holds: a second <code>acquire</code> writes nothing to stdout or stderr while it waits, and resolves once the first is released. The test waits on the release, not on a time.</li>
       <li>The default <code>spawnRunner</code>, with a child that has no pid: it throws the "could not start the job runner" error, and the child has an <code>error</code> listener, so an <code>error</code> event emitted on it afterwards is not unhandled. With a child that has a pid, it returns the pid.</li>
       <li>The runner: pass, fail, a rejecting <code>main</code>, both argument forms, progress written through the context.</li>
       <li>Cancellation: while <code>main</code> is waiting on the signal, and while it is running; the record reads <code>cancelled</code> either way.</li>
