@@ -69,7 +69,7 @@ export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;Daemo
       <li><code>Core.stopped</code> resolves with that reason when the core's part of stopping is done, whoever called <code>stop</code>. It never rejects.</li>
       <li>The core calls its own <code>stop('retired')</code>. The shell calls <code>stop('idle')</code> and <code>stop('signal')</code>.</li>
       <li><code>startDaemon</code> builds each dependency for real unless <code>overrides</code> supplies it.</li>
-      <li><code>startDaemon</code> resolves with 0 on a clean exit and 1 when it could not take leadership or listen.</li>
+      <li><code>startDaemon</code> resolves with 0 on a clean exit and 1 when it could not take leadership, listen or finish starting.</li>
       <li>The real <code>policy</code>, <code>probe</code>, <code>log</code>, <code>loadHistory</code> and <code>readTelemetry</code> come from their owners' modules. The shell test passes fakes for all five.</li>
     </ul>
   </section>
@@ -245,6 +245,8 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>On <code>SIGTERM</code> or <code>SIGINT</code> the shell calls <code>stop('signal')</code> at once.</li>
       <li>Stopping logs <code>scheduler-stop</code>, closes every connection, closes the server, removes the socket file, closes the log and releases the leadership lock, in that order. The first two are the core's part; the shell does the other four.</li>
       <li>The shell awaits <code>Core.stopped</code> from the moment it has a core. When it resolves, the shell does its four parts and <code>startDaemon</code> resolves 0. This is the one path by which a running scheduler exits, whichever reason stopped it.</li>
+      <li>When the shell closes the server it destroys every client socket that is still open. A client that never closes its end therefore cannot keep the scheduler's process alive after it has stopped.</li>
+      <li>If step 5, 6 or 7 throws, the shell closes the server, removes the socket file, closes the log if it was opened, releases the leadership lock, prints one <code>[chreode]</code> line with the error's message, and <code>startDaemon</code> resolves 1.</li>
     </ul>
   </section>
 
@@ -277,6 +279,9 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A brake raised with one want pending and a grant held: when that want is cancelled, and when its connection closes, the policy is called with an empty <code>waiting</code>, a <code>decision</code> record with an empty <code>braked</code> is logged, <code>status</code> shows no brake, and no next step is scheduled.</li>
       <li>A brake raised when a rerun want arrives: the policy is called with an empty <code>waiting</code>, a <code>decision</code> record with an empty <code>braked</code> is logged, and <code>status</code> shows no brake while the rerun waits and runs.</li>
       <li>One test of the shell with a real socket in a temporary <code>CHREODE_SCHEDULER_DIR</code> and fakes for the five owner modules: connect, <code>hello</code>, <code>status</code>, stop.</li>
+      <li>A shell behaviour that exists only once the server listens has a real-socket test of its own, under the same conditions: <code>startDaemon</code> called in the test's process, a temporary <code>CHREODE_SCHEDULER_DIR</code>, fakes for the five owner modules, no timed wait and no raised limit.</li>
+      <li>There are two such tests: a client socket that stays open after the core stops is destroyed and <code>startDaemon</code> still resolves; a start-up step that throws after the server listens leaves no socket file and no held lock, prints one line and resolves 1.</li>
+      <li>Everything that can be tested against the core is tested there, not through a socket.</li>
     </ul>
   </section>
 
@@ -727,7 +732,7 @@ export function loadHistory(logDir: string, opts?: { days?: number }): History;<
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three places start chreode's own processes or listen on a real socket: the daemon's shell tests, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
       <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
       <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
