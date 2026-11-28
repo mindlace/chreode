@@ -198,6 +198,16 @@ describe('createHistory', () => {
     expect(h.estimate(KEY)).toBeNull();
   });
 
+  it('observe does not throw on an incomplete grant or release', () => {
+    const h = createHistory();
+    const g = grant(KEY) as Extract<LogRecord, { type: 'grant' }>;
+    const { unit: _unit, ...noUnit } = g;
+    const { outcome: _outcome, ...noOutcome } = releaseRecord(g.grantId, {});
+    expect(() => h.observe(noUnit as unknown as LogRecord)).not.toThrow();
+    expect(() => h.observe(noOutcome as unknown as LogRecord)).not.toThrow();
+    expect(h.estimate(KEY)).toBeNull();
+  });
+
   it('keeps keys apart', () => {
     const h = createHistory();
     run(h, { ...KEY, label: 'e2e' });
@@ -326,6 +336,98 @@ describe('loadHistory', () => {
     const { deps } = setup();
     expect(() => loadHistory('/absent', {}, deps).estimate(KEY)).not.toThrow();
     expect(loadHistory('/absent', {}, deps).estimate(KEY)).toBeNull();
+  });
+
+  describe('never throws', () => {
+    type GrantRec = Extract<LogRecord, { type: 'grant' }>;
+    const AT = NOW - 1000;
+    const FILE = `${DIR}/2026-11-28.jsonl`;
+    const lines = (...recs: unknown[]): string =>
+      recs.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    const grantAt = (): GrantRec => ({ ...(grant(KEY) as GrantRec), at: AT });
+    const releaseOf = (g: GrantRec): Release => ({ ...releaseRecord(g.grantId, {}), at: AT });
+    /** A complete grant and release of KEY. */
+    const complete = (): unknown[] => {
+      const g = grantAt();
+      return [g, releaseOf(g)];
+    };
+    const depsFor = (seed: Record<string, string>) => {
+      const mem = memoryFs(seed);
+      return { fs: mem.fs, now: () => NOW, error: vi.fn() };
+    };
+    /** Loads `body` as one day file and expects one sample from the complete run in it. */
+    const expectOneSample = (body: string): void => {
+      const deps = depsFor({ [FILE]: body });
+      let h: History | undefined;
+      expect(() => {
+        h = loadHistory(DIR, {}, deps);
+      }).not.toThrow();
+      expect(h?.estimate(KEY)?.samples).toBe(1);
+    };
+
+    it('a directory that cannot be listed gives an empty history', () => {
+      const deps = depsFor({});
+      deps.fs.readdirSync = (() => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }) as unknown as typeof deps.fs.readdirSync;
+      let h: History | undefined;
+      expect(() => {
+        h = loadHistory(DIR, {}, deps);
+      }).not.toThrow();
+      expect(h?.estimate(KEY)).toBeNull();
+    });
+
+    it('passes over a day file that cannot be read', () => {
+      const early = `${DIR}/2026-11-27.jsonl`;
+      const deps = depsFor({ [early]: lines(...complete()), [FILE]: lines(...complete()) });
+      const read = deps.fs.readFileSync;
+      deps.fs.readFileSync = ((path: string, ...rest: unknown[]) => {
+        if (path === early) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        return (read as (...a: unknown[]) => unknown)(path, ...rest);
+      }) as unknown as typeof deps.fs.readFileSync;
+      expect(loadHistory(DIR, {}, deps).estimate(KEY)?.samples).toBe(1);
+    });
+
+    it('skips a grant line with no unit', () => {
+      const bad = grantAt();
+      const { unit: _unit, ...noUnit } = bad;
+      expectOneSample(lines(noUnit, releaseOf(bad), ...complete()));
+    });
+
+    it('skips a grant whose unit has no key', () => {
+      const bad = grantAt();
+      expectOneSample(lines({ ...bad, unit: {} }, releaseOf(bad), ...complete()));
+    });
+
+    it('skips a release line with no outcome', () => {
+      const g = grantAt();
+      const { outcome: _outcome, ...noOutcome } = releaseOf(g);
+      expectOneSample(lines(g, noOutcome, ...complete()));
+    });
+
+    it('skips a grant or release line whose members have the wrong types', () => {
+      const g1 = grantAt();
+      const g2 = grantAt();
+      const g3 = grantAt();
+      const g4 = grantAt();
+      expectOneSample(
+        lines(
+          { ...g1, grantId: 7 },
+          { ...g2, unit: { ...g2.unit, key: { repo: 'o/r' } } },
+          g3,
+          { ...releaseOf(g3), outcome: 'passed' },
+          g4,
+          { ...releaseOf(g4), outcome: { state: 'passed' } },
+          ...complete()
+        )
+      );
+    });
+
+    it('a history loaded from nothing learns from what it observes', () => {
+      const h = loadHistory('/absent', {}, depsFor({}));
+      run(h, KEY);
+      expect(h.estimate(KEY)?.samples).toBe(1);
+    });
   });
 
   it('observe keeps the estimate current after loading', () => {
