@@ -202,6 +202,7 @@ export function runCheck(
       <li><code>check</code> implements these itself. It does not call signoff's <code>checkPreconditions</code>, which refuses the base branch and requires <code>gh</code>.</li>
       <li><code>check</code> implements its own clean-and-unmoved test for step 7; signoff's is private to its module.</li>
       <li>If <code>openSession</code> gives a session whose <code>acquire</code> rejects, the run stops as <code>runScheduledSteps</code> describes and step 6 returns exit code 1.</li>
+      <li>If <code>runScheduledSteps</code> rejects, <code>runCheck</code> closes the session and rejects with the same error. No note is written; the CLI prints the error and exits 1.</li>
       <li>A plan can have no steps although the base is not HEAD: every step was not triggered, failed its <code>if</code>, was superseded or was skipped.</li>
       <li>With a plan of no steps, <code>check</code> opens no session and does not call <code>runScheduledSteps</code>. The report's step list is empty, and that counts as a pass.</li>
       <li>Steps 7 to 9 then run as for any passing run, so the note reads <code>no-op</code> and the next <code>check</code> starts from this commit. The rule that withholds the note after <code>--skip</code> still applies.</li>
@@ -522,7 +523,10 @@ export function runSignoffReport(
         <li>When the rerun passes, <code>appendFlake</code> is not null and the first attempt left no <code>failure</code> record, one event is appended with <code>runner</code> <code>step</code>, <code>kind</code> <code>load</code>, <code>file</code> the step label, and <code>title</code> "failed under load, passed alone".</li>
         <li>When the rerun fails, the step's outcome is the rerun's outcome.</li>
         <li>The rerun waits at most <code>RERUN_DRAIN_MS</code> for the machine to empty. If it does not, the step keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
-        <li>When <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>When the rerun's <code>acquire</code> rejects for any other reason, the step also keeps its first outcome, <code>rerun</code> is null, and the run stops.</li>
+        <li>When a step's first <code>acquire</code> rejects, the step's outcome is <code>interrupted</code> with a null exit code and the run stops.</li>
+        <li>A result's <code>waitMs</code> includes a wait that ended in a rejection.</li>
+        <li>When <code>runStep</code> throws, the grant it ran under is released as <code>failed</code>, no result is built for that step, and <code>runScheduledSteps</code> rejects with the same error.</li>
         <li><code>runSignoffReport</code> is a working stand-in in <code>contracts</code>: it calls <code>runSignoff</code> and returns its exit code with no steps.</li>
         <li><code>PlannedStep</code> gains <code>holds: string[]</code>, copied from the step config.</li>
       </ul>
