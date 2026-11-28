@@ -175,13 +175,28 @@ export function repoConfigLoader(configFlag: string | undefined): () => Promise&
   <section id="sec-live-stubs">
     <h2>Stand-ins that work</h2>
     <pre><code data-lang="ts">// src/scheduler/daemon/index.ts
-export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;DaemonDeps&gt;): Promise&lt;number&gt;;</code></pre>
+export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;DaemonDeps&gt;): Promise&lt;number&gt;;
+
+// src/scheduler/client/index.ts
+export interface StandInDeps extends SessionDeps {
+  lock: (path: string) => MachineLock;
+}
+
+export function openSession(request: Pick&lt;RequestSpec, 'origin' | 'units'&gt;, deps?: Partial&lt;StandInDeps&gt;): Promise&lt;Session&gt;;</code></pre>
     <ul>
       <li><code>signoffCommand</code> ignores the job flags. It calls <code>runSignoff</code> in its own process with the options <code>resolveSignoffOptions</code> gives, as the <code>signoff</code> action does today.</li>
       <li><code>runSignoffReport</code> calls <code>runSignoff</code> and returns its exit code with an empty step list.</li>
       <li><code>openSession</code> returns a session of mode <code>serial-fallback</code>. Its first <code>acquire</code> takes the machine lock at <code>schedulerPaths(env).leaderLock</code> with the existing retrying lock; <code>close</code> releases it.</li>
+      <li>The stand-in gets its lock by calling <code>deps.lock</code> with that path. A caller that passes only <code>SessionDeps</code> fields gets the default.</li>
+      <li>The default <code>lock</code> is <code>fileLock</code> from <code>src/lock/machine-lock.ts</code> with the label <code>signoff</code>, the hint <code>signoffLock</code> gives, and the session's <code>log</code> as its log. A waiter therefore prints what a signoff waiting for the lock prints today.</li>
+      <li>Later <code>acquire</code> calls resolve at once. <code>close</code> is safe to call twice, and releases nothing when no <code>acquire</code> was made.</li>
+      <li>A serial grant has the id <code>serial</code> and the environment S6 gives for <code>serial-fallback</code> mode.</li>
       <li>With <code>CHREODE_GRANT</code> set and not empty, the stand-in <code>openSession</code> returns a session of mode <code>inherited</code> that takes no lock.</li>
-      <li>The stand-ins ignore <code>signal</code> and <code>onWait</code>. Cancelling and wait reporting arrive with the <code>client</code> and <code>runner</code> units.</li>
+      <li>An inherited grant has the value of <code>CHREODE_GRANT</code> as its id and an empty environment.</li>
+      <li>In both modes <code>Grant.started</code> does nothing and <code>release</code> resolves with <code>coRan</code> false.</li>
+      <li>The stand-in <code>openSession</code> never tries the scheduler and logs nothing of its own, whatever <code>schedulerEnabled</code> says. The lock's waiting line is the only thing it can print.</li>
+      <li>The stand-ins ignore <code>signal</code>, <code>onWait</code> and <code>maxWaitMs</code>, on the session and on <code>acquire</code>. A wait for the lock ends by the lock's own one-hour limit, with the lock's own error.</li>
+      <li>Cancelling, wait reporting and wait limits arrive with the <code>client</code> and <code>runner</code> units.</li>
       <li><code>src/scheduler/main.ts</code> calls <code>startDaemon(process.env)</code> and sets the exit code from its result.</li>
       <li><code>src/jobs/runner.ts</code> calls <code>runJob(process.argv[2], main)</code> and sets the exit code from its result.</li>
       <li><code>DaemonDeps</code> is declared in <code>src/scheduler/daemon/index.ts</code> as an empty interface. The daemon unit gives it its fields.</li>
@@ -271,7 +286,8 @@ export function keyOf(key: UnitKey): string;</code></pre>
       <li>Validator: <code>holds</code> and <code>mediate</code> accepted and defaulted; whitespace in <code>holds</code>, an empty <code>use</code>, and a duplicate <code>match</code> rejected.</li>
       <li><code>planSignoff</code> copies <code>holds</code>.</li>
       <li>CLI: each command in the table parses its flags and calls its action; <code>main</code> hands its context through.</li>
-      <li>The stand-in <code>openSession</code> takes and releases the lock, with the lock injected.</li>
+      <li>The stand-in <code>openSession</code>, with <code>deps.lock</code> injected: the lock is asked for at <code>leaderLock</code>, taken once across several <code>acquire</code> calls and released on <code>close</code>; a second <code>close</code> does nothing.</li>
+      <li>The stand-in's grants: the id and environment in each mode, and no lock taken in <code>inherited</code> mode.</li>
       <li>Each fake behaves as described above.</li>
     </ul>
   </section>
