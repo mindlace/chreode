@@ -104,6 +104,8 @@ export function runShell(
       </tbody>
     </table>
     <ul>
+      <li>The table gives the released outcome's <code>state</code>. Its <code>exitCode</code> and <code>durationMs</code> are the attempt's own, for a first attempt and for a rerun alike.</li>
+      <li>The scheduler's log therefore records the same duration the <code>StepResult</code> reports: the time from the spawn to the result, with no wait for a grant in it.</li>
       <li>A <code>StepResult</code>'s outcome is the attempt's, with <code>failed-stderr</code> shown as <code>failed</code>.</li>
       <li>The passes are <code>passed</code>, <code>allowed-stderr</code> and <code>passed-on-rerun</code>.</li>
       <li>If a step's first <code>acquire</code> rejects, the step's result is <code>interrupted</code> with a null exit code, a zero duration and a null <code>rerun</code>, the error's message is logged, and the run stops.</li>
@@ -249,6 +251,7 @@ export function runShell(
       <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, and signal forwarding with an injected <code>signals</code>: a signal emitted on it reaches the command's group, and no listener is left on it afterwards.</li>
       <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
       <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
+      <li>Each release, of a first attempt and of a rerun, carries that attempt's <code>exitCode</code> and <code>durationMs</code>.</li>
       <li>A rejected first <code>acquire</code>, with its <code>waitMs</code> from the injected clock.</li>
       <li>A rerun that ends <code>allowed-stderr</code>: the result's outcome is <code>allowed-stderr</code> with <code>rerun.passed</code> true, the flake is recorded, and signoff gives the label to the tail as waived.</li>
       <li>A rerun whose <code>acquire</code> rejects with an error other than <code>SchedulerWaitTimeout</code>: the first outcome and exit code kept, a null <code>rerun</code>, the message logged, the run stopped.</li>
