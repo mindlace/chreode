@@ -77,6 +77,22 @@ export const replayCommand: CommandFn&lt;ReplayFlags, LogCommandDeps&gt;;</code>
       <li>A key none of whose samples has a peak has no estimate.</li>
       <li>A median of an even number of values is the mean of the middle two.</li>
     </ul>
+    <section id="sec-fallback">
+      <h3>The variant fallback</h3>
+      <ul>
+        <li>The fallback applies to a key with a non-empty <code>variant</code> that has no sample of its own.</li>
+        <li>A key that has samples, none of them with a peak, has no estimate. The fallback does not apply to it.</li>
+        <li>A key with an empty <code>variant</code> never falls back.</li>
+        <li>The fallback pools the kept samples of every key with the same <code>repo</code> and <code>label</code>: the last ten of each such key, the key with the empty variant included.</li>
+        <li>A planned step and a <code>chreode run --label</code> of the same name are the same work, so the step's history serves a variant that has never run.</li>
+        <li>All five fields of the estimate are computed over the pool by the rules for an exact key.</li>
+        <li><code>samples</code> is the number of samples in the pool, which can be more than ten.</li>
+        <li><code>peakBytes</code> is the largest peak in the pool.</li>
+        <li><code>durationMs</code> is the median over the pool's samples that passed or exited, or over all of them when none did. It is not a median of each key's own median.</li>
+        <li><code>soloDurationMs</code> and <code>cpuCores</code> are computed over the pool in the same way, and are null under the same conditions.</li>
+        <li>A pool that is empty, or none of whose samples has a peak, gives no estimate.</li>
+      </ul>
+    </section>
   </section>
 
   <section id="sec-report">
@@ -149,6 +165,7 @@ export function replay(records: Iterable&lt;LogRecord&gt;, policy: Policy, param
       <li>Writer: day rollover by <code>at</code>, directory creation, a write error that does not throw.</li>
       <li>Reader: order across files, <code>since</code>, an unparseable line, a wrong <code>v</code>.</li>
       <li>History: the ten-sample window, footprint preferred over resident size, the short unsampled unit, solo median, the variant fallback, ignored outcomes, a key with no peak.</li>
+      <li>The variant fallback: each field from a pool of two variants and the empty variant; no fallback for a key with samples and no peak; none for an empty variant; a pool with no peak gives null.</li>
       <li>Report: each field from a hand-built record list, including overlapping grants for <code>busyHours</code> and a braked interval.</li>
       <li>Replay: a fake policy that agrees, one that admits another unit, one that never admits; parameters from the flag and from <code>policy.json</code>.</li>
       <li>The file system and clock are injected; no test reads the real log directory.</li>
@@ -206,7 +223,8 @@ export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;Log
         <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
         <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
         <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
-        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
         <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
         <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
         <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
