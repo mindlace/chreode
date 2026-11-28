@@ -136,9 +136,17 @@ If a run says its result is pending, it names a `chreode wait &lt;job&gt;` comma
     </ul>
     <section id="sec-program">
       <h3>Finding the program</h3>
-      <pre><code data-lang="ts">const WRAPPERS = ['env', 'time', 'nice', 'nohup', 'timeout', 'command', 'exec', 'caffeinate'];
+      <pre><code data-lang="ts">const WRAPPERS = ['env', 'time', 'nice', 'nohup', 'timeout', 'command', 'exec', 'caffeinate', 'xargs'];
 const RUNNERS = ['npx', 'bunx', 'pnpx', 'npm exec', 'pnpm exec', 'pnpm dlx', 'yarn dlx', 'bun x'];
+const RUNNER_VALUE_OPTIONS = ['-p', '--package'];
 const SCRIPT_RUNNERS = ['npm run', 'npm run-script', 'pnpm run', 'yarn run', 'bun run'];
+const TEST_ALIASES = ['test', 't', 'tst'];
+const MANAGER_VALUE_OPTIONS = {
+  npm: ['--prefix', '-C', '-w', '--workspace'],
+  pnpm: ['--filter', '-F', '-C', '--dir'],
+  yarn: ['--cwd'],
+  bun: ['--cwd', '--filter']
+};
 const MANAGER_COMMANDS = [
   'add', 'audit', 'bin', 'cache', 'config', 'create', 'dlx', 'exec', 'global', 'i', 'import', 'info',
   'init', 'install', 'link', 'list', 'ls', 'node', 'outdated', 'pack', 'patch', 'prune', 'publish',
@@ -151,10 +159,16 @@ const MANAGER_COMMANDS = [
         <li><code>command -v</code> and <code>command -V</code> ask whether a program exists and run nothing. A simple command whose <code>command</code> wrapper has <code>v</code> or <code>V</code> among its own options, alone or in a cluster such as <code>-pv</code>, has no program and no script, so it matches no entry and hides nothing.</li>
         <li>That holds for that one simple command only. The rest of a compound command is decided as usual: <code>command -v tsc &amp;&amp; tsc</code> is denied for its second part.</li>
         <li><code>command</code> with any other option, or none, is a wrapper like the others: <code>command tsc</code> and <code>command -p tsc</code> have the program <code>tsc</code>.</li>
-        <li>A runner is skipped along with its own options.</li>
+        <li><code>xargs</code> is a wrapper: <code>git diff --name-only | xargs vitest run</code> has the program <code>vitest</code>.</li>
+        <li>A runner is skipped along with its own options. An option in <code>RUNNER_VALUE_OPTIONS</code> takes a value, which is skipped with it: <code>npx -p typescript tsc</code> has the program <code>tsc</code>.</li>
+        <li>A package manager is <code>npm</code>, <code>pnpm</code>, <code>yarn</code> or <code>bun</code>. Its own options may stand before its command, as in <code>npm --prefix web run build</code>, <code>npm -w pkg test</code>, <code>pnpm -r build</code> and <code>pnpm --filter x test</code>. They are skipped, and the rules here apply to the words that remain.</li>
+        <li>A package manager's option is a word that starts with <code>-</code>. One listed for that manager in <code>MANAGER_VALUE_OPTIONS</code> takes a value, which is skipped with it. Every other option is skipped alone, and so is one written with its value in the same word, such as <code>--filter=x</code>.</li>
+        <li>The same options are skipped between the two words of a runner or a script runner, so <code>pnpm -r exec vitest</code> has the program <code>vitest</code>.</li>
         <li>The program is the base name of the first remaining word, so <code>./node_modules/.bin/vitest</code> is <code>vitest</code>, and so is <code>"$ROOT/node_modules/.bin/vitest"</code>.</li>
-        <li>After a script runner, the next word is the script.</li>
-        <li><code>npm test</code>, <code>pnpm test</code> and <code>yarn test</code> are the script <code>test</code>.</li>
+        <li>After a script runner, the script is the next word that is not one of the manager's options: <code>npm run -s build</code> and <code>npm run --silent build</code> are the script <code>build</code>.</li>
+        <li><code>npm test</code>, <code>pnpm test</code> and <code>yarn test</code> are the script <code>test</code>. So are <code>npm t</code>, <code>npm tst</code>, <code>pnpm t</code> and <code>pnpm tst</code>, the other words of <code>TEST_ALIASES</code>.</li>
+        <li>After <code>yarn workspace</code>, the next word is the workspace's name and is skipped. The words after it are read as if they followed <code>yarn</code>: <code>yarn workspace foo vitest</code> is treated as <code>vitest</code>.</li>
+        <li>The lists are closed. A launcher that is not in them, such as <code>sudo</code>, <code>watch</code> or <code>find -exec</code>, is the program of its command, and what it starts is not looked for.</li>
         <li>After <code>pnpm</code> or <code>yarn</code>, a word that is not in <code>MANAGER_COMMANDS</code> is both the program and the script. <code>pnpm vitest</code> is treated as <code>vitest</code>.</li>
       </ul>
     </section>
@@ -175,6 +189,9 @@ const MANAGER_COMMANDS = [
       <li>Direct, path-qualified, wrapped and runner-prefixed forms of a mediated program.</li>
       <li>Each compound form the walk covers, and a mediated program inside a command substitution.</li>
       <li>Scripts through each script runner; <code>npm test</code>; <code>pnpm vitest</code>; <code>pnpm install</code> allowed.</li>
+      <li>Options around a package manager's command, each denied for its script or program: <code>npm run -s build</code>, <code>npm run --silent build</code>, <code>npm --prefix web run build</code>, <code>npm -w pkg test</code>, <code>pnpm -r build</code>, <code>pnpm --filter x test</code>, <code>pnpm --filter=x test</code>, <code>pnpm -r exec vitest</code>.</li>
+      <li><code>npx -p typescript tsc</code> and <code>npx --package typescript tsc</code> are denied for <code>tsc</code>; <code>npm t</code> and <code>pnpm tst</code> for the script <code>test</code>; <code>yarn workspace foo vitest</code> for <code>vitest</code>; <code>git diff --name-only | xargs vitest run</code> and <code>xargs -n 1 vitest run</code> for <code>vitest</code>.</li>
+      <li><code>npm --prefix web install</code>, <code>pnpm --filter x add y</code> and <code>yarn workspace foo add y</code> are allowed. <code>sudo vitest</code> is allowed: <code>sudo</code> is not a wrapper.</li>
       <li><code>chreode</code> itself, with a mediated program after <code>--</code>.</li>
       <li><code>eval</code>, <code>bash -c "$X"</code>, <code>bash -c 'vitest'</code>, a variable as the program.</li>
       <li>A program word with an expansion: <code>$HOME/bin/tool arg</code>, <code>"$HOME/.cargo/bin/cargo" build</code> and <code>"${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"</code> are allowed; <code>"$ROOT/node_modules/.bin/vitest"</code> is denied for <code>vitest</code>; <code>./bin/$TOOL</code>, <code>${X}tool</code> and <code>./scripts/*.sh</code> are denied as hiding.</li>
