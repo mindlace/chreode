@@ -59,7 +59,9 @@
       <li>A signal that needs a value which is null is not raised.</li>
       <li><code>swap</code> is not raised without a previous sample.</li>
       <li>With no sample at all, no signal is raised.</li>
-      <li><code>braked</code> lists the raised signals in the table's order.</li>
+      <li><code>braked</code> is empty unless the decision ends at step 4 of <a href="#sec-algorithm">Decision</a>, the one step where a raised signal stops admission.</li>
+      <li>There, <code>braked</code> lists the raised signals in the table's order.</li>
+      <li>A decision that ends at step 1, 2 or 3 has an empty <code>braked</code> even while a signal is raised: an empty queue, an empty machine or the settle gap decided that call, not the brake.</li>
     </ul>
   </section>
 
@@ -78,7 +80,7 @@
       <li>If <code>waiting</code> is empty, admit nothing.</li>
       <li>If nothing is running, admit the head. Brakes, room and settling are ignored.</li>
       <li>If <code>now - lastAdmissionAt</code> is under <code>settleMs</code>, admit nothing. Every waiting unit's reason is <code>settling</code> with the remaining time.</li>
-      <li>If any brake signal is raised, admit nothing. Every waiting unit's reason is <code>brake</code> with the signals.</li>
+      <li>If any brake signal is raised, admit nothing. Every waiting unit's reason is <code>brake</code> with the signals, and <code>braked</code> holds the same signals.</li>
       <li>If the number of running units is at or above the ceiling, admit nothing. Every waiting unit's reason is <code>ceiling</code> with the number running and the ceiling.</li>
       <li>If needed(head) is at most room, admit the head.</li>
       <li>Otherwise find the earliest defined end among the running units. If none is defined, admit nothing.</li>
@@ -87,7 +89,9 @@
     </ol>
     <ul>
       <li>In steps 6 to 9, a head that was not admitted has the reason <code>no-room</code>, with needed(head) and the room, floored at zero.</li>
-      <li>In steps 6 to 9, every other unit that was not admitted has the reason <code>ahead</code>, with the number of waiting units before it.</li>
+      <li>In step 2 and in steps 6 to 9, every unit other than the head that was not admitted has the reason <code>ahead</code>, with the number of waiting units before it.</li>
+      <li>That number is the unit's index in <code>waiting</code>, so a unit admitted in the same call is counted when it is ahead.</li>
+      <li>Every call that ends at step 2 or later therefore gives a reason for each waiting unit it did not admit, and none for the one it admitted.</li>
       <li><code>recheckInMs</code> is the remaining settle time in step 3, 2000 in step 4, and 5000 otherwise.</li>
       <li>The policy never returns reasons of kind <code>holds</code> or <code>exclusive</code>. The scheduler gives those.</li>
     </ul>
@@ -105,7 +109,9 @@
     <h2>Tests</h2>
     <ul>
       <li>Each numbered step, with an input built to reach exactly that step.</li>
+      <li>Step 2 with three waiting units: the head is admitted and has no reason, and the other two have <code>ahead</code> with 1 and 2.</li>
       <li>Each brake signal alone, and each with its null or missing-sample case.</li>
+      <li>With a signal raised, a decision that ends at step 2 admits the head with an empty <code>braked</code>, and one that ends at step 3 gives <code>settling</code> reasons with an empty <code>braked</code>.</li>
       <li>Backfill: a short known unit admitted behind a head that does not fit; refused when it would end after the earliest end; refused when it has no estimate; refused when no running unit has an estimate.</li>
       <li>Live size above the estimate reduces the room.</li>
       <li><code>maxRunning</code> 0 derives from the cores; a set value overrides it.</li>
