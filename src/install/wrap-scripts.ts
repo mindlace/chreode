@@ -6,6 +6,7 @@ import type {
   WrapScriptsFlags
 } from '../scheduler/contract/index.js';
 import { resolveDeps, type InstallDeps } from './deps.js';
+import { logError } from './message.js';
 import { planWrap } from './plan-wrap.js';
 
 const MAX_INDENT = 10;
@@ -55,7 +56,7 @@ export const wrapScriptsCommand: CommandFn<WrapScriptsFlags, InstallDeps> = asyn
   try {
     pkg = JSON.parse(text);
   } catch (error) {
-    d.log(`[chreode] package.json does not parse: ${(error as Error).message}`);
+    logError(d.log, 'package.json does not parse: ', error);
     return 1;
   }
   if (!isObject(pkg)) {
@@ -72,7 +73,7 @@ export const wrapScriptsCommand: CommandFn<WrapScriptsFlags, InstallDeps> = asyn
   try {
     mediate = await d.loadMediate(flags.config);
   } catch (error) {
-    d.log(`[chreode] could not load the config: ${(error as Error).message}`);
+    logError(d.log, 'could not load the config: ', error);
     return 1;
   }
   const plan = planWrap(scripts, mediate, d.analyse);

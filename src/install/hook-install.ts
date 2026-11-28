@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { HOOK_EVENTS } from '../scheduler/contract/index.js';
 import type { CommandFn, HookInstallFlags } from '../scheduler/contract/index.js';
 import { resolveDeps, type InstallDeps } from './deps.js';
+import { logError } from './message.js';
 import { planHookInstall } from './plan-hooks.js';
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -35,7 +36,7 @@ export const hookInstallCommand: CommandFn<HookInstallFlags, InstallDeps> = asyn
     try {
       settings = JSON.parse(text);
     } catch (error) {
-      d.log(`[chreode] .claude/settings.json does not parse: ${(error as Error).message}`);
+      logError(d.log, '.claude/settings.json does not parse: ', error);
       return 1;
     }
   }

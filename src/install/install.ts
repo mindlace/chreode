@@ -2,15 +2,13 @@ import { join, relative } from 'node:path';
 import type { CommandFn, InstallFlags } from '../scheduler/contract/index.js';
 import { resolveDeps, type InstallDeps } from './deps.js';
 import { hookInstallCommand } from './hook-install.js';
+import { logError } from './message.js';
 import { wrapScriptsCommand } from './wrap-scripts.js';
 
 type PartResult = 'ok' | 'failed' | 'skipped';
 
 const NO_MEDIATE =
   '[chreode] chreode.config.ts has no `mediate` list, so no script is wrapped and the hook refuses nothing.';
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 const gateLabel = (name: string): string => (name.startsWith('vitest.config.') ? 'unit' : 'e2e');
 
@@ -32,7 +30,7 @@ export const installCommand: CommandFn<InstallFlags, InstallDeps> = async (flags
     try {
       return (await run()) === 0 ? 'ok' : 'failed';
     } catch (error) {
-      d.log(`[chreode] ${messageOf(error)}`);
+      logError(d.log, '', error);
       return 'failed';
     }
   }
