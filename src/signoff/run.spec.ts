@@ -97,6 +97,7 @@ function harness(
   const requests: Pick<RequestSpec, 'origin' | 'units'>[] = [];
   /** Every acquire, granted or rejected, takes 30 ms of this clock. */
   const clock = { t: 0 };
+  const shells: { command: string; env: NodeJS.ProcessEnv }[] = [];
   let ran = 0;
   const tail: TailEffects = {
     push: () => void events.push('push'),
@@ -106,7 +107,11 @@ function harness(
   };
   const deps: Partial<SignoffDeps> = {
     exec,
-    run: () => {},
+    runShell: async (command, env, onSpawn) => {
+      shells.push({ command, env });
+      onSpawn(77);
+      clock.t += 40;
+    },
     tail,
     openSession: async (request) => {
       const session = fakeSession(sessionOpts);
@@ -137,7 +142,7 @@ function harness(
     warn: () => {},
     error: (m) => void errors.push(m)
   };
-  return { events, errors, calls, deps, sessions, requests, clock };
+  return { events, errors, calls, deps, sessions, requests, clock, shells };
 }
 const FAILS = [{ outcome: 'failed', exitCode: 1 }] as const;
 
@@ -363,8 +368,93 @@ describe('runSignoff', () => {
     });
     const config = { ...CONFIG, afterMerge: 'npm install' };
     expect(await runSignoff(load(config), { ...OPTS, noMerge: false }, h.deps)).toBe(1);
-    expect(h.events).toEqual([]);
+    expect(h.events).toEqual(['open', 'close']);
     expect(h.errors.join('\n')).toContain('afterMerge');
+  });
+
+  describe('afterMerge', () => {
+    const AFTER = { ...CONFIG, afterMerge: 'npm install' };
+    const MERGING = { ...OPTS, noMerge: false };
+    const GRANT_ENV = { CHREODE_GRANT: 'g', CHREODE_TELEMETRY: '/t/1' };
+    const PLAN_DIFF = 'git diff --name-only --no-renames -z b..h';
+
+    it('runs in its own session, before the plan is made', async () => {
+      const h = harness(MERGED, [], { env: GRANT_ENV });
+      let callsAtFirstClose = -1;
+      const open = h.deps.openSession!;
+      h.deps.openSession = async (request) => {
+        const session = await open(request);
+        const close = session.close.bind(session);
+        session.close = async () => {
+          if (callsAtFirstClose < 0) callsAtFirstClose = h.calls.length;
+          await close();
+        };
+        return session;
+      };
+      expect(await runSignoff(load(AFTER), MERGING, h.deps)).toBe(0);
+      expect(h.requests[0]).toEqual({
+        origin: 'signoff',
+        units: [
+          {
+            key: { repo: 'o/r', label: 'afterMerge', variant: '' },
+            cwd: '/r',
+            command: 'npm install',
+            holds: []
+          }
+        ]
+      });
+      expect(h.shells).toHaveLength(1);
+      expect(h.shells[0]!.command).toBe('npm install');
+      expect(h.shells[0]!.env).toMatchObject({ ...GRANT_ENV, CHREODE_SIGNOFF: '1' });
+      expect(h.sessions[0]!.started).toEqual([{ grantId: 'g1', rootPid: 77, pgid: 77 }]);
+      // 40 ms in runShell; the 30 ms spent waiting for the grant is not in it
+      expect(h.sessions[0]!.released).toEqual([
+        { grantId: 'g1', outcome: { state: 'passed', exitCode: 0, durationMs: 40 } }
+      ]);
+      expect(h.events.slice(0, 5)).toEqual(['open', 'close', 'open', 'run lint', 'close']);
+      expect(h.calls.slice(0, callsAtFirstClose)).not.toContain(PLAN_DIFF);
+      expect(h.calls).toContain(PLAN_DIFF);
+    });
+
+    it('a failing afterMerge is released as failed, and signoff stops', async () => {
+      const h = harness(MERGED);
+      h.deps.runShell = async () => {
+        h.clock.t += 40;
+        throw new Error('exit 1');
+      };
+      expect(await runSignoffReport(load(AFTER), MERGING, h.deps)).toEqual({
+        exitCode: 1,
+        steps: []
+      });
+      expect(h.sessions).toHaveLength(1);
+      expect(h.sessions[0]!.released).toEqual([
+        { grantId: 'g1', outcome: { state: 'failed', exitCode: null, durationMs: 40 } }
+      ]);
+      expect(h.events).toEqual(['open', 'close']);
+      expect(h.errors).toContain('[chreode] afterMerge failed');
+    });
+
+    it('a rejected acquire runs nothing, closes the session and exits 1', async () => {
+      const h = harness(MERGED, [], {
+        rejectAcquire: { at: 0, error: new SchedulerCancelled('cancelled') }
+      });
+      expect(await runSignoffReport(load(AFTER), MERGING, h.deps)).toEqual({
+        exitCode: 1,
+        steps: []
+      });
+      expect(h.shells).toEqual([]);
+      expect(h.errors).toEqual(['[chreode] cancelled']);
+      expect(h.sessions[0]!.closed).toBe(true);
+      expect(h.sessions[0]!.released).toEqual([]);
+      expect(h.events).toEqual(['open', 'close']);
+    });
+
+    it('with nothing merged, opens no session for it', async () => {
+      const h = harness();
+      expect(await runSignoff(load(AFTER), OPTS, h.deps)).toBe(0);
+      expect(h.shells).toEqual([]);
+      expect(h.requests.map((r) => r.units[0]!.key.label)).toEqual(['lint']);
+    });
   });
 
   describe('a partial run posts but writes no note', () => {
