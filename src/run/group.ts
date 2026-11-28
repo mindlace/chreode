@@ -15,7 +15,8 @@ export interface GroupForwarding {
   killGroup(signal: NodeJS.Signals): void;
   /** Whether a SIGINT/SIGTERM has been forwarded. */
   interrupted(): boolean;
-  /** Stop forwarding: clear the grace timer, reap survivors if interrupted, remove listeners. */
+  /** Stop forwarding: clear the grace timer, reap the group's survivors if interrupted (target
+   *  `group` only; a process alone is not signalled after it exits), remove listeners. */
   dispose(): void;
 }
 
@@ -32,8 +33,9 @@ export function forwardToGroup(
 ): GroupForwarding {
   const killGroup = (signal: NodeJS.Signals) => {
     try {
-      if (child.pid !== undefined)
+      if (child.pid !== undefined) {
         process.kill(target === 'group' ? -child.pid : child.pid, signal);
+      }
     } catch {
       // Target already gone.
     }
@@ -58,8 +60,9 @@ export function forwardToGroup(
     interrupted: () => interrupted,
     dispose() {
       clearTimeout(graceTimer);
-      // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren).
-      if (interrupted) killGroup('SIGKILL');
+      // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren). A process
+      // alone has no survivors once it has exited, and its pid may already be reused.
+      if (interrupted && target === 'group') killGroup('SIGKILL');
       signals.off('SIGINT', onSignal);
       signals.off('SIGTERM', onSignal);
     }
