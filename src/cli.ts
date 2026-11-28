@@ -260,9 +260,10 @@ const HELP = ['--help', '-h'];
 
 /**
  * How `main` takes the words after `run`, checked on the raw words because commander drops the
- * `--`. `help`: a `--help` or `-h` before the first `--` (anywhere, with no `--`), left to the
- * program. `ok`: only `run`'s own options before the first `--`, each value-taking one with its
- * value before it, and at least one word after it. `form`: anything else.
+ * `--`. `help`: a `--help` or `-h` before the first `--` (anywhere, with no `--`), even where an
+ * option's value should be; `main` then gives the program `run --help`. `ok`: only `run`'s own
+ * options before the first `--`, each value-taking one with its value before it, and at least one
+ * word after it. `form`: anything else.
  */
 function runWords(run: Command, words: string[]): 'help' | 'ok' | 'form' {
   const sep = words.indexOf('--');
@@ -324,12 +325,15 @@ export async function main(
   );
   const words = argv.slice(2);
   const run = program.commands.find((c) => c.name() === 'run')!;
-  if (words[0] === 'run' && runWords(run, words.slice(1)) === 'form') {
+  const verdict = words[0] === 'run' ? runWords(run, words.slice(1)) : 'ok';
+  if (verdict === 'form') {
     console.error(`[chreode] usage: ${RUN_FORM}`);
     return 1;
   }
+  // A help word wins even where an option's value should be, so the parser gets `run --help` alone.
+  const parsed = verdict === 'help' ? [...argv.slice(0, 2), 'run', '--help'] : argv;
   try {
-    await program.parseAsync(argv);
+    await program.parseAsync(parsed);
   } catch (err) {
     console.error(`[chreode] ${err instanceof Error ? err.message : String(err)}`);
     return 1;
