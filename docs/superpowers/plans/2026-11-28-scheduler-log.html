@@ -1,0 +1,842 @@
+<article>
+  <header>
+    <h1>Scheduler log, history, report and replay Implementation Plan</h1>
+    <p>Builds the decision log's writer and reader, the history estimates, and the <code>scheduler report</code> and <code>scheduler replay</code> commands.</p>
+    <aside data-kind="note"><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Replace the <code>log</code> unit's stubs with the real S5 (<code>openLog</code>, <code>readLog</code>), the real S13 (<code>loadHistory</code>), and the two commands that read the log.</p>
+    <p><strong>Architecture:</strong> One small module per responsibility under <code>src/scheduler/log/</code>: dependencies, writer, reader, history, report, replay, commands. Every function takes its I/O as a last optional parameter of partial dependencies and fills the rest with real ones. The pure parts (<code>createHistory</code>, <code>buildReport</code>, <code>formatReport</code>, <code>replay</code>) take records and touch no file.</p>
+    <p><strong>Tech Stack:</strong> TypeScript, Node 22.12 or later, ESM with <code>.js</code> import suffixes, Vitest. No new dependency.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-log-design.html</code>, sections <code>sec-deps</code>, <code>sec-writer</code>, <code>sec-history</code>, <code>sec-report</code>, <code>sec-replay</code>, <code>sec-tests</code>. Read it from the package worktree <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>, not from this branch.</p>
+    <p><strong>Starting state:</strong> the <code>contracts</code> unit has landed and is merged into this branch. <code>src/scheduler/contract/</code> holds every type named here, and <code>src/scheduler/log/index.ts</code> and <code>src/scheduler/log/commands.ts</code> exist as stubs that throw.</p>
+    <table id="tbl-files">
+      <caption>Files of this plan, all under <code>src/scheduler/log/</code></caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Holds</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>deps.ts</code></th><td><code>LogDeps</code>, <code>resolveLogDeps</code>, <code>utcDay</code></td><td>1</td></tr>
+        <tr><th scope="row"><code>memory-fs.ts</code></th><td><code>memoryFs</code>, the in-memory file system the spec files inject</td><td>1</td></tr>
+        <tr><th scope="row"><code>writer.ts</code></th><td><code>openLog</code></td><td>1</td></tr>
+        <tr><th scope="row"><code>reader.ts</code></th><td><code>readLogLines</code>, <code>readLog</code></td><td>1</td></tr>
+        <tr><th scope="row"><code>history.ts</code></th><td><code>createHistory</code>, <code>loadHistory</code>, <code>median</code>, <code>samplePeak</code>, <code>isSample</code></td><td>2</td></tr>
+        <tr><th scope="row"><code>report.ts</code></th><td><code>Report</code>, <code>buildReport</code>, <code>formatReport</code></td><td>3</td></tr>
+        <tr><th scope="row"><code>replay.ts</code></th><td><code>ReplayResult</code>, <code>replay</code></td><td>4</td></tr>
+        <tr><th scope="row"><code>commands.ts</code></th><td><code>LogCommandDeps</code>, <code>reportCommand</code>, <code>replayCommand</code></td><td>3, 4</td></tr>
+        <tr><th scope="row"><code>index.ts</code></th><td>Re-exports <code>openLog</code>, <code>readLog</code>, <code>loadHistory</code>, <code>createHistory</code> and the <code>LogDeps</code> type</td><td>1, 2</td></tr>
+      </tbody>
+    </table>
+    <p>Each source file has its spec file beside it (<code>writer.spec.ts</code> and so on). <code>memory-fs.ts</code> has none: the specs that use it exercise it.</p>
+    <aside data-kind="question"><strong>Open questions</strong> Two questions are filed with the conductor: <code>log-1</code> (what the variant fallback of S13 returns) and <code>log-2</code> (report and replay definitions the spec leaves open). The steps marked <strong>held on log-1</strong> or <strong>held on log-2</strong> state the option this plan recommends. They are built only after the ruling, from the spec text as it then reads; where that text differs from the step, the spec governs.</aside>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>Every task's requirements include this section. The first list is this plan's own. The two sections after it are the design's global constraints and this unit's interface rows, both copied word for word from the spec.</p>
+    <ul>
+      <li>This unit writes <code>src/scheduler/log/**</code> and nothing else. A change needed in any other file is raised as a question to the operator, not made.</li>
+      <li>Import contract types from <code>../contract/index.js</code>. Never import <code>../contract/fakes.js</code> from a non-spec file.</li>
+      <li>Code style: 2-space indent, single quotes, 100 character lines. <code>npx prettier --check src/scheduler/log</code> and <code>npx eslint src/scheduler/log</code> pass before each commit.</li>
+      <li>Never add tool attribution to a commit: no <code>Co-Authored-By</code> trailer, no generated-with footer, no session link.</li>
+    </ul>
+    <section id="sec-design-constraints">
+      <h3>Design global constraints</h3>
+      <ul>
+        <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+        <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+        <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+        <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies.</li>
+        <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+        <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+        <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+        <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+        <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+        <li>The scheduler enforces these invariants whatever the policy returns:
+          <ul>
+            <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+            <li>Two units with a common <code>holds</code> entry never run together.</li>
+            <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+            <li>One request has at most one grant at a time.</li>
+            <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+            <li>The empty-machine rule in S11 keeps the queue moving.</li>
+          </ul>
+        </li>
+        <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+        <li>The scheduler never kills, signals or slows a unit.</li>
+        <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+        <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+      </ul>
+    </section>
+    <section id="sec-interfaces">
+      <h3>Interface table</h3>
+      <table id="tbl-interfaces">
+        <caption>Interface table</caption>
+        <thead>
+          <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">S5</th><td>log</td><td>model commitment</td><td>The append-only record of decisions, samples and outcomes.</td><td><a href="#sec-if-s5">S5</a></td></tr>
+          <tr><th scope="row">S13</th><td>log</td><td>decomposition choice</td><td>Estimates of a unit's size and duration from history.</td><td><a href="#sec-if-s13">S13</a></td></tr>
+          <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+          <tr><th scope="row">S3</th><td>policy</td><td>model commitment</td><td>The pure function that chooses the next unit to admit.</td><td><a href="#sec-if-s3">S3</a></td></tr>
+          <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+          <tr><th scope="row">S8</th><td>telemetry</td><td>model commitment</td><td>Per-file and per-failure records written by the reporters.</td><td><a href="#sec-if-s8">S8</a></td></tr>
+          <tr><th scope="row">S11</th><td>daemon</td><td>decomposition choice</td><td>File paths, leadership, start, idle exit and retirement.</td><td><a href="#sec-if-s11">S11</a></td></tr>
+        </tbody>
+      </table>
+  
+      <section id="sec-if-s5">
+        <h4>S5 Decision log</h4>
+        <pre><code data-lang="ts">export type LogRecord = { v: 1; at: number } &amp; (
+    | { type: 'scheduler-start'; schedulerPid: number; chreodeVersion: string; policy: string; policyVersion: number; params: Record&lt;string, number&gt;; machine: MachineInfo }
+    | { type: 'scheduler-stop'; reason: 'idle' | 'retired' | 'signal' }
+    | { type: 'enqueue'; request: RequestSpec; clientPid: number }
+    | { type: 'decision'; input: PolicyInput; decision: PolicyDecision }
+    | { type: 'forced'; unitId: string; rule: 'empty-machine' }
+    | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; unit: UnitSpec; origin: Origin; waitMs: number; alongside: string[] }
+    | { type: 'sample'; sample: MachineSample; trees: TreeSample[] }
+    | { type: 'release'; grantId: string; outcome: UnitOutcome; coRan: boolean; coRanWith: UnitKey[]; peakFootprintBytes: number | null; peakRssBytes: number | null; cpuMs: number | null }
+    | { type: 'telemetry'; grantId: string; records: TelemetryRecord[] }
+    | { type: 'cancel'; requestId: string; cause: 'client' | 'disconnect' }
+  );
+  
+  export interface LogWriter {
+    append(record: LogRecord): void;
+    close(): Promise&lt;void&gt;;
+  }
+  
+  export function openLog(dir: string): LogWriter;
+  export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;LogRecord&gt;;</code></pre>
+        <dl>
+          <dt><code>decision</code></dt><dd>Written only when the decision differs from the previous one or admits a unit, so an idle wait does not fill the log.</dd>
+          <dt><code>forced</code></dt><dd>The scheduler admitted the head of the queue itself, under the empty-machine invariant.</dd>
+          <dt><code>alongside</code></dt><dd>The grant ids already running when this grant was made.</dd>
+          <dt><code>coRanWith</code></dt><dd>The keys of every unit whose grant overlapped this one.</dd>
+          <dt><code>sample</code></dt><dd>Written on every probe tick while anything is running or waiting.</dd>
+        </dl>
+        <ul>
+          <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
+          <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
+          <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
+          <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each request removed because its connection closed, with cause <code>disconnect</code>.</li>
+          <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
+          <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
+          <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
+          <li>Files are never rewritten or deleted by chreode.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s13">
+        <h4>S13 History estimates</h4>
+        <pre><code data-lang="ts">export interface UnitEstimate {
+    samples: number;
+    peakBytes: number;
+    durationMs: number;
+    soloDurationMs: number | null;
+    cpuCores: number | null;
+  }
+  
+  export interface History {
+    estimate(key: UnitKey): UnitEstimate | null;
+    observe(record: LogRecord): void;
+  }
+  
+  export function loadHistory(logDir: string, opts?: { days?: number }): History;</code></pre>
+        <dl>
+          <dt><code>peakBytes</code></dt><dd>The highest peak seen for this key in its last ten releases. Footprint when it was measured, otherwise resident size.</dd>
+          <dt><code>durationMs</code></dt><dd>The median duration over the last ten releases, counting those that passed or exited. When none of the ten did, all ten count.</dd>
+          <dt><code>soloDurationMs</code></dt><dd>The same median over releases that did not co-run. Null when there are none.</dd>
+          <dt><code>cpuCores</code></dt><dd>CPU time divided by duration, as a median. Null when CPU time was never measured.</dd>
+        </dl>
+        <ul>
+          <li>An exact key is tried first. For a key with a non-empty <code>variant</code> and no history, the estimate is the largest <code>peakBytes</code> and the median duration over every variant of the same <code>repo</code> and <code>label</code>.</li>
+          <li>A key with no history at either level has a null estimate.</li>
+          <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
+          <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
+          <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+          <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s1">
+        <h4>S1 Units and requests</h4>
+        <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+  
+  export interface UnitKey {
+    repo: string;
+    label: string;
+    variant: string;
+  }
+  
+  export interface UnitSpec {
+    key: UnitKey;
+    cwd: string;
+    command: string;
+    holds: string[];
+  }
+  
+  export interface RequestSpec {
+    requestId: string;
+    origin: Origin;
+    jobId: string | null;
+    units: UnitSpec[];
+  }
+  
+  export function repoId(exec: Exec): string;
+  export function variantOf(argv: readonly string[]): string;</code></pre>
+        <dl>
+          <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+          <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+          <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+          <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+          <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+          <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+        </dl>
+        <ul>
+          <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+          <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+          <li>A request has at least one unit.</li>
+          <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s3">
+        <h4>S3 Policy</h4>
+        <pre><code data-lang="ts">export interface MachineInfo {
+    platform: NodeJS.Platform;
+    cores: number;
+    totalMemBytes: number;
+  }
+  
+  export interface RunningUnit {
+    grantId: string;
+    unit: UnitSpec;
+    origin: Origin;
+    grantedAt: number;
+    exclusive: boolean;
+    estimate: UnitEstimate | null;
+    tree: TreeSample | null;
+  }
+  
+  export interface WaitingUnit {
+    id: string;
+    unit: UnitSpec;
+    origin: Origin;
+    enqueuedAt: number;
+    wantedAt: number;
+    estimate: UnitEstimate | null;
+  }
+  
+  export interface PolicyInput {
+    now: number;
+    machine: MachineInfo;
+    sample: MachineSample | null;
+    previousSample: MachineSample | null;
+    running: RunningUnit[];
+    waiting: WaitingUnit[];
+    lastAdmissionAt: number | null;
+    params: Record&lt;string, number&gt;;
+  }
+  
+  export interface PolicyDecision {
+    admit: string | null;
+    braked: string[];
+    reasons: Record&lt;string, WaitReason&gt;;
+    recheckInMs: number;
+  }
+  
+  export interface Policy {
+    name: string;
+    version: number;
+    defaults: Record&lt;string, number&gt;;
+    decide(input: PolicyInput): PolicyDecision;
+  }
+  
+  export function getPolicy(name: string): Policy;</code></pre>
+        <dl>
+          <dt><code>waiting</code></dt><dd>Units whose client has sent <code>want</code>, in arrival order of their requests. Units the scheduler's own invariants forbid right now are left out.</dd>
+          <dt><code>admit</code></dt><dd>The <code>id</code> of one waiting unit, or null.</dd>
+          <dt><code>braked</code></dt><dd>The names of the signals that stopped admission, empty when none did.</dd>
+          <dt><code>reasons</code></dt><dd>Why each waiting unit that was not admitted is waiting, keyed by its <code>id</code>.</dd>
+          <dt><code>recheckInMs</code></dt><dd>How long the scheduler may wait before calling <code>decide</code> again when nothing else happens.</dd>
+          <dt><code>params</code></dt><dd>The policy's <code>defaults</code> overlaid with the machine's <code>policy.json</code> (S11).</dd>
+        </dl>
+        <ul>
+          <li><code>decide</code> is pure: the same input gives the same decision. It reads no clock, file or process.</li>
+          <li>A policy admits at most one unit per call.</li>
+          <li><code>getPolicy</code> throws for an unknown name. The built-in name is <code>fit-fifo</code>.</li>
+          <li>The scheduler, not the policy, enforces the invariants listed under <a href="#sec-global-constraints">Global constraints</a>.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s4">
+        <h4>S4 Probe</h4>
+        <pre><code data-lang="ts">export interface MachineSample {
+    at: number;
+    loadAvg1: number;
+    pressureLevel: 1 | 2 | 4;
+    swapUsedBytes: number | null;
+    swapOutPages: number | null;
+    compressorBytes: number | null;
+    freeBytes: number;
+    kernelCpuMs: number | null;
+    kernelCores: number | null;
+  }
+  
+  export interface TreeRoot {
+    grantId: string;
+    rootPid: number;
+    pgid: number | null;
+  }
+  
+  export interface TreeSample {
+    grantId: string;
+    at: number;
+    processes: number;
+    rssBytes: number;
+    footprintBytes: number | null;
+    cpuMs: number | null;
+  }
+  
+  export interface Probe {
+    machine(): Promise&lt;MachineSample&gt;;
+    trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+  }
+  
+  export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+        <dl>
+          <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+          <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+          <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+          <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+          <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+          <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+        </dl>
+        <ul>
+          <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+          <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+          <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+          <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s8">
+        <h4>S8 Telemetry records</h4>
+        <pre><code data-lang="ts">export type TelemetryRecord =
+    | {
+        type: 'file';
+        runner: 'vitest' | 'playwright';
+        project: string;
+        file: string;
+        durationMs: number;
+        tests: number;
+        failed: number;
+        retried: number;
+      }
+    | { type: 'failure'; event: FlakeEvent };
+  
+  export function appendTelemetry(record: TelemetryRecord, env?: NodeJS.ProcessEnv): void;
+  export function readTelemetry(path: string): TelemetryRecord[];
+  
+  // src/flakes/log.ts
+  export interface FlakeEvent {
+    kind: string;
+    runner: 'playwright' | 'vitest' | 'step';
+    project: string;
+    file: string;
+    title: string;
+    firstAttemptError: string;
+    tracePath?: string;
+    sha?: string;
+    at: string;
+  }</code></pre>
+        <dl>
+          <dt><code>file</code> record</dt><dd>One per test file per runner project, written when the run ends.</dd>
+          <dt><code>failure</code> record</dt><dd>One per test that failed its final attempt, shaped as the flake event it would become if a rerun passed.</dd>
+          <dt><code>runner: 'step'</code></dt><dd>A flake event for a whole step, used when a rerun passed and no failed test was recorded.</dd>
+        </dl>
+        <ul>
+          <li><code>appendTelemetry</code> does nothing when <code>CHREODE_TELEMETRY</code> is unset.</li>
+          <li>The file is JSON lines. Each attempt of a unit gets its own path, under the telemetry directory in S11.</li>
+          <li>The scheduler reads the file when the grant ends, writes one <code>telemetry</code> log record, and deletes the file.</li>
+          <li>The reporters keep writing retried-then-passed tests to the flake log exactly as they do today.</li>
+          <li><code>file</code> is repo-relative with <code>/</code> separators, computed as the flake reporters do.</li>
+        </ul>
+      </section>
+  
+      <section id="sec-if-s11">
+        <h4>S11 Paths, leadership and lifecycle</h4>
+        <pre><code data-lang="ts">export interface SchedulerPaths {
+    dir: string;
+    socket: string;
+    logDir: string;
+    telemetryDir: string;
+    jobsDir: string;
+    policyFile: string;
+    daemonLog: string;
+    leaderLock: string;
+    schedulerEnabled: boolean;
+  }
+  
+  export function schedulerPaths(env?: NodeJS.ProcessEnv): SchedulerPaths;
+  
+  export const IDLE_EXIT_MS = 60_000;
+  export const HOLDER_CHECK_MS = 2_000;
+  export const STALL_MS = 30_000;
+  
+  export interface PolicyFile {
+    policy?: string;
+    params?: Record&lt;string, number&gt;;
+  }</code></pre>
+        <table id="tbl-paths">
+          <caption>Default paths</caption>
+          <thead>
+            <tr><th scope="col">Field</th><th scope="col">Default</th><th scope="col">With <code>CHREODE_SCHEDULER_DIR</code></th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code>dir</code></th><td><code>~/.chreode/scheduler</code></td><td>the directory given</td></tr>
+            <tr><th scope="row"><code>socket</code></th><td><code>&lt;dir&gt;/sock</code></td><td><code>&lt;dir&gt;/sock</code></td></tr>
+            <tr><th scope="row"><code>logDir</code></th><td><code>&lt;dir&gt;/log</code></td><td><code>&lt;dir&gt;/log</code></td></tr>
+            <tr><th scope="row"><code>telemetryDir</code></th><td><code>&lt;dir&gt;/telemetry</code></td><td><code>&lt;dir&gt;/telemetry</code></td></tr>
+            <tr><th scope="row"><code>jobsDir</code></th><td><code>&lt;dir&gt;/jobs</code></td><td><code>&lt;dir&gt;/jobs</code></td></tr>
+            <tr><th scope="row"><code>policyFile</code></th><td><code>&lt;dir&gt;/policy.json</code></td><td><code>&lt;dir&gt;/policy.json</code></td></tr>
+            <tr><th scope="row"><code>daemonLog</code></th><td><code>&lt;dir&gt;/daemon.log</code></td><td><code>&lt;dir&gt;/daemon.log</code></td></tr>
+            <tr><th scope="row"><code>leaderLock</code></th><td><code>$TMPDIR/chreode-signoff.lock</code></td><td><code>&lt;dir&gt;/leader.lock</code></td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><code>CHREODE_LOCK_PATH</code>, when set, is the <code>leaderLock</code> in both columns.</li>
+          <li>The default <code>leaderLock</code> is the path today's signoff lock uses, so a chreode 0.4 signoff and a scheduler never run work at the same time.</li>
+          <li><code>schedulerPaths</code> never throws. It is implemented by <code>contracts</code>.</li>
+          <li><code>schedulerEnabled</code> is false in four cases. Otherwise it is true.
+            <ul>
+              <li><code>CHREODE_NO_SCHEDULER</code> is <code>1</code>.</li>
+              <li><code>CHREODE_LOCK_PATH</code> is set and <code>CHREODE_SCHEDULER_DIR</code> is not.</li>
+              <li><code>CI</code> is set to anything but an empty string, <code>false</code> or <code>0</code>, and <code>CHREODE_SCHEDULER_DIR</code> is not set. The comparison is exact, so <code>FALSE</code> counts as set.</li>
+              <li>The socket path is longer than 100 bytes.</li>
+            </ul>
+          </li>
+          <li>The <code>CI</code> case keeps a hosted runner as it is today: a wrapped script there runs its command in its own process, and no scheduler or job is left behind.</li>
+          <li>When <code>schedulerEnabled</code> is false, nothing starts or contacts a scheduler: sessions run serially under <code>leaderLock</code> and the gate returns at once.</li>
+          <li>When <code>schedulerEnabled</code> is false, a command also creates no job. It does its work in its own process, exactly as chreode did before the scheduler.</li>
+          <li>A client that finds no listening socket starts the scheduler as a detached process: its own Node binary running its own installed <code>dist/scheduler/main.js</code>, with output appended to <code>daemonLog</code> and the scheduler directory as its working directory.</li>
+          <li>The scheduler takes the leadership lock before it listens, and holds it until it exits. One that cannot take the lock exits at once.</li>
+          <li>A client that started a scheduler waits up to ten seconds for the socket, then falls back to serial running, where it waits for the same lock.</li>
+          <li>The scheduler exits when it has had no connection, no request and no grant for <code>IDLE_EXIT_MS</code>.</li>
+          <li>A retiring scheduler refuses every new <code>hello</code> with <code>retiring</code>, serves the requests and grants it has, and exits when they are gone. A client answered <code>retiring</code> retries every two seconds and starts its own scheduler when the socket is gone.</li>
+          <li>On <code>SIGTERM</code> or <code>SIGINT</code> the scheduler stops admitting, closes its connections and exits. Running units are not touched; their sessions carry on without it.</li>
+          <li>The scheduler reads <code>policyFile</code> once at start. A missing file means policy <code>fit-fifo</code> with its defaults. A file that does not parse is reported in <code>daemonLog</code> and ignored.</li>
+          <li>When nothing has been running and something has been waiting for <code>STALL_MS</code> without an admission, the scheduler admits the first waiting unit itself and logs <code>forced</code>.</li>
+          <li>The scheduler listens on its socket before it loads history, and makes no admission until history is loaded.</li>
+        </ul>
+      </section>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <p>Inputs the spec implies but does not list under its tests. Each has a test in the task that owns the code.</p>
+    <ol>
+      <li>The log directory does not exist yet (a machine's first run). <code>readLog</code> yields nothing, <code>loadHistory</code> returns a history with no estimates, and <code>report</code> says there was no activity. Nothing throws. Tests: <code>t1-s5</code>, <code>t2-s5</code>, <code>t3-s5</code>.</li>
+      <li>A torn or foreign line: the scheduler was killed mid-write, or a line is valid JSON that is not a record (<code>null</code>, <code>42</code>, <code>[]</code>). The reader skips it and carries on with the next line. Test: <code>t1-s5</code>.</li>
+      <li>Stray entries in the log directory (<code>.DS_Store</code>, <code>notes.txt</code>, <code>2026-11-28.jsonl.bak</code>). Only names matching <code>YYYY-MM-DD.jsonl</code> are read. Test: <code>t1-s5</code>.</li>
+      <li>A <code>release</code> whose <code>grant</code> is not in the records read (it fell before <code>since</code>), or a second <code>release</code> for one grant. History and the report leave it out instead of throwing or counting it twice. Tests: <code>t2-s1</code>, <code>t3-s1</code>.</li>
+      <li>A policy whose <code>decide</code> throws on a recorded input during replay. The command writes the error and exits 1; it does not reject. Test: <code>t4-s4</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Dependencies, writer and reader</h2>
+    <p>Delivers row real-S5.</p>
+    <p>Spec sections: <code>sec-deps</code>, <code>sec-writer</code>, <code>sec-if-s5</code>, and the Writer and Reader lines of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/scheduler/log/deps.ts</code>, <code>src/scheduler/log/memory-fs.ts</code>, <code>src/scheduler/log/writer.ts</code>, <code>src/scheduler/log/reader.ts</code></li>
+      <li>Modify: <code>src/scheduler/log/index.ts</code> (the stub from <code>contracts</code>)</li>
+      <li>Test: <code>src/scheduler/log/writer.spec.ts</code>, <code>src/scheduler/log/reader.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: <code>LogRecord</code>, <code>LogWriter</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// deps.ts
+export interface LogDeps {
+  fs: Pick&lt;typeof import('node:fs'), 'appendFileSync' | 'mkdirSync' | 'readdirSync' | 'readFileSync'&gt;;
+  now: () => number;
+  error: (m: string) => void;
+}
+export function resolveLogDeps(deps?: Partial&lt;LogDeps&gt;): LogDeps; // node:fs, Date.now, console.error
+export function utcDay(at: number): string; // 'YYYY-MM-DD' in UTC
+
+// memory-fs.ts
+export interface MemoryFs {
+  fs: LogDeps['fs'];
+  files: Map&lt;string, string&gt;;      // absolute path -> content
+  dirs: Set&lt;string&gt;;               // directories made by mkdirSync
+  failWrites: Error | null;        // when set, appendFileSync and mkdirSync throw it
+}
+export function memoryFs(files?: Record&lt;string, string&gt;): MemoryFs;
+
+// writer.ts
+export function openLog(dir: string, deps?: Partial&lt;LogDeps&gt;): LogWriter;
+
+// reader.ts
+export function readLogLines(dir: string, since: number | undefined, deps: LogDeps): Iterable&lt;string&gt;;
+export function readLog(dir: string, opts?: { since?: number }, deps?: Partial&lt;LogDeps&gt;): Iterable&lt;LogRecord&gt;;</code></pre>
+      </li>
+      <li><code>index.ts</code> re-exports <code>openLog</code>, <code>readLog</code> and the type <code>LogDeps</code>, and keeps the <code>loadHistory</code> stub until Task 2.</li>
+    </ul>
+    <p><strong>Decisions:</strong></p>
+    <ul>
+      <li><code>memoryFs</code>: <code>readdirSync(dir)</code> returns the base names of the files directly in <code>dir</code>, and throws an error with <code>code: 'ENOENT'</code> when <code>dir</code> holds no file and was never made. <code>readFileSync(path, 'utf8')</code> throws the same kind of error for a missing file. <code>appendFileSync</code> creates or extends the file.</li>
+      <li>The log file is <code>join(dir, utcDay(record.at) + '.jsonl')</code>. A line is <code>JSON.stringify(record) + '\n'</code>.</li>
+      <li><code>append</code> calls <code>mkdirSync(dir, { recursive: true })</code> before its first write, and again on a later append only if no append has succeeded yet.</li>
+      <li>The write error is reported once per writer, as <code>[chreode] scheduler log: cannot write &lt;file&gt;: &lt;error message&gt;</code>. Later failures are silent.</li>
+      <li><code>readLogLines</code> lists <code>dir</code>, keeps names matching <code>/^\d{4}-\d{2}-\d{2}\.jsonl$/</code>, drops those whose date is before <code>utcDay(since)</code>, sorts by name, and yields each non-empty line. A directory or file that cannot be read yields nothing and reports nothing.</li>
+      <li><code>readLog</code> parses each line and skips it when parsing throws, when the value is not a non-null object, when <code>v !== 1</code>, or when <code>at &lt; since</code>. Both functions are generators, so a caller that stops early reads no further file.</li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write <code>deps.ts</code> and <code>memory-fs.ts</code> as given under Interfaces and Decisions.</li>
+      <li id="t1-s2"><input type="checkbox"> Write the failing writer tests in <code>writer.spec.ts</code>. Use these fixtures in every spec file of this unit:
+        <pre><code data-lang="ts">const DIR = '/sched/log';
+const T = Date.UTC(2026, 10, 28, 23, 59, 59, 0); // 2026-11-28T23:59:59Z
+const stop = (at: number): LogRecord => ({ v: 1, at, type: 'scheduler-stop', reason: 'idle' });</code></pre>
+        <ul>
+          <li><code>'writes one JSON line to the file of the record's UTC day'</code>: append <code>stop(T)</code>; <code>files.get('/sched/log/2026-11-28.jsonl')</code> equals <code>JSON.stringify(stop(T)) + '\n'</code>.</li>
+          <li><code>'rolls over by the record's at, not the clock'</code>: with <code>now: () => 0</code>, append <code>stop(T)</code> then <code>stop(T + 1000)</code>; the second line is alone in <code>2026-11-29.jsonl</code>.</li>
+          <li><code>'creates the directory on first use'</code>: <code>dirs</code> is empty after <code>openLog</code> and has <code>DIR</code> after the first append.</li>
+          <li><code>'does not throw on a write error and reports it once'</code>: set <code>failWrites = new Error('disk full')</code>; three appends do not throw; the injected <code>error</code> was called once with <code>'[chreode] scheduler log: cannot write /sched/log/2026-11-28.jsonl: disk full'</code>.</li>
+          <li><code>'writes again once the error clears'</code>: after one failed append, clear <code>failWrites</code>; the next append lands in the file.</li>
+          <li><code>'close resolves'</code>: <code>await expect(openLog(DIR, deps).close()).resolves.toBeUndefined()</code>.</li>
+        </ul>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Run them and see them fail.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log/writer.spec.ts</code></pre>
+        Expected: FAIL, <code>not implemented: openLog</code> or a missing module.
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Implement <code>openLog</code> in <code>writer.ts</code>, re-export it from <code>index.ts</code>, and run the writer tests until they pass.</li>
+      <li id="t1-s5"><input type="checkbox"> Write the failing reader tests in <code>reader.spec.ts</code>. Seed <code>memoryFs</code> with file contents directly. <code>D1 = Date.UTC(2026, 10, 27, 12)</code>, <code>D2 = Date.UTC(2026, 10, 28, 12)</code>.
+        <ul>
+          <li><code>'yields records in file order across files in name order'</code>: files <code>2026-11-28.jsonl</code> (two records at <code>D2</code>, <code>D2 + 1</code>) and <code>2026-11-27.jsonl</code> (one at <code>D1</code>), seeded in that order; <code>[...readLog(DIR, {}, deps)].map((r) => r.at)</code> equals <code>[D1, D2, D2 + 1]</code>.</li>
+          <li><code>'reads only files on or after the day of since'</code>: <code>readFileSync</code> wrapped in a spy; with <code>since: D2</code>, only <code>2026-11-28.jsonl</code> was read.</li>
+          <li><code>'skips a record older than since inside the first file'</code>: records at <code>D2 - 1</code> and <code>D2</code> in <code>2026-11-28.jsonl</code>; with <code>since: D2</code> only the second is yielded.</li>
+          <li><code>'skips a line that does not parse and one that is not a record'</code>: lines <code>{"v":1,"at":</code> (torn), <code>null</code>, <code>42</code>, <code>[]</code>, an empty line, then one good record; only the good record is yielded.</li>
+          <li><code>'skips a record whose v is not 1'</code>: a line with <code>"v":2</code> between two good records; two records are yielded.</li>
+          <li><code>'ignores entries that are not day files'</code>: <code>.DS_Store</code>, <code>notes.txt</code> and <code>2026-11-28.jsonl.bak</code> each holding a good record line; nothing is yielded from them.</li>
+          <li><code>'yields nothing when the directory does not exist'</code>: <code>[...readLog('/absent', {}, deps)]</code> equals <code>[]</code> and <code>error</code> was not called.</li>
+          <li><code>'reads back what the writer wrote'</code>: append three records through <code>openLog</code> across two days; <code>readLog</code> yields them deep-equal and in order.</li>
+        </ul>
+      </li>
+      <li id="t1-s6"><input type="checkbox"> Run them and see them fail, then implement <code>readLogLines</code> and <code>readLog</code> in <code>reader.ts</code>, re-export <code>readLog</code> from <code>index.ts</code>, and run until they pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log</code></pre>
+      </li>
+      <li id="t1-s7"><input type="checkbox"> Verify the whole repo.
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json &amp;&amp; npx prettier --check src/scheduler/log &amp;&amp; npx eslint src/scheduler/log &amp;&amp; npm test</code></pre>
+        Expected: no type error, no lint finding, every test passes.
+      </li>
+      <li id="t1-s8"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/log
+git commit -m "feat(scheduler-log): write and read the decision log"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: History estimates</h2>
+    <p>Delivers row real-S13.</p>
+    <p>Spec sections: <code>sec-history</code>, <code>sec-if-s13</code>, and the History line of <code>sec-tests</code>.</p>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/scheduler/log/history.ts</code></li>
+      <li>Modify: <code>src/scheduler/log/index.ts</code></li>
+      <li>Test: <code>src/scheduler/log/history.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: <code>readLogLines(dir, since, deps)</code>, <code>resolveLogDeps</code>, <code>memoryFs</code> from Task 1; <code>History</code>, <code>UnitEstimate</code>, <code>UnitKey</code>, <code>UnitOutcome</code>, <code>LogRecord</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export const WINDOW = 10;
+export const SHORT_UNIT_MS = 4000;
+export const SHORT_UNIT_PEAK_BYTES = 256 * 1024 * 1024;
+
+type Release = Extract&lt;LogRecord, { type: 'release' }&gt;;
+
+export function median(values: readonly number[]): number | null; // null for an empty list
+export function isSample(outcome: UnitOutcome): boolean;          // passed, failed, timed-out, exited
+export function samplePeak(release: Release): number | null;
+export function createHistory(): History;
+export function loadHistory(logDir: string, opts?: { days?: number }, deps?: Partial&lt;LogDeps&gt;): History;</code></pre>
+      </li>
+      <li><code>index.ts</code> re-exports <code>loadHistory</code> and <code>createHistory</code>; the stub goes.</li>
+    </ul>
+    <p><strong>Decisions:</strong></p>
+    <ul>
+      <li><code>samplePeak</code>: <code>peakFootprintBytes</code> when not null, else <code>peakRssBytes</code> when not null, else <code>SHORT_UNIT_PEAK_BYTES</code> when <code>outcome.durationMs &lt; SHORT_UNIT_MS</code>, else null.</li>
+      <li><code>createHistory</code> keeps a map from <code>grantId</code> to the grant's <code>unit.key</code>, and a map from exact key to its last <code>WINDOW</code> samples. The key string is <code>JSON.stringify([repo, label, variant])</code>, because a label may hold a space.</li>
+      <li><code>observe(grant)</code> stores the key. <code>observe(release)</code> looks the key up and forgets it; with no key, or with an outcome that is not a sample, it records nothing. Other record types are ignored.</li>
+      <li><code>estimate(key)</code> over the key's window:
+        <ul>
+          <li><code>samples</code>: the number of samples in the window.</li>
+          <li><code>peakBytes</code>: the largest non-null <code>samplePeak</code>. When every one is null, the estimate is null.</li>
+          <li><code>durationMs</code>: the median duration of the samples whose state is <code>passed</code> or <code>exited</code>; when there are none, of all samples.</li>
+          <li><code>soloDurationMs</code>: the same rule applied to the samples with <code>coRan</code> false; null when there are none.</li>
+          <li><code>cpuCores</code>: the median of <code>cpuMs / durationMs</code> over samples with a non-null <code>cpuMs</code> and a duration above zero; null when there are none.</li>
+        </ul>
+      </li>
+      <li><strong>Held on log-1.</strong> Variant fallback, recommended option: when the exact key has no sample and its <code>variant</code> is not empty, pool the windows of every key with the same <code>repo</code> and <code>label</code> (the empty variant included) and compute the estimate over the pool by the rules above. A key whose exact window has samples but no peak gets null, not the fallback.</li>
+      <li><code>loadHistory</code>: <code>since = deps.now() - (opts.days ?? 30) * 86_400_000</code>. For each line of <code>readLogLines</code> that includes <code>"type":"grant"</code> or <code>"type":"release"</code>: parse it, skip it on a parse error, a non-object, <code>v !== 1</code> or <code>at &lt; since</code>, and pass it to <code>observe</code>.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing tests for <code>median</code>, <code>samplePeak</code> and <code>createHistory</code> in <code>history.spec.ts</code>. Build records with two helpers:
+        <pre><code data-lang="ts">const MIB = 1024 * 1024;
+const KEY: UnitKey = { repo: 'o/r', label: 'unit', variant: '' };
+let n = 0;
+/** Observes one grant and its release; returns the grant id. */
+function run(h: History, key: UnitKey, o: Partial&lt;{
+  state: UnitOutcome['state']; durationMs: number; coRan: boolean;
+  footprint: number | null; rss: number | null; cpuMs: number | null;
+}&gt; = {}): string;</code></pre>
+        Defaults: <code>state 'passed'</code>, <code>durationMs 10_000</code>, <code>coRan false</code>, <code>footprint 100 * MIB</code>, <code>rss 80 * MIB</code>, <code>cpuMs null</code>.
+        <ul>
+          <li><code>'median'</code>: <code>median([])</code> is null; <code>median([3, 1, 2])</code> is 2; <code>median([4, 1, 3, 2])</code> is 2.5.</li>
+          <li><code>'has no estimate for an unseen key'</code>: <code>createHistory().estimate(KEY)</code> is null.</li>
+          <li><code>'estimates from one release'</code>: one default run gives <code>{ samples: 1, peakBytes: 100 * MIB, durationMs: 10_000, soloDurationMs: 10_000, cpuCores: null }</code>.</li>
+          <li><code>'keeps the last ten samples'</code>: one run with <code>footprint: 900 * MIB</code>, then ten default runs; <code>samples</code> is 10 and <code>peakBytes</code> is <code>100 * MIB</code>.</li>
+          <li><code>'prefers footprint over resident size'</code>: <code>footprint: 50 * MIB, rss: 70 * MIB</code> gives 50 MiB; <code>footprint: null, rss: 70 * MIB</code> gives 70 MiB.</li>
+          <li><code>'gives a short unsampled unit 256 MiB'</code>: <code>footprint: null, rss: null, durationMs: 3999</code> gives <code>peakBytes: 256 * MIB</code>.</li>
+          <li><code>'a long unsampled unit adds no peak'</code>: that run with <code>durationMs: 4000</code> alone gives a null estimate; beside one default run it gives <code>samples: 2, peakBytes: 100 * MIB</code>.</li>
+          <li><code>'takes the median duration of passed and exited runs'</code>: durations 1000 passed, 3000 exited, 90_000 failed, 2000 passed give <code>durationMs: 2000</code>.</li>
+          <li><code>'counts every run when none passed or exited'</code>: 1000 failed and 3000 timed-out give <code>durationMs: 2000</code>.</li>
+          <li><code>'solo median leaves out co-run releases'</code>: 1000 solo, 5000 co-ran, 3000 solo give <code>durationMs: 3000, soloDurationMs: 2000</code>; only co-ran runs give <code>soloDurationMs: null</code>.</li>
+          <li><code>'cpuCores is the median of cpu time over duration'</code>: <code>cpuMs: 20_000</code> and <code>cpuMs: 40_000</code> at 10 s each, plus one run with <code>cpuMs: null</code>, give <code>cpuCores: 3</code>; a run with <code>durationMs: 0, cpuMs: 5</code> alone gives <code>cpuCores: null</code>.</li>
+          <li><code>'ignores abandoned and interrupted releases'</code>: one of each gives a null estimate.</li>
+          <li><code>'ignores a release with no grant, and a second release of one grant'</code>: observing a release for an unknown <code>grantId</code> does not throw and changes nothing; observing the same release record twice leaves <code>samples</code> at 1.</li>
+          <li><code>'ignores other record types'</code>: observing a <code>scheduler-stop</code> record does not throw.</li>
+          <li><code>'keeps keys apart'</code>: runs under <code>{ ...KEY, label: 'e2e' }</code> do not change <code>estimate(KEY)</code>.</li>
+        </ul>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Run them and see them fail.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log/history.spec.ts</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Implement <code>median</code>, <code>isSample</code>, <code>samplePeak</code> and <code>createHistory</code> (without the variant fallback), and run until those tests pass.</li>
+      <li id="t2-s4"><input type="checkbox"> <strong>Held on log-1.</strong> Add the variant fallback tests, see them fail, implement the fallback in <code>estimate</code>, and see them pass. Build this step from <code>sec-if-s13</code> and <code>sec-history</code> as they read after the ruling. For the recommended option the tests are:
+        <ul>
+          <li><code>'falls back to every variant of the repo and label'</code>: variant <code>'aaa'</code> has 200 MiB at 1000 ms, variant <code>'bbb'</code> has 300 MiB at 3000 ms; <code>estimate({ ...KEY, variant: 'ccc' })</code> has <code>peakBytes: 300 * MIB, durationMs: 2000, samples: 2</code>.</li>
+          <li><code>'an exact key with history does not fall back'</code>: <code>estimate({ ...KEY, variant: 'aaa' })</code> has <code>peakBytes: 200 * MIB</code>.</li>
+          <li><code>'an empty variant never falls back'</code>: with history only under variant <code>'aaa'</code>, <code>estimate(KEY)</code> is null.</li>
+          <li><code>'no history at either level is null'</code>: <code>estimate({ repo: 'o/r', label: 'other', variant: 'ccc' })</code> is null.</li>
+        </ul>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Write the failing <code>loadHistory</code> tests. Seed <code>memoryFs</code> through <code>openLog</code>; <code>NOW = Date.UTC(2026, 10, 28, 12)</code> and <code>deps.now = () => NOW</code>.
+        <ul>
+          <li><code>'feeds grants and releases from the log'</code>: one grant and its release logged at <code>NOW - 1000</code>; <code>loadHistory(DIR, {}, deps).estimate(KEY)</code> has <code>samples: 1</code>.</li>
+          <li><code>'reads the last 30 days by default'</code>: a run logged 31 days before <code>NOW</code> gives null; one 29 days before gives an estimate.</li>
+          <li><code>'honours days'</code>: with <code>{ days: 1 }</code>, a run two days old gives null.</li>
+          <li><code>'parses only grant and release lines'</code>: seed a log of one grant, one release and 50 <code>scheduler-stop</code> lines, then spy on <code>JSON.parse</code> with <code>vi.spyOn</code>; after <code>loadHistory</code>, it was called twice. Restore the spy in the test.</li>
+          <li><code>'an absent directory gives an empty history'</code>: <code>loadHistory('/absent', {}, deps).estimate(KEY)</code> is null and nothing throws.</li>
+          <li><code>'observe keeps the estimate current after loading'</code>: after loading one run, observing a second grant and release raises <code>samples</code> to 2.</li>
+        </ul>
+      </li>
+      <li id="t2-s6"><input type="checkbox"> Run them and see them fail, then implement <code>loadHistory</code>, re-export it and <code>createHistory</code> from <code>index.ts</code>, and run until they pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log</code></pre>
+      </li>
+      <li id="t2-s7"><input type="checkbox"> Verify the whole repo.
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json &amp;&amp; npx prettier --check src/scheduler/log &amp;&amp; npx eslint src/scheduler/log &amp;&amp; npm test</code></pre>
+      </li>
+      <li id="t2-s8"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/log
+git commit -m "feat(scheduler-log): estimate unit size and duration from history"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Report</h2>
+    <p>Spec sections: <code>sec-report</code>, <code>sec-deps</code>, and the Report line of <code>sec-tests</code>.</p>
+    <aside data-kind="question"><strong>Held on log-2</strong> The whole task waits for the ruling. The definitions under Decisions marked (log-2) are the recommended options; build from <code>sec-report</code> as it reads after the ruling.</aside>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/scheduler/log/report.ts</code></li>
+      <li>Modify: <code>src/scheduler/log/commands.ts</code> (the stub from <code>contracts</code>; leave the <code>replayCommand</code> stub as it is)</li>
+      <li>Test: <code>src/scheduler/log/report.spec.ts</code>, <code>src/scheduler/log/commands.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: <code>readLog</code>, <code>resolveLogDeps</code>, <code>memoryFs</code>, <code>openLog</code> (Task 1); <code>createHistory</code>, <code>median</code>, <code>isSample</code>, <code>samplePeak</code> (Task 2); <code>parseDuration</code>, <code>schedulerPaths</code>, <code>CommandFn</code>, <code>ReportFlags</code>, <code>SchedulerPaths</code>, <code>Policy</code>, <code>PolicyFile</code> from <code>../contract/index.js</code>; <code>getPolicy</code> from <code>../policy/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// report.ts
+export interface Report { /* exactly as in sec-report */ }
+export function buildReport(records: Iterable&lt;LogRecord&gt;): Report;
+export function formatReport(report: Report): string;
+
+// commands.ts
+export interface LogCommandDeps extends LogDeps {
+  paths: SchedulerPaths;
+  getPolicy: (name: string) => Policy;
+  readPolicyFile: (path: string) => PolicyFile | null;
+  write: (text: string) => void;
+}
+export function resolveLogCommandDeps(deps?: Partial&lt;LogCommandDeps&gt;): LogCommandDeps;
+export const reportCommand: CommandFn&lt;ReportFlags, LogCommandDeps&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions:</strong></p>
+    <ul>
+      <li><code>buildReport</code> reads its records once into an array and makes one <code>createHistory()</code>, feeding it every record in order.</li>
+      <li>(log-2) <code>from</code> and <code>to</code> are the <code>at</code> of the first and last record; both 0 for no records. <code>wallHours = (to - from) / 3_600_000</code>.</li>
+      <li>(log-2) <code>busyHours</code>: the union of the intervals from each grant's <code>at</code> to its release's <code>at</code>. A grant with no release ends at the next <code>scheduler-stop</code> or <code>scheduler-start</code> record after it, or at <code>to</code>.</li>
+      <li><code>units</code>: releases whose grant is known and whose outcome <code>isSample</code>. <code>abandoned</code>: releases with state <code>abandoned</code>. <code>forced</code>: <code>forced</code> records.</li>
+      <li>(log-2) <code>medianSlowdown</code>: for each release with a known grant, state <code>passed</code> and <code>coRan</code> true, <code>durationMs / soloDurationMs</code>, where <code>soloDurationMs</code> is the exact key's estimate from the history after every record was fed. Releases whose key has no estimate, a null solo median or a solo median of zero are left out. Null when none is left.</li>
+      <li>(log-2) <code>byLabel</code>: one entry per repo and label over the releases counted in <code>units</code>. <code>runs</code> is their count, <code>medianDurationMs</code> the median of all their durations, <code>peakBytes</code> the largest non-null <code>samplePeak</code> or null. Ties in <code>runs</code> sort by repo, then label.</li>
+      <li><code>brakedMs</code>: for each <code>decision</code> record followed by another, the gap between their <code>at</code> is added under each name in <code>decision.braked</code>. The last decision record adds nothing.</li>
+      <li>Rates are <code>count / busyHours</code>, null when <code>busyHours</code> is 0.</li>
+      <li><code>formatReport</code> writes these lines, joined by <code>\n</code>, with no <code>[chreode]</code> prefix. Hours have one decimal, rates one decimal, the slowdown two; a null value prints as <code>n/a</code>; times are ISO 8601; durations are whole seconds with <code>s</code>; bytes are whole MiB with <code>MiB</code>. <code>braked</code> lines and the <code>by label</code> block are left out when empty.
+        <pre><code data-lang="text">scheduler report 2026-11-21T12:00:00.000Z to 2026-11-28T12:00:00.000Z
+wall 168.0 h, busy 12.5 h
+units 340 (27.2 per busy hour)
+test files 5120 (409.6 per busy hour)
+median wait 4 s
+median slowdown 1.18
+reruns 6 (4 passed)
+forced 1
+abandoned 2
+braked swap 95 s
+braked kernel-cpu 12 s
+by label
+  o/r unit: 120 runs, median 42 s, peak 812 MiB
+  o/r e2e: 40 runs, median 310 s, peak n/a</code></pre>
+      </li>
+      <li><code>resolveLogCommandDeps</code> defaults: <code>resolveLogDeps</code>, <code>paths: schedulerPaths()</code>, the policy unit's <code>getPolicy</code>, <code>write: (t) => void process.stdout.write(t)</code>, and a <code>readPolicyFile</code> that reads through <code>fs.readFileSync</code>, returns null when the file is missing (<code>ENOENT</code>), and throws when it does not parse or is not an object.</li>
+      <li><code>reportCommand</code>: <code>since = now() - parseDuration(flags.since ?? '7d')</code>. A <code>parseDuration</code> error goes to <code>error</code> as <code>[chreode] &lt;message&gt;</code> and the command returns 1. It reads <code>readLog(paths.logDir, { since }, deps)</code>. Every write ends in one <code>\n</code>.</li>
+      <li>(log-2) With no record in the period the command writes <code>[chreode] no scheduler activity in this period</code> through <code>write</code> and returns 0, with or without <code>--json</code>.</li>
+      <li>With <code>--json</code> it writes <code>JSON.stringify(report, null, 2)</code>.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing <code>buildReport</code> tests in <code>report.spec.ts</code>, one hand-built record list per field. Use record builders <code>grant(at, id, key, { attempt, waitMs })</code>, <code>release(at, id, { state, durationMs, coRan, footprint, rss })</code>, <code>decision(at, braked)</code>, <code>telemetry(at, id, fileCount)</code>; <code>H = 3_600_000</code>.
+        <ul>
+          <li><code>'from, to and wallHours span the records'</code>: records at <code>0</code> and <code>2 * H</code> give <code>from: 0, to: 2 * H, wallHours: 2</code>.</li>
+          <li><code>'busyHours is the union of overlapping grants'</code>: g1 held <code>0</code> to <code>2 * H</code>, g2 held <code>H</code> to <code>3 * H</code>, g3 held <code>5 * H</code> to <code>6 * H</code> give <code>busyHours: 4</code>.</li>
+          <li><code>'an unreleased grant is busy until the scheduler stops'</code>: grant at <code>0</code>, <code>scheduler-stop</code> at <code>H</code>, an unrelated record at <code>3 * H</code> give <code>busyHours: 1</code>; without the stop record, 3.</li>
+          <li><code>'units counts sample releases and rates divide by busy hours'</code>: over two busy hours, releases passed, failed, timed-out, exited, abandoned, interrupted give <code>units: 4, unitsPerBusyHour: 2, abandoned: 1</code>.</li>
+          <li><code>'testFiles counts file records inside telemetry records'</code>: two telemetry records holding 3 and 2 <code>file</code> records and one <code>failure</code> record give <code>testFiles: 5</code>.</li>
+          <li><code>'rates are null with no busy time'</code>: a single <code>decision</code> record gives <code>busyHours: 0, unitsPerBusyHour: null, testFilesPerBusyHour: null</code>.</li>
+          <li><code>'medianWaitMs is over grant records'</code>: waits 1000, 5000, 3000 give 3000; no grant gives null.</li>
+          <li><code>'medianSlowdown compares co-run passes with the solo median of the key'</code>: solo passes of 1000 and 3000, co-run passes of 3000 and 5000 give <code>medianSlowdown: 2</code> (ratios 1.5 and 2.5). A co-run pass of a key with no solo run is left out; with only that, null. A co-run failure is left out.</li>
+          <li><code>'reruns counts attempt 2 grants and those that passed'</code>: three attempt-2 grants released passed, failed, and not released give <code>reruns: 3, rerunsPassed: 1</code>.</li>
+          <li><code>'forced counts forced records'</code>: two give 2.</li>
+          <li><code>'brakedMs runs from a braked decision to the next decision'</code>: decisions at <code>0</code> braked <code>['swap']</code>, at <code>4000</code> braked <code>['swap', 'kernel-cpu']</code>, at <code>5000</code> braked <code>[]</code>, at <code>9000</code> braked <code>['swap']</code> give <code>{ swap: 5000, 'kernel-cpu': 1000 }</code>.</li>
+          <li><code>'byLabel groups by repo and label, ignoring the variant, largest first'</code>: three runs of label <code>run</code> under variants <code>aaa</code>, <code>bbb</code>, <code>aaa</code> (durations 1000, 2000, 6000; footprints 10, 30, 20 MiB) and one run of label <code>unit</code> with no peak and a duration of 5000 give <code>[{ repo: 'o/r', label: 'run', runs: 3, medianDurationMs: 2000, peakBytes: 30 * MIB }, { repo: 'o/r', label: 'unit', runs: 1, medianDurationMs: 5000, peakBytes: null }]</code>.</li>
+          <li><code>'a release with no grant in the records is not counted'</code>: one orphan release gives <code>units: 0</code>, <code>byLabel: []</code> and does not throw.</li>
+          <li><code>'no records'</code>: <code>buildReport([])</code> has <code>from: 0, to: 0, units: 0, medianWaitMs: null, brakedMs: {}, byLabel: []</code>.</li>
+        </ul>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Run them and see them fail, implement <code>buildReport</code>, and run until they pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log/report.spec.ts</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Write the failing <code>formatReport</code> test: the <code>Report</code> literal that matches the sample under Decisions formats to exactly that text; a report with every nullable field null, an empty <code>brakedMs</code> and an empty <code>byLabel</code> formats to nine lines with <code>n/a</code> in place of each null and no <code>braked</code> or <code>by label</code> line.</li>
+      <li id="t3-s4"><input type="checkbox"> Run it and see it fail, implement <code>formatReport</code>, and run until it passes.</li>
+      <li id="t3-s5"><input type="checkbox"> Write the failing <code>reportCommand</code> tests in <code>commands.spec.ts</code>. A harness builds <code>memoryFs</code>, <code>paths: { ...schedulerPaths({ CHREODE_SCHEDULER_DIR: '/sched' }) }</code>, <code>now: () => NOW</code>, and collects <code>write</code> and <code>error</code> calls into <code>out</code> and <code>errors</code>. The log is seeded through <code>openLog(paths.logDir, deps)</code>.
+        <ul>
+          <li><code>'writes the formatted report'</code>: one grant and release an hour before <code>NOW</code>; returns 0; <code>out.join('')</code> starts with <code>'scheduler report '</code>, contains <code>'units 1 '</code> and ends with <code>'\n'</code>; <code>errors</code> is empty.</li>
+          <li><code>'--json writes the Report as JSON'</code>: <code>JSON.parse(out.join(''))</code> equals <code>buildReport</code> of the same records.</li>
+          <li><code>'defaults to seven days'</code>: a run eight days old and nothing newer writes the no-activity line.</li>
+          <li><code>'--since narrows the period'</code>: with <code>{ since: '30m' }</code>, the run an hour old is not reported.</li>
+          <li><code>'a bad --since writes the error and exits 1'</code>: <code>{ since: 'soon' }</code> returns 1, <code>errors[0]</code> starts with <code>'[chreode] '</code> and contains <code>'soon'</code>, <code>out</code> is empty.</li>
+          <li><code>'an empty log says so and exits 0'</code>: no log directory at all; returns 0; <code>out</code> equals <code>['[chreode] no scheduler activity in this period\n']</code>; the same with <code>{ json: true }</code>.</li>
+        </ul>
+      </li>
+      <li id="t3-s6"><input type="checkbox"> Run them and see them fail, implement <code>resolveLogCommandDeps</code> and <code>reportCommand</code> in <code>commands.ts</code>, and run until they pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log</code></pre>
+      </li>
+      <li id="t3-s7"><input type="checkbox"> Verify the whole repo.
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json &amp;&amp; npx prettier --check src/scheduler/log &amp;&amp; npx eslint src/scheduler/log &amp;&amp; npm test</code></pre>
+      </li>
+      <li id="t3-s8"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/log
+git commit -m "feat(scheduler-log): scheduler report"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Replay</h2>
+    <p>Spec sections: <code>sec-replay</code>, <code>sec-deps</code>, and the Replay line of <code>sec-tests</code>.</p>
+    <aside data-kind="question"><strong>Held on log-2</strong> Steps <code>t4-s4</code> and <code>t4-s5</code> (the command) wait for the ruling. The definitions under Decisions marked (log-2) are the recommended options; build from <code>sec-replay</code> as it reads after the ruling. Steps <code>t4-s1</code> to <code>t4-s3</code> (the pure function) do not wait.</aside>
+    <p><strong>Files:</strong></p>
+    <ul>
+      <li>Create: <code>src/scheduler/log/replay.ts</code></li>
+      <li>Modify: <code>src/scheduler/log/commands.ts</code>, <code>src/scheduler/log/commands.spec.ts</code></li>
+      <li>Test: <code>src/scheduler/log/replay.spec.ts</code>, <code>src/scheduler/log/commands.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces:</strong></p>
+    <ul>
+      <li>Consumes: <code>readLog</code> (Task 1); <code>LogCommandDeps</code>, <code>resolveLogCommandDeps</code> and the <code>commands.spec.ts</code> harness (Task 3); <code>fakePolicy</code> from <code>../contract/fakes.js</code> in spec files; <code>Policy</code>, <code>PolicyInput</code>, <code>ReplayFlags</code>, <code>parseDuration</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// replay.ts
+export interface ReplayResult { /* exactly as in sec-replay */ }
+export function replay(records: Iterable&lt;LogRecord&gt;, policy: Policy, params: Record&lt;string, number&gt;): ReplayResult;
+
+// commands.ts
+export const replayCommand: CommandFn&lt;ReplayFlags, LogCommandDeps&gt;;</code></pre>
+      </li>
+    </ul>
+    <p><strong>Decisions:</strong></p>
+    <ul>
+      <li><code>replay</code> calls <code>policy.decide({ ...record.input, params })</code> for each <code>decision</code> record and ignores every other record. <code>policy</code> in the result is <code>policy.name</code>.</li>
+      <li>Each decision adds to exactly one of four counts, by <code>admit</code> alone: <code>same</code> when the two are equal (both null included); <code>admittedOther</code> when both are ids and differ; <code>admittedWhereRecordedWaited</code> when only the recorded one is null; <code>waitedWhereRecordedAdmitted</code> when only the replayed one is null.</li>
+      <li>(log-2) <code>--since</code> defaults to <code>7d</code>, as for the report, and a bad value is handled the same way.</li>
+      <li>(log-2) A <code>--params</code> file has the shape of <code>policy.json</code>; its <code>params</code> member is used and its <code>policy</code> member is ignored. A <code>--params</code> file that is missing is an error like one that does not parse.</li>
+      <li>(log-2) A machine <code>policy.json</code> that exists and does not parse is an error: the command writes it and returns 1.</li>
+      <li>Every error is written through <code>error</code> as <code>[chreode] &lt;message&gt;</code> and returns 1: <code>getPolicy</code> throwing, <code>readPolicyFile</code> throwing, a missing <code>--params</code> file (<code>cannot read params file &lt;path&gt;</code>), and <code>policy.decide</code> throwing during the replay.</li>
+      <li>On success the command writes these five lines through <code>write</code> and returns 0. The share is <code>same / decisions</code> as a whole percentage, and <code>n/a</code> when there are no decisions.
+        <pre><code data-lang="text">replay of fit-fifo over 200 decisions
+same 180 (90%)
+admitted another unit 4
+admitted where recorded waited 10
+waited where recorded admitted 6</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing <code>replay</code> tests in <code>replay.spec.ts</code>. A helper <code>decision(admit: string | null, params = { old: 1 })</code> builds a <code>decision</code> record whose input has <code>now: 1</code>, <code>machine: { platform: 'darwin', cores: 15, totalMemBytes: 24 * 2 ** 30 }</code>, null samples, empty <code>running</code> and <code>waiting</code>, <code>lastAdmissionAt: null</code>. Records: <code>[decision('a'), decision(null), decision('b')]</code>, with one <code>scheduler-stop</code> record between them.
+        <ul>
+          <li><code>'a policy that agrees'</code>: a fake that returns the admissions <code>'a'</code>, null, <code>'b'</code> in turn gives <code>{ policy: 'fake', decisions: 3, same: 3, admittedOther: 0, admittedWhereRecordedWaited: 0, waitedWhereRecordedAdmitted: 0 }</code>. Use the name <code>fakePolicy</code> gives its policy.</li>
+          <li><code>'a policy that admits another unit'</code>: a fake that always admits <code>'z'</code> gives <code>same: 0, admittedOther: 2, admittedWhereRecordedWaited: 1</code>.</li>
+          <li><code>'a policy that never admits'</code>: gives <code>same: 1, waitedWhereRecordedAdmitted: 2</code>.</li>
+          <li><code>'replaces the recorded params'</code>: with params <code>{ maxRunning: 2 }</code>, every input the fake received has <code>params</code> equal to <code>{ maxRunning: 2 }</code> and the rest of the input deep-equal to the recorded one.</li>
+          <li><code>'no decision records'</code>: <code>decisions: 0</code> and every count 0.</li>
+        </ul>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run them and see them fail.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log/replay.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>replay</code> and run until they pass.</li>
+      <li id="t4-s4"><input type="checkbox"> <strong>Held on log-2.</strong> Write the failing <code>replayCommand</code> tests in <code>commands.spec.ts</code>, on the Task 3 harness. Seed three decision records an hour before <code>NOW</code>. <code>getPolicy</code> is <code>(name) => { if (name !== 'fake') throw new Error(`unknown policy ${name}`); return policy; }</code>, and <code>readPolicyFile</code> is a fake over a map from path to <code>PolicyFile</code>, <code>null</code> or an <code>Error</code> to throw.
+        <ul>
+          <li><code>'writes the five counts and the share'</code>: an agreeing fake; returns 0; <code>out.join('')</code> equals <code>'replay of fake over 3 decisions\nsame 3 (100%)\nadmitted another unit 0\nadmitted where recorded waited 0\nwaited where recorded admitted 0\n'</code>.</li>
+          <li><code>'takes params from --params'</code>: <code>{ policy: 'fake', params: '/p.json' }</code> with <code>/p.json</code> mapped to <code>{ params: { maxRunning: 2 } }</code> and <code>paths.policyFile</code> mapped to <code>{ params: { maxRunning: 9 } }</code>; the fake's inputs have <code>params</code> <code>{ maxRunning: 2 }</code>.</li>
+          <li><code>'takes params from policy.json without --params'</code>: the inputs have <code>{ maxRunning: 9 }</code>.</li>
+          <li><code>'uses no params when policy.json is missing'</code>: <code>paths.policyFile</code> mapped to null; the inputs have <code>params</code> <code>{}</code>.</li>
+          <li><code>'an unknown policy writes the error and exits 1'</code>: <code>{ policy: 'nope' }</code> returns 1; <code>errors</code> equals <code>['[chreode] unknown policy nope']</code>; <code>out</code> is empty.</li>
+          <li><code>'a --params file that does not parse writes the error and exits 1'</code>: <code>/p.json</code> mapped to <code>new Error('bad json in /p.json')</code>; returns 1; <code>errors[0]</code> is <code>'[chreode] bad json in /p.json'</code>.</li>
+          <li><code>'a missing --params file exits 1'</code>: <code>/p.json</code> mapped to null; returns 1; <code>errors[0]</code> is <code>'[chreode] cannot read params file /p.json'</code>.</li>
+          <li><code>'a policy that throws exits 1'</code>: a fake whose <code>decide</code> throws <code>new Error('boom')</code>; the command resolves to 1 and <code>errors[0]</code> is <code>'[chreode] boom'</code>.</li>
+          <li><code>'no decisions in the period'</code>: an empty log returns 0 and the second line written is <code>'same 0 (n/a)'</code>.</li>
+          <li><code>'the default readPolicyFile'</code>: through <code>resolveLogCommandDeps({ fs })</code> with <code>memoryFs</code>: a missing file gives null; <code>{"params":{"a":1}}</code> gives that object; <code>{"params":</code> throws.</li>
+        </ul>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> <strong>Held on log-2.</strong> Run them and see them fail, implement <code>replayCommand</code> in <code>commands.ts</code>, and run until they pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/log</code></pre>
+      </li>
+      <li id="t4-s6"><input type="checkbox"> Verify the whole repo, and that no stub of this unit is left.
+        <pre><code data-lang="sh">npx tsc -p tsconfig.json &amp;&amp; npx prettier --check src/scheduler/log &amp;&amp; npx eslint src/scheduler/log &amp;&amp; npm test
+grep -rn "not implemented" src/scheduler/log</code></pre>
+        Expected: checks pass; <code>grep</code> prints nothing.
+      </li>
+      <li id="t4-s7"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/log
+git commit -m "feat(scheduler-log): scheduler replay"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>
