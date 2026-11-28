@@ -13,8 +13,10 @@ export function makeSpawnRunner(spawn: Spawn, entry?: string): JobsDeps['spawnRu
       env: { ...spec.env, CHREODE_JOB: id },
       stdio: ['ignore', outputFd, outputFd]
     });
+    // A child that could not start emits 'error' later; unheard, it would end this process.
+    child.on('error', () => {});
     child.unref();
-    if (child.pid === undefined) throw new Error('[chreode] could not start the job runner');
+    if (child.pid === undefined) throw new Error('could not start the job runner');
     return child.pid;
   };
 }
