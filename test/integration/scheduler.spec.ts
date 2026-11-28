@@ -264,13 +264,11 @@ function logRecords(sb: Sandbox): LogRecord[] {
   for (const name of readdirSync(logDir)
     .filter((n) => n.endsWith('.jsonl'))
     .sort()) {
-    for (const text of readFileSync(join(logDir, name), 'utf8').split('\n')) {
-      if (!text) continue;
-      try {
-        records.push(JSON.parse(text) as LogRecord);
-      } catch {
-        // a line the scheduler is still writing; the next event reads it whole
-      }
+    const lines = readFileSync(join(logDir, name), 'utf8').split('\n');
+    // The last piece has no newline after it: empty, or a line still being written.
+    lines.pop();
+    for (const text of lines) {
+      if (text) records.push(JSON.parse(text) as LogRecord);
     }
   }
   return records;
