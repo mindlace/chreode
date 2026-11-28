@@ -159,8 +159,15 @@ describe('inspect', () => {
     }
   });
 
-  it('keeps findings gathered before the source stops being analysable', () => {
+  it('is not analysed when a later part does not parse', () => {
     const result = inspect('tsc; if true; then', mediate);
     expect(result.analysed).toBe(false);
+  });
+
+  it('keeps the findings gathered before a -c script that is not analysed', () => {
+    const result = inspect("tsc; bash -c 'if true; then'", mediate);
+    expect(result.analysed).toBe(false);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ kind: 'match', entry: mediate[0] });
   });
 });
