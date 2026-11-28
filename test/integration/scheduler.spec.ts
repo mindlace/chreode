@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { JobRecord } from '../../src/index.js';
+import type { JobRecord, RunReport } from '../../src/index.js';
 import type { LogRecord, SchedulerStatus } from '../../src/scheduler/contract/index.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -523,5 +523,118 @@ describe('chreode scheduler, end to end: run jobs', { timeout: 60_000 }, () => {
     const r = cli(sb, ['scheduler', 'report', '--json']);
     expect(r.status, r.out).toBe(0);
     expect((JSON.parse(r.stdout) as { units: number }).units).toBeGreaterThan(0);
+  });
+});
+
+describe('chreode scheduler, end to end: check', { timeout: 60_000 }, () => {
+  let sb: Sandbox;
+  afterEach(() => {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+  const ran = () => readFileSync(sb.ranLog, 'utf8').split('\n').filter(Boolean);
+  const checkNote = () =>
+    execFileSync('git', ['notes', '--ref=chreode-check', 'show', sb.head], {
+      cwd: sb.work,
+      env: cleanEnv(),
+      encoding: 'utf8'
+    }).trim();
+
+  it('a step that fails in company is rerun alone, passes, and leaves a flake event', async () => {
+    sb = setup(`node "$FIXTURES/once.mjs" "$MARKER"`);
+    const company = start(sb, [
+      'run',
+      '--label',
+      'company',
+      '--',
+      'node',
+      BLOCK,
+      sb.path('release')
+    ]);
+    await company.line('stdout', /^ready$/m);
+
+    const check = start(sb, ['check', '--json'], { MARKER: sb.path('marker') });
+    await check.line(
+      'stderr',
+      /^\[chreode\] unit failed while other work was running; rerunning it alone$/m
+    );
+    writeFileSync(sb.path('release'), '');
+    expect(await company.exit).toBe(0);
+    expect(await check.exit).toBe(0);
+    await check.line('stderr', /^\[chreode\] unit passed alone: recorded as a flake$/m);
+
+    const report = JSON.parse(check.text('stdout')) as RunReport;
+    expect(report.exitCode).toBe(0);
+    expect(report.steps).toHaveLength(1);
+    expect(report.steps[0]).toMatchObject({
+      label: 'unit',
+      outcome: 'passed-on-rerun',
+      exitCode: 1,
+      rerun: { passed: true, exitCode: 0 }
+    });
+
+    const events = readFileSync(join(sb.work, '.chreode/flakes.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: 'load',
+      runner: 'step',
+      project: '',
+      file: 'unit',
+      title: 'failed under load, passed alone',
+      firstAttemptError: 'exit code 1'
+    });
+  });
+
+  it('a second check finds the check note and has nothing to do', () => {
+    sb = setup();
+    const first = cli(sb, ['check', '--json']);
+    expect(first.status, first.out).toBe(0);
+    expect((JSON.parse(first.stdout) as RunReport).steps.map((s) => s.label)).toEqual(['unit']);
+    expect(ran()).toEqual(['unit']);
+    expect(checkNote()).toBe('unit');
+
+    const second = cli(sb, ['check', '--json']);
+    expect(second.status, second.out).toBe(0);
+    expect(JSON.parse(second.stdout) as RunReport).toEqual({ exitCode: 0, steps: [] });
+    expect(ran()).toEqual(['unit']);
+  });
+
+  it('the same check started twice at once joins the first job', async () => {
+    sb = setup('echo unit >> "$RAN_LOG" && node "$FIXTURES/block.mjs" "$RELEASE"');
+    const env = { RELEASE: sb.path('release') };
+    const first = start(sb, ['check'], env);
+    const [, id] = await first.line('stderr', /^\[chreode\] job ([0-9a-f]{8}) submitted; /m);
+    await first.line('stdout', /^ready$/m);
+
+    const second = start(sb, ['check'], env);
+    const [, joined] = await second.line(
+      'stderr',
+      /^\[chreode\] joined job ([0-9a-f]{8}), already (queued|running)$/m
+    );
+    expect(joined).toBe(id);
+
+    writeFileSync(sb.path('release'), '');
+    expect(await first.exit).toBe(0);
+    expect(await second.exit).toBe(0);
+    expect(ran()).toEqual(['unit']);
+    const jobs = JSON.parse(cli(sb, ['jobs', '--all', '--json']).stdout) as JobRecord[];
+    expect(jobs.map((j) => j.id)).toEqual([id]);
+  });
+
+  it('a step that runs chreode run inside its grant adds no second request', () => {
+    sb = setup('node "$CHREODE_CLI" run -- node "$FIXTURES/touch.mjs" "$TOUCHED"');
+    const r = cli(sb, ['check'], { TOUCHED: sb.path('touched') });
+    expect(r.status, r.out).toBe(0);
+    expect(existsSync(sb.path('touched'))).toBe(true);
+
+    const enqueued = ofType(logRecords(sb), 'enqueue');
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]!.request.origin).toBe('check');
+    expect(enqueued[0]!.request.units.map((u) => u.key.label)).toEqual(['unit']);
+    const jobs = JSON.parse(cli(sb, ['jobs', '--all', '--json']).stdout) as JobRecord[];
+    expect(jobs.map((j) => j.kind)).toEqual(['check']);
   });
 });
