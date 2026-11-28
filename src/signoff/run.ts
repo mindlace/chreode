@@ -17,6 +17,7 @@ import { repoInfo, type RepoInfo } from '../github/status.js';
 import { signoffLock, type MachineLock } from '../lock/machine-lock.js';
 import { defaultExec, defaultRun, type Exec, type Run } from '../run/exec.js';
 import { StepFailure, runStep, runSteps, type StepOutcome } from '../run/step.js';
+import type { RunContext, RunReport } from '../scheduler/contract/index.js';
 import { PlanError, describeSkip, planSignoff, type Plan, type PlannedStep } from './plan.js';
 import { PreconditionError, checkPreconditions, type Preconditions } from './preconditions.js';
 import { defaultTailEffects, runTail, type TailEffects } from './tail.js';
@@ -291,4 +292,14 @@ export async function runSignoff(
     return 1;
   }
   return 0;
+}
+
+/** Stand-in: the serial run's exit code with no per-step results. */
+export async function runSignoffReport(
+  loadConfig: () => Promise<ResolvedConfig>,
+  opts: SignoffOptions,
+  overrides: Partial<SignoffDeps> = {},
+  _ctx?: RunContext
+): Promise<RunReport> {
+  return { exitCode: await runSignoff(loadConfig, opts, overrides), steps: [] };
 }
