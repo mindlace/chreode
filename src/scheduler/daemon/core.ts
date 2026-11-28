@@ -140,7 +140,9 @@ export function createCore(deps: CoreDeps): Core {
     previousSample: null,
     braked: [],
     lastAdmissionAt: null,
-    idleSince: deps.now()
+    idleSince: deps.now(),
+    recheck: null,
+    lastDecision: null
   };
 
   let resolveStopped: (reason: Reason) => void = () => {};

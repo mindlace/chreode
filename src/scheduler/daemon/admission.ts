@@ -14,19 +14,9 @@ interface Candidate {
   request: RequestEntry;
 }
 
-/** The decision last logged, for telling when the next one differs. */
-interface Logged {
-  admit: string | null;
-  braked: string[];
-  ids: string[];
-}
-
-const lastLogged = new WeakMap<CoreCtx['state'], Logged>();
-const timers = new WeakMap<CoreCtx['state'], { cancel(): void }>();
-
-function cancelRecheck(ctx: CoreCtx): void {
-  timers.get(ctx.state)?.cancel();
-  timers.delete(ctx.state);
+export function cancelRecheck(ctx: CoreCtx): void {
+  ctx.state.recheck?.cancel();
+  ctx.state.recheck = null;
 }
 
 /** Gives a pending want a reason and tells its connection when it is new. */
@@ -146,16 +136,16 @@ export function admissionStep(ctx: CoreCtx): void {
   if (decision !== null) {
     state.braked = [...decision.braked];
     const ids = candidates.map((c) => c.id);
-    const previous = lastLogged.get(state);
+    const previous = state.lastDecision;
     if (
       decision.admit !== null ||
-      previous === undefined ||
+      previous === null ||
       previous.admit !== decision.admit ||
       !isDeepStrictEqual(previous.braked, decision.braked) ||
       !isDeepStrictEqual(previous.ids, ids)
     ) {
       deps.log.append({ v: 1, at: deps.now(), type: 'decision', input, decision });
-      lastLogged.set(state, { admit: decision.admit, braked: [...decision.braked], ids });
+      state.lastDecision = { admit: decision.admit, braked: [...decision.braked], ids };
     }
     for (const c of candidates) {
       const reason = decision.reasons[c.id];
@@ -166,16 +156,13 @@ export function admissionStep(ctx: CoreCtx): void {
     if (chosen !== undefined) makeGrant(ctx, chosen.request);
 
     // Step 10: the next step.
-    timers.set(
-      state,
-      deps.setTimer(() => {
-        timers.delete(state);
-        try {
-          admissionStep(ctx);
-        } catch (err) {
-          ctx.report('admission failed', err);
-        }
-      }, decision.recheckInMs)
-    );
+    state.recheck = deps.setTimer(() => {
+      state.recheck = null;
+      try {
+        admissionStep(ctx);
+      } catch (err) {
+        ctx.report('admission failed', err);
+      }
+    }, decision.recheckInMs);
   }
 }

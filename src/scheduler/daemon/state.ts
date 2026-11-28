@@ -58,6 +58,13 @@ export interface GrantEntry {
   record: Extract<LogRecord, { type: 'grant' }>;
 }
 
+/** The parts of a logged decision that tell the next one apart. */
+export interface LoggedDecision {
+  admit: string | null;
+  braked: string[];
+  ids: string[];
+}
+
 export interface CoreState {
   conns: Set<ConnState>;
   requests: RequestEntry[]; // arrival order
@@ -70,6 +77,8 @@ export interface CoreState {
   braked: string[];
   lastAdmissionAt: number | null;
   idleSince: number | null;
+  recheck: { cancel(): void } | null; // the admission step's one recheck timer
+  lastDecision: LoggedDecision | null; // the decision last logged
 }
 
 export interface CoreCtx {
