@@ -1,12 +1,4 @@
-import {
-  ENV,
-  schedulerPaths,
-  type CommandFn,
-  type RequestSpec,
-  type SchedulerStatus,
-  type Session,
-  type SessionDeps
-} from '../contract/index.js';
+import { ENV, schedulerPaths, type RequestSpec, type Session } from '../contract/index.js';
 import { resolveDeps, type ClientDeps } from './deps.js';
 import { establish, scheduledSession, unavailableLine } from './scheduled.js';
 import { inheritedSession, serialSession } from './serial.js';
@@ -30,13 +22,7 @@ export async function openSession(
   }
 }
 
-export function queryStatus(_deps?: Partial<SessionDeps>): Promise<SchedulerStatus | null> {
-  throw new Error('not implemented: queryStatus');
-}
-
-export const stopCommand: CommandFn<Record<string, never>> = () => {
-  throw new Error('not implemented: stopCommand');
-};
-
+export { queryStatus } from './query.js';
+export { stopCommand } from './stop.js';
 export { resolveDeps, type ClientDeps } from './deps.js';
 export type { Channel, Transport } from './transport.js';
