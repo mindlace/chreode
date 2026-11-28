@@ -112,6 +112,7 @@ export function runShell(
       <li>That result's <code>waitMs</code> is the time from the <code>deps.now()</code> noted before the <code>acquire</code> to its rejection.</li>
       <li>If <code>deps.runStep</code> throws, the runner releases the grant it ran under as <code>failed</code>, with a null exit code and the time since that attempt began as its duration, and then throws the same error.</li>
       <li>That holds for the second attempt as for the first. A step whose <code>runStep</code> threw is not rerun, gets no <code>StepResult</code> and no <code>onStep</code> call.</li>
+      <li><code>deps.readTelemetry</code> does not throw: the telemetry unit's gives an empty array for a file that is missing or cannot be read. The runner puts no guard around the call. With no <code>failure</code> record kept, the release and the rerun go on as for any step.</li>
       <li>The function never closes the session. Its caller opened it and closes it.</li>
     </ul>
 
@@ -249,6 +250,9 @@ export function runShell(
     <ul>
       <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, and a <code>durationMs</code> taken from an injected <code>now</code>, with a <code>runImpl</code> that resolves at once.</li>
       <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, and signal forwarding with an injected <code>signals</code>: a signal emitted on it reaches the command's group, and no listener is left on it afterwards.</li>
+      <li><code>runWithTimeout</code>: <code>onSpawn</code> is called with the child's pid.</li>
+      <li>The <code>runShell</code> and <code>runWithTimeout</code> tests start short shell commands, in <code>src/run/exec.spec.ts</code> and <code>src/run/step.spec.ts</code>. Neither function has a seam for the spawn. The signal test emits its signal from <code>onSpawn</code>, so it waits on no timer.</li>
+      <li>Every other test of this unit starts no process: <code>runStepAttempt</code> is given a <code>runImpl</code>, and signoff and burn-in a <code>runShell</code>.</li>
       <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
       <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
       <li>Each release, of a first attempt and of a rerun, carries that attempt's <code>exitCode</code> and <code>durationMs</code>.</li>
@@ -734,7 +738,9 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
     <ul>
       <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
       <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
-      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Three tests start chreode's own processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>The tests of <code>runWithTimeout</code> and <code>runShell</code> start short shell commands, as the existing <code>src/run/step.spec.ts</code> does. Those two functions are where chreode starts a step's process, so their tests use a real one. A test added for them waits on the spawn and the exit, never on time.</li>
+      <li>A test of a default dependency that wraps <code>git</code> may run that one short command, as the existing <code>src/git/change-set.spec.ts</code> and <code>src/timing/run.spec.ts</code> do. Everything a function does beyond that call is tested through the injected dependency.</li>
       <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
       <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
       <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>

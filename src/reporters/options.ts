@@ -1,3 +1,4 @@
+import type { TelemetryRecord } from '../scheduler/contract/index.js';
 import { appendFlakeEvent, flakeLogPath, type FlakeEvent } from '../flakes/log.js';
 
 export interface FlakeReporterOptions {
@@ -7,6 +8,8 @@ export interface FlakeReporterOptions {
   projects?: string[];
   /** Where events go (default: appended to the flake log). A seam for tests. */
   append?: (event: FlakeEvent) => void;
+  /** Where telemetry records go (default: appendTelemetry). A seam for tests. */
+  telemetry?: (record: TelemetryRecord) => void;
 }
 
 export function resolveKind(
