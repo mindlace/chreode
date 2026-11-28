@@ -10,6 +10,7 @@ import { parseDuration, schedulerPaths } from '../contract/index.js';
 import { getPolicy } from '../policy/index.js';
 import { resolveLogDeps, type LogDeps } from './deps.js';
 import { readLog } from './reader.js';
+import { replay, type ReplayResult } from './replay.js';
 import { buildReport, formatReport } from './report.js';
 
 export interface LogCommandDeps extends LogDeps {
@@ -35,7 +36,12 @@ export function resolveLogCommandDeps(deps: Partial<LogCommandDeps> = {}): LogCo
           if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
           throw e;
         }
-        const value: unknown = JSON.parse(text);
+        let value: unknown;
+        try {
+          value = JSON.parse(text);
+        } catch {
+          throw new Error(`policy file ${path} does not parse as JSON`);
+        }
         if (typeof value !== 'object' || value === null || Array.isArray(value)) {
           throw new Error(`policy file ${path} does not hold an object`);
         }
@@ -64,6 +70,35 @@ export const reportCommand: CommandFn<ReportFlags, LogCommandDeps> = async (flag
   return 0;
 };
 
-export const replayCommand: CommandFn<ReplayFlags, LogCommandDeps> = () => {
-  throw new Error('not implemented: replayCommand');
+export const replayCommand: CommandFn<ReplayFlags, LogCommandDeps> = async (flags, _ctx, deps) => {
+  const d = resolveLogCommandDeps(deps);
+  let result: ReplayResult;
+  try {
+    const since = d.now() - parseDuration(flags.since ?? '7d');
+    const policy = d.getPolicy(flags.policy);
+    let params: Record<string, number> = {};
+    if (flags.params !== undefined) {
+      const file = d.readPolicyFile(flags.params);
+      if (file === null) throw new Error(`cannot read params file ${flags.params}`);
+      params = file.params ?? {};
+    } else {
+      params = d.readPolicyFile(d.paths.policyFile)?.params ?? {};
+    }
+    result = replay(readLog(d.paths.logDir, { since }, d), policy, params);
+  } catch (e) {
+    d.error(`[chreode] ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+  const share =
+    result.decisions === 0 ? 'n/a' : `${Math.round((result.same / result.decisions) * 100)}%`;
+  d.write(
+    [
+      `replay of ${result.policy} over ${result.decisions} decisions`,
+      `same ${result.same} (${share})`,
+      `admitted another unit ${result.admittedOther}`,
+      `admitted where recorded waited ${result.admittedWhereRecordedWaited}`,
+      `waited where recorded admitted ${result.waitedWhereRecordedAdmitted}`
+    ].join('\n') + '\n'
+  );
+  return 0;
 };
