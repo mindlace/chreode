@@ -54,6 +54,29 @@ describe('openLog', () => {
     );
   });
 
+  it('does not throw on a non-finite at and reports once, naming the directory', () => {
+    const { error, deps } = setup();
+    const w = openLog(DIR, deps);
+    expect(() => {
+      w.append(stop(NaN));
+      w.append(stop(NaN));
+    }).not.toThrow();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]![0]).toContain(DIR);
+  });
+
+  it('does not throw when error throws', () => {
+    const { mem, deps } = setup();
+    mem.failWrites = new Error('disk full');
+    const w = openLog(DIR, {
+      ...deps,
+      error: () => {
+        throw new Error('stderr closed');
+      }
+    });
+    expect(() => w.append(stop(T))).not.toThrow();
+  });
+
   it('writes again once the error clears', () => {
     const { mem, deps } = setup();
     const w = openLog(DIR, deps);

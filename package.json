@@ -57,6 +57,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "prettier --check . && eslint .",
     "format": "prettier --write .",
+    "pretest": "npm run build",
     "test": "vitest run",
     "signoff": "npm run build && node dist/cli.js signoff",
     "protect": "npm run build && node dist/cli.js protect"

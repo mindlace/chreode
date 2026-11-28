@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import * as os from 'node:os';
+import type { TreeRoot } from '../contract/index.js';
 
 export interface ProbeDeps {
   run: (file: string, args: readonly string[]) => Promise<string>;
@@ -7,13 +8,21 @@ export interface ProbeDeps {
   os: { loadavg(): number[]; freemem(): number };
 }
 
-/** execFile, utf8, timeout 5000 ms, maxBuffer 16 MiB; rejects on a non-zero exit. */
+/**
+ * execFile, utf8, timeout 5000 ms, maxBuffer 16 MiB; rejects on a non-zero exit. Runs with the
+ * process environment and LC_ALL=C so numbers print with a point; the parsers read C formats only.
+ */
 export const defaultRun: ProbeDeps['run'] = (file, args) =>
   new Promise((resolve, reject) => {
     execFile(
       file,
       [...args],
-      { encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 ** 2 },
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        maxBuffer: 16 * 1024 ** 2,
+        env: { ...process.env, LC_ALL: 'C' }
+      },
       (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout);
@@ -49,3 +58,19 @@ export function shareInFlight<A extends unknown[], R>(
     return promise;
   };
 }
+
+/** Starts the thunk now; a rejection or a synchronous throw gives null. Never rejects. */
+export function attempt(fn: () => Promise<string>): Promise<string | null> {
+  try {
+    return fn().then(
+      (out) => out,
+      () => null
+    );
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+/** The in-flight key of a trees call: the roots' identity and the footprint flag. */
+export const treesKey = (roots: readonly TreeRoot[], opts: { footprint: boolean }): string =>
+  JSON.stringify([roots.map((r) => [r.grantId, r.rootPid, r.pgid]), opts.footprint]);
