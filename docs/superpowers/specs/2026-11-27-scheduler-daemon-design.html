@@ -78,7 +78,7 @@ export function startDaemon(env: NodeJS.ProcessEnv, overrides?: Partial&lt;Daemo
     <h2>State</h2>
     <dl>
       <dt>Requests</dt><dd>In arrival order. Each holds its spec, its connection, the time it was enqueued, and at most one pending want with the time it arrived.</dd>
-      <dt>Grants</dt><dd>By id. Each holds its request, unit, attempt, whether it is exclusive, when it was granted, its tree root, its latest tree sample, its peaks, the ids of grants it overlapped, and its <code>holderPid</code> if any.</dd>
+      <dt>Grants</dt><dd>By id. Each holds its request, unit, attempt, whether it is exclusive, when it was granted, its tree root, its latest tree sample, its latest measured footprint, its peaks, the ids of grants it overlapped, and its <code>holderPid</code> if any.</dd>
     </dl>
     <pre><code data-lang="ts">// the id the policy sees for a waiting unit
 const waitingId = `${requestId}:${unitIndex}:${attempt}`;
@@ -179,6 +179,9 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>Each tick calls <code>probe.machine()</code> and <code>probe.trees()</code> in parallel, for the grants that have a tree root.</li>
       <li>Every fifth tick asks for <code>footprint</code>. The others do not.</li>
       <li>A grant's peak footprint is the largest <code>footprintBytes</code> seen, and its peak resident size the largest <code>rssBytes</code> seen.</li>
+      <li>A grant's latest measured footprint is the <code>footprintBytes</code> of the most recent tree sample of that grant in which it was not null. It is null until there is one.</li>
+      <li>A tree sample taken without <code>footprint</code> leaves the latest measured footprint as it was. A later <code>started</code> for the grant leaves it too, until the new tree is measured.</li>
+      <li>In a <code>status</code> answer, a running unit's <code>footprintBytes</code> is its grant's latest measured footprint. It therefore stays null on a platform that reports no footprint, and for a grant with no tree root.</li>
       <li>A grant's CPU time is the last <code>cpuMs</code> seen.</li>
       <li>Each tick logs one <code>sample</code> record and keeps the last two machine samples for the policy.</li>
       <li>Each tick checks every <code>holderPid</code> with <code>pidAlive</code>.</li>
@@ -242,6 +245,7 @@ const telemetryPath = `${paths.telemetryDir}/${grantId}.jsonl`;</code></pre>
       <li>A connection closing: a finished request leaves no <code>cancel</code> record; one with a unit not yet released, a pending want or a grant leaves one with cause <code>disconnect</code>.</li>
       <li>Each way a grant ends, with the right log records and telemetry handling.</li>
       <li>A holder-pid grant is sampled without <code>started</code>.</li>
+      <li><code>footprintBytes</code> in a <code>status</code> answer: null before a footprint tick, the measured value after one, and the same value after later ticks that took no footprint.</li>
       <li><code>coRan</code> for overlapping and non-overlapping grants; <code>waitMs</code>; both <code>cancel</code> causes.</li>
       <li>Every error answer in <a href="#sec-messages">Handling messages</a>.</li>
       <li>Nothing is admitted before <code>ready</code>; wants received earlier are admitted after it.</li>
