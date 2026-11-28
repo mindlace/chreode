@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { JobState } from '../scheduler/contract/index.js';
-import { jobDir, writeRecord } from './store.js';
+import { jobDir, QUEUED_LIMIT_MS, writeRecord } from './store.js';
 import { harness, record, sink, type Harness } from './testing.js';
 import { cancelJob, watchJob } from './watch.js';
 
@@ -32,6 +32,15 @@ describe('watchJob', () => {
     await expect(watchJob(h.deps, ID, { waitMs: null, out: sink() })).rejects.toThrow(
       'no such job: aaaaaaaa'
     );
+  });
+
+  it('gives the no such job message with nothing at the start', async () => {
+    const h = harness();
+    await expect(watchJob(h.deps, ID, { waitMs: null, out: sink() })).rejects.toHaveProperty(
+      'message',
+      'no such job: aaaaaaaa'
+    );
+    await expect(cancelJob(h.deps, ID)).rejects.toHaveProperty('message', 'no such job: aaaaaaaa');
   });
 
   it('copies output from the first byte, in order, across several polls', async () => {
@@ -159,10 +168,84 @@ describe('watchJob', () => {
   });
 });
 
+describe('watchJob with a signal', () => {
+  it('ends at the next check when the signal aborts during a sleep', async () => {
+    const h = harness();
+    h.alive.add(7);
+    h.put({ id: ID, state: 'running', runnerPid: 7 });
+    h.append(ID, 'before\n');
+    const controller = new AbortController();
+    script(h, [
+      () => {
+        controller.abort();
+        h.append(ID, 'after\n');
+      }
+    ]);
+    const out = sink();
+    const job = await watchJob(h.deps, ID, { waitMs: 1_000, out, signal: controller.signal });
+    expect(job.state).toBe('running');
+    expect(out.text()).toBe('before\n');
+    expect(h.clock.t).toBe(1_000_000 + 250);
+  });
+
+  it('resolves without copying anything when the signal is already aborted', async () => {
+    const h = harness();
+    h.alive.add(7);
+    h.put({ id: ID, state: 'running', runnerPid: 7 });
+    h.append(ID, 'in the log\n');
+    const out = sink();
+    const job = await watchJob(h.deps, ID, {
+      waitMs: 1_000,
+      out,
+      signal: AbortSignal.abort()
+    });
+    expect(job.state).toBe('running');
+    expect(out.text()).toBe('');
+    expect(h.clock.t).toBe(1_000_000);
+  });
+
+  it('still rejects for a job that does not exist', async () => {
+    const h = harness();
+    await expect(
+      watchJob(h.deps, ID, { waitMs: 1_000, out: sink(), signal: AbortSignal.abort() })
+    ).rejects.toThrow('no such job: aaaaaaaa');
+  });
+});
+
 describe('cancelJob', () => {
   it('rejects when the job does not exist', async () => {
     const h = harness();
     await expect(cancelJob(h.deps, ID)).rejects.toThrow('no such job: aaaaaaaa');
+  });
+
+  it('rejects for an id that is not eight hex characters, as watchJob does', async () => {
+    const h = harness();
+    h.mem.dirs.add('/s/x');
+    h.mem.files.set('/s/x/job.json', Buffer.from(JSON.stringify(record({ id: 'x' }))));
+    await expect(cancelJob(h.deps, '../x')).rejects.toThrow('no such job: ../x');
+    await expect(watchJob(h.deps, '../x', { waitMs: null, out: sink() })).rejects.toThrow(
+      'no such job: ../x'
+    );
+    expect(h.killed).toEqual([]);
+  });
+
+  it('calls kill for nothing on a lost job whose pid another process has', async () => {
+    const T = 1_700_000_000_000;
+    const h = harness();
+    h.put({ id: ID, state: 'running', runnerPid: 7 }, undefined, String(T));
+    h.alive.add(7);
+    h.starts.set(7, T + 60_000);
+    const job = await cancelJob(h.deps, ID);
+    expect(job.state).toBe('lost');
+    expect(h.killed).toEqual([]);
+    expect(h.clock.t).toBe(1_000_000);
+
+    const old = harness();
+    old.put({ id: ID }, '4001');
+    old.alive.add(4001);
+    old.clock.t += QUEUED_LIMIT_MS + 1;
+    expect((await cancelJob(old.deps, ID)).state).toBe('lost');
+    expect(old.killed).toEqual([]);
   });
 
   it('returns a final record unchanged and signals nothing', async () => {

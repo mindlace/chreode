@@ -7,7 +7,7 @@ export const WATCH_POLL_MS = 250;
 export const CANCEL_WAIT_MS = 10_000;
 
 function noSuchJob(id: string): Error {
-  return new Error(`[chreode] no such job: ${id}`);
+  return new Error(`no such job: ${id}`);
 }
 
 /** Copies the bytes of output.log from `offset` to `out`; returns the new offset. */
@@ -39,6 +39,7 @@ export async function watchJob(deps: JobsDeps, id: string, opts: WatchOptions): 
   for (;;) {
     const job = readJob(deps, id);
     if (!job) throw noSuchJob(id);
+    if (opts.signal?.aborted) return job;
     offset = copyOutput(deps, id, offset, opts.out);
     if (isFinal(job.state)) return job;
     if (opts.waitMs !== null && deps.now() >= start + opts.waitMs) return job;

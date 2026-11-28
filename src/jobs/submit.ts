@@ -7,16 +7,24 @@ import { jobDir, listJobs, writeRecord } from './store.js';
 const sameArgv = (a: string[], b: string[]) =>
   a.length === b.length && a.every((s, i) => s === b[i]);
 
+/** Step 3: housekeeping, never fails a submission. */
 function sweepExpired(deps: JobsDeps): void {
   const cutoff = deps.now() - JOB_RETENTION_MS;
   for (const job of listJobs(deps)) {
-    if (job.finishedAt !== null && job.finishedAt < cutoff) {
+    const expired =
+      job.finishedAt !== null
+        ? job.finishedAt < cutoff
+        : job.state === 'lost' && job.createdAt < cutoff;
+    if (!expired) continue;
+    try {
       deps.fs.rmSync(jobDir(deps, job.id), { recursive: true, force: true });
+    } catch {
+      // housekeeping: a directory that cannot be removed stays, and the submission carries on
     }
   }
 }
 
-/** Step 7: the directory, the record, output.log and the runner. Returns the runner's pid. */
+/** Step 7: the directory, the record, output.log and the runner. Returns the job record, with its runnerPid. */
 function startJob(
   deps: JobsDeps,
   spec: JobSpec,
@@ -72,7 +80,13 @@ export async function submitJob(
 ): Promise<{ job: JobRecord; joined: boolean }> {
   const { jobsDir } = deps.paths();
   deps.fs.mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
-  const release = await deps.lock(path.join(jobsDir, 'submit')).acquire();
+  const lockPath = path.join(jobsDir, 'submit');
+  let release: () => Promise<void>;
+  try {
+    release = await deps.lock(lockPath).acquire();
+  } catch (err) {
+    throw new Error(`could not take the job store's lock (${lockPath})`, { cause: err });
+  }
   const created: { id: string | null; pid: number | null } = { id: null, pid: null };
   let released = false;
   const releaseOnce = async () => {
@@ -100,7 +114,7 @@ export async function submitJob(
       if (other) {
         await releaseOnce();
         throw new JobRefused(
-          `[chreode] job ${other.id} (${other.kind}) is already active in this worktree; wait for it with: npx chreode wait ${other.id}`
+          `job ${other.id} (${other.kind}) is already active in this worktree; wait for it with: npx chreode wait ${other.id}`
         );
       }
     }

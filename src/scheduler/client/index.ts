@@ -1,6 +1,6 @@
 import { ENV, schedulerPaths, type RequestSpec, type Session } from '../contract/index.js';
 import { resolveDeps, type ClientDeps } from './deps.js';
-import { establish, scheduledSession, unavailableLine } from './scheduled.js';
+import { cancelledSession, establish, scheduledSession, unavailableLine } from './scheduled.js';
 import { inheritedSession, serialSession } from './serial.js';
 
 /**
@@ -14,9 +14,16 @@ export async function openSession(
   const deps = resolveDeps(over);
   if (deps.env[ENV.grant]) return inheritedSession(deps);
   if (!schedulerPaths(deps.env).schedulerEnabled) return serialSession(deps);
+  // A signal already aborted skips opening; an abort while opening stops it at once. Either way
+  // the session's first acquire rejects with SchedulerCancelled.
+  const { signal } = deps;
+  const abortedNow = (): boolean => signal?.aborted === true;
+  if (abortedNow()) return cancelledSession();
   try {
-    return scheduledSession(await establish(request, deps, deps.now() + deps.maxWaitMs), deps);
+    const deadline = deps.now() + deps.maxWaitMs;
+    return scheduledSession(await establish(request, deps, deadline, undefined, signal), deps);
   } catch (error) {
+    if (abortedNow()) return cancelledSession();
     deps.log(unavailableLine(error instanceof Error ? error.message : String(error)));
     return serialSession(deps);
   }

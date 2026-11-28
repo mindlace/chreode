@@ -59,9 +59,9 @@ describe('walkCommand', () => {
   it('treats an assignment among the arguments as a literal word', () => {
     const [command] = commandsOf('env FOO=1 tsc');
     expect(command.words).toEqual([
-      { raw: 'env', literal: 'env' },
-      { raw: 'FOO=1', literal: 'FOO=1' },
-      { raw: 'tsc', literal: 'tsc' }
+      { raw: 'env', literal: 'env', name: 'env', text: 'env' },
+      { raw: 'FOO=1', literal: 'FOO=1', name: 'FOO=1', text: 'FOO=1' },
+      { raw: 'tsc', literal: 'tsc', name: 'tsc', text: 'tsc' }
     ]);
     expect(command.assigns).toBe(false);
   });
@@ -79,6 +79,55 @@ describe('walkCommand', () => {
       expect(commandsOf(source)[0].words[0].literal).toBeNull();
     }
   );
+
+  it.each([
+    ['vitest', 'vitest'],
+    ['./node_modules/.bin/vitest', 'vitest'],
+    [`'vitest'`, 'vitest'],
+    ['$HOME/bin/tool', 'tool'],
+    ['"$HOME/.cargo/bin/cargo"', 'cargo'],
+    ['"${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"', 'x.sh'],
+    ['"$ROOT/node_modules/.bin/vitest"', 'vitest'],
+    ['$(pwd)/bin/tsc', 'tsc'],
+    ['a/$(x)/b', 'b'],
+    [`$'./bin/tsc'`, 'tsc'],
+    ['./bin/$TOOL', null],
+    ['${X}tool', null],
+    ['./scripts/*.sh', null],
+    ['./bin/vi?', null],
+    ['./bin/{a,b}', null],
+    ['$CMD', null],
+    ['"$CMD"', null],
+    ['$DIR', null],
+    ['$(which vitest)', null],
+    ['"vi$X"', null]
+  ])('gives %j the name %j', (source, name) => {
+    expect(commandsOf(source)[0].words[0].name).toBe(name);
+  });
+
+  it.each([
+    ['bash -c "cd $DIR && ls"', 'cd $DIR && ls'],
+    [`bash -c 'a b'`, 'a b'],
+    ['bash -c "x $(date) y"', 'x $(date) y'],
+    ['bash -c "$X"', '$X'],
+    ['bash -c $X', '$X'],
+    ['bash -c ./scripts/*.sh', './scripts/*.sh'],
+    ['bash -c "a\\"b"', 'a"b'],
+    ['bash -c "\\$X"', '$X'],
+    [`bash -c "'"$X"'"`, `'$X'`],
+    ['bash -c "\\\\$X"', '\\$X']
+  ])('gives the -c argument of %j the text %j', (source, text) => {
+    expect(commandsOf(source)[0].words[2].text).toBe(text);
+  });
+
+  it('gives a plain literal its literal as text', () => {
+    expect(commandsOf(`'vitest run'`)[0].words[0]).toEqual({
+      raw: `'vitest run'`,
+      literal: 'vitest run',
+      name: 'vitest run',
+      text: 'vitest run'
+    });
+  });
 
   it('keeps the raw text of a quoted word', () => {
     expect(commandsOf(`'vitest' run`)[0].words[0].raw).toBe(`'vitest'`);

@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { fileLock } from '../../lock/machine-lock.js';
 import { resolveDeps } from './deps.js';
 
 const fs = vi.hoisted(() => ({ reads: 0, fail: false }));
+
+vi.mock('../../lock/machine-lock.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lock/machine-lock.js')>();
+  return { ...actual, fileLock: vi.fn(actual.fileLock) };
+});
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -43,6 +49,17 @@ describe('resolveDeps', () => {
   it('builds the default lock with the resolved log', () => {
     const lock = resolveDeps({ log: () => {} }).lock('/tmp/x.lock');
     expect(typeof lock.acquire).toBe('function');
+  });
+
+  it('builds the fall-back lock with the label machine and the spec hint', () => {
+    const log = (): void => {};
+    resolveDeps({ log }).lock('/tmp/s/leader.lock');
+    expect(fileLock).toHaveBeenLastCalledWith({
+      label: 'machine',
+      lockPath: '/tmp/s/leader.lock',
+      hint: 'The holder is the chreode scheduler or another chreode run on this machine (any repo). Do not kill it; wait it out.',
+      log
+    });
   });
 
   it('keeps a given chreodeVersion without reading the package file', () => {
