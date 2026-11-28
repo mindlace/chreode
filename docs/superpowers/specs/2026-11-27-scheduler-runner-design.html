@@ -36,6 +36,17 @@ export interface RunOptions {
   onSpawn?: (pid: number) => void;
 }
 
+export interface StepRunOptions {
+  allowStderr: boolean;
+  allowlist: readonly AllowlistEntry[];
+  env?: NodeJS.ProcessEnv;
+  log?: (m: string) => void;
+  error?: (m: string) => void;
+  writeStderr?: (s: string) => void;
+  runImpl?: (cmd: string, timeoutMs: number, opts: RunOptions) => Promise&lt;RunResult&gt;;
+  now?: () => number;
+}
+
 export function runStepAttempt(
   step: PlannedStep,
   opts: StepRunOptions,
@@ -56,6 +67,8 @@ export function runShell(
       <li>It prints the same lines as today for a timeout, an interrupt, a failed exit and unexpected stderr.</li>
       <li>The step's environment is the options' <code>env</code>, then <code>CHREODE_SIGNOFF=1</code>, then the <code>env</code> argument, later entries winning.</li>
       <li><code>durationMs</code> runs from the spawn to the result. Time spent waiting for a grant is not in it.</li>
+      <li><code>runStepAttempt</code> reads the time through <code>opts.now</code>, which defaults to <code>Date.now</code>. It reads it once immediately before it calls <code>runImpl</code> and once when <code>runImpl</code> resolves; <code>durationMs</code> is the difference.</li>
+      <li><code>stepRunner</code> passes no <code>now</code>, so a real step is timed by the default. Only tests pass one.</li>
       <li>The step's timeout starts at the spawn.</li>
       <li>With <code>allowStderr</code>, unexpected stderr gives <code>allowed-stderr</code>; without it, <code>failed-stderr</code>.</li>
       <li><code>stepRunner(opts)</code> returns a function that calls <code>runStepAttempt</code> with those options.</li>
@@ -232,7 +245,7 @@ export function runShell(
   <section id="sec-tests">
     <h2>Tests</h2>
     <ul>
-      <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, the duration.</li>
+      <li><code>runStepAttempt</code>: every outcome, the environment order, <code>onSpawn</code>, and a <code>durationMs</code> taken from an injected <code>now</code>, with a <code>runImpl</code> that resolves at once.</li>
       <li><code>runShell</code>: success, a non-zero exit, <code>onSpawn</code>, and signal forwarding with an injected <code>signals</code>: a signal emitted on it reaches the command's group, and no listener is left on it afterwards.</li>
       <li><code>runScheduledSteps</code>: all pass; stop at first failure; rerun on <code>failed</code> and on <code>timed-out</code> when co-run; no rerun when not co-run, on <code>failed-stderr</code>, on <code>interrupted</code>.</li>
       <li>The rerun: one that passes, one that fails, one that times out waiting; <code>waitMs</code>; <code>onStep</code>.</li>
