@@ -31,6 +31,8 @@
       <li>It never throws and never prints. A reporter that wrote to stderr would fail a policed step.</li>
       <li><code>readTelemetry</code> returns the records of a file in order.</li>
       <li>A missing file gives an empty array.</li>
+      <li>So does a file that exists and cannot be read, such as one without read permission or a directory at the path.</li>
+      <li><code>readTelemetry</code> never throws and never prints. Its callers read between a step's end and the release of its grant, where a failure would cost the run its rerun.</li>
       <li>A line that does not parse, or has no known <code>type</code>, is skipped.</li>
     </ul>
   </section>
@@ -71,6 +73,7 @@
     <ul>
       <li><code>appendTelemetry</code> with the variable unset, set, and pointing at an unwritable path.</li>
       <li><code>readTelemetry</code>: order, a missing file, a bad line, an unknown type.</li>
+      <li><code>readTelemetry</code> on a path that exists and cannot be read as a file: an empty array, and no throw.</li>
       <li>Each reporter, with hand-built runner objects: a passing file, a file with a failed test, a retried-then-passed test, the <code>projects</code> filter.</li>
       <li>A retried-then-passed test gives a flake event and no failure record.</li>
       <li>The existing flake tests keep passing unchanged.</li>
