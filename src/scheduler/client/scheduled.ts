@@ -321,6 +321,11 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
     };
   }
 
+  /** The last unit is released and the session has neither a pending want nor a held grant. */
+  function finished(): boolean {
+    return lastUnitReleased && want === null && link.held.size === 0;
+  }
+
   function shutdown(sendCancel: boolean): void {
     if (closed) return;
     closed = true;
@@ -390,7 +395,7 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
       });
     },
     close() {
-      shutdown(!lastUnitReleased);
+      shutdown(!finished());
       return serial === null ? Promise.resolve() : serial.close();
     }
   };
