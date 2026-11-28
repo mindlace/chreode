@@ -182,7 +182,7 @@ describe('watchJob with a signal', () => {
       }
     ]);
     const out = sink();
-    const job = await watchJob(h.deps, ID, { waitMs: null, out, signal: controller.signal });
+    const job = await watchJob(h.deps, ID, { waitMs: 1_000, out, signal: controller.signal });
     expect(job.state).toBe('running');
     expect(out.text()).toBe('before\n');
     expect(h.clock.t).toBe(1_000_000 + 250);
@@ -195,7 +195,7 @@ describe('watchJob with a signal', () => {
     h.append(ID, 'in the log\n');
     const out = sink();
     const job = await watchJob(h.deps, ID, {
-      waitMs: null,
+      waitMs: 1_000,
       out,
       signal: AbortSignal.abort()
     });
@@ -207,7 +207,7 @@ describe('watchJob with a signal', () => {
   it('still rejects for a job that does not exist', async () => {
     const h = harness();
     await expect(
-      watchJob(h.deps, ID, { waitMs: null, out: sink(), signal: AbortSignal.abort() })
+      watchJob(h.deps, ID, { waitMs: 1_000, out: sink(), signal: AbortSignal.abort() })
     ).rejects.toThrow('no such job: aaaaaaaa');
   });
 });
