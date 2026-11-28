@@ -1,0 +1,657 @@
+<article>
+  <header>
+    <h1>Scheduler probe Implementation Plan</h1>
+    <p>Builds the real S4 probe: machine pressure and process-tree samples from <code>sysctl</code>, <code>vm_stat</code>, <code>ps</code> and <code>top</code>.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> <code>createProbe(platform?, deps?)</code> in <code>src/scheduler/probe/index.ts</code> returns a working S4 <code>Probe</code> for darwin and a fallback for every other platform.</p>
+    <p><strong>Architecture:</strong> Pure text parsers and a pure tree builder sit under two thin probes (darwin, fallback) that only run commands and combine parsed rows. All I/O arrives through <code>ProbeDeps</code>; the <code>kernel_task</code> readings live in one small state object owned by the darwin probe.</p>
+    <p><strong>Tech Stack:</strong> TypeScript (ESM, NodeNext, <code>.js</code> import suffixes), Node 22.12 or later, Vitest. No new dependency.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-probe-design.html</code>, sections <code>sec-design</code>, <code>sec-darwin-machine</code>, <code>sec-darwin-trees</code>, <code>sec-kernel</code>, <code>sec-fallback</code>, <code>sec-tests</code>. Read it in the package worktree <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>, not on this branch.</p>
+    <table id="tbl-files">
+      <caption>Files, all under <code>src/scheduler/probe/</code></caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Responsibility</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>parse.ts</code>, <code>parse.spec.ts</code></th><td>Text of each command to typed rows. Holds the captured outputs.</td><td>1</td></tr>
+        <tr><th scope="row"><code>tree.ts</code>, <code>tree.spec.ts</code></th><td>Tree membership and the <code>TreeSample</code> sums.</td><td>2</td></tr>
+        <tr><th scope="row"><code>deps.ts</code>, <code>deps.spec.ts</code></th><td><code>ProbeDeps</code>, its defaults, in-flight sharing.</td><td>3</td></tr>
+        <tr><th scope="row"><code>kernel.ts</code>, <code>kernel.spec.ts</code></th><td>The stored <code>kernel_task</code> readings.</td><td>3</td></tr>
+        <tr><th scope="row"><code>darwin-machine.ts</code>, <code>darwin-machine.spec.ts</code></th><td>darwin <code>machine()</code>.</td><td>3</td></tr>
+        <tr><th scope="row"><code>darwin.ts</code>, <code>darwin.spec.ts</code></th><td>darwin <code>trees()</code> and the darwin probe.</td><td>4</td></tr>
+        <tr><th scope="row"><code>fallback.ts</code>, <code>fallback.spec.ts</code></th><td>The probe for other platforms.</td><td>5</td></tr>
+        <tr><th scope="row"><code>index.ts</code>, <code>index.spec.ts</code></th><td><code>createProbe</code>. The file exists as a stub from <code>contracts</code>.</td><td>5</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>S4 types (<code>MachineSample</code>, <code>TreeRoot</code>, <code>TreeSample</code>, <code>Probe</code>) are imported from <code>../contract/index.js</code>. Never redeclare them.</li>
+      <li>Each task depends on the one before it. This plan is one lane.</li>
+      <li>Verify a task with <code>npx vitest run src/scheduler/probe</code>, <code>npm run typecheck</code> and <code>npm run lint</code> before its commit.</li>
+    </ul>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <section id="sec-gc-rows">
+      <h3>Interface rows, word for word from the spec</h3>
+      <table id="tbl-interfaces">
+        <caption>Interface table</caption>
+        <thead>
+          <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+        </tbody>
+      </table>
+      <section id="sec-if-s4">
+        <h4>S4 Probe</h4>
+        <pre><code data-lang="ts">export interface MachineSample {
+  at: number;
+  loadAvg1: number;
+  pressureLevel: 1 | 2 | 4;
+  swapUsedBytes: number | null;
+  swapOutPages: number | null;
+  compressorBytes: number | null;
+  freeBytes: number;
+  kernelCpuMs: number | null;
+  kernelCores: number | null;
+}
+
+export interface TreeRoot {
+  grantId: string;
+  rootPid: number;
+  pgid: number | null;
+}
+
+export interface TreeSample {
+  grantId: string;
+  at: number;
+  processes: number;
+  rssBytes: number;
+  footprintBytes: number | null;
+  cpuMs: number | null;
+}
+
+export interface Probe {
+  machine(): Promise&lt;MachineSample&gt;;
+  trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+}
+
+export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+        <dl>
+          <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+          <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+          <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+          <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+          <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+          <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+        </dl>
+        <ul>
+          <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+          <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+          <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+          <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+        </ul>
+      </section>
+    </section>
+    <section id="sec-gc-design">
+      <h3>The design's global constraints, word for word</h3>
+      <ul>
+        <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+        <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+        <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+        <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+        <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+        <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+        <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+        <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+        <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+        <li>The scheduler enforces these invariants whatever the policy returns:
+          <ul>
+            <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+            <li>Two units with a common <code>holds</code> entry never run together.</li>
+            <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+            <li>One request has at most one grant at a time.</li>
+            <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+            <li>The empty-machine rule in S11 keeps the queue moving.</li>
+          </ul>
+        </li>
+        <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+        <li>The scheduler never kills, signals or slows a unit.</li>
+        <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+        <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+      </ul>
+    </section>
+    <section id="sec-gc-unit">
+      <h3>This unit</h3>
+      <ul>
+        <li>Write only under <code>src/scheduler/probe/**</code>. A change needed anywhere else is a question to the operator, not an edit.</li>
+        <li>No test in this unit starts a process, reads the real clock or reads <code>node:os</code>. Every probe under test gets a fake <code>run</code>, <code>now</code> and <code>os</code>.</li>
+        <li>No commit carries a <code>Co-Authored-By</code> trailer, a generated-with footer or a session link.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li>A <code>ps</code> or <code>top</code> line that is blank, short or not numeric: the line is skipped, the rest is parsed, nothing throws. Tested in Task 1.</li>
+      <li>A parent chain that never reaches the root: it ends at pid 0, at a pid missing from the table, or loops. The walk ends and the process is outside the tree. Tested in Task 2.</li>
+      <li>A tree pid that <code>top</code> does not list, because the process started or exited between the two commands: it adds nothing, and <code>footprintBytes</code> is still a number. Tested in Task 2.</li>
+      <li><code>sysctl</code> or <code>vm_stat</code> exits 0 with text the parser does not know (a missing line, a renamed field): each field takes the same default as when the command fails. Tested in Tasks 1 and 3.</li>
+      <li><code>top</code> exits 0 with no line beginning <code>PID</code>: treated as <code>top</code> failing, so <code>footprintBytes</code> is null and the <code>kernel_task</code> readings stay as they were. Tested in Tasks 1 and 4.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Parsers</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/parse.ts</code></li>
+      <li>Test: <code>src/scheduler/probe/parse.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: nothing.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export interface PsRow { pid: number; ppid: number; pgid: number; rssKb: number; cpuMs: number }
+export interface TopRow { pid: number; memBytes: number | null; cpuMs: number | null }
+export interface SysctlReading { pressureLevel: 1 | 2 | 4; swapUsedBytes: number | null; loadAvg1: number | null }
+export interface VmStatReading { freeBytes: number | null; compressorBytes: number | null; swapOutPages: number | null }
+
+/** `[[days-]hours:]minutes:seconds[.hundredths]` to whole milliseconds; null if not that form. */
+export function parseCpuTime(text: string): number | null;
+/** A number, an optional B, K, M or G (B and none are bytes; K, M, G powers of 1024), an optional trailing + or -,
+ *  to whole bytes; null for any other form. */
+export function parseMem(text: string): number | null;
+export function parseSysctl(out: string): SysctlReading;
+export function parseVmStat(out: string): VmStatReading;
+export function parsePs(out: string): PsRow[];
+/** null when no line begins with `PID`. */
+export function parseTop(out: string): TopRow[] | null;</code></pre>
+      </li>
+    </ul>
+    <p>These four strings were captured on the target machine on 2026-11-28. Put them in <code>parse.spec.ts</code> exactly as written, as the constants <code>SYSCTL</code>, <code>VM_STAT</code>, <code>PS</code> and <code>TOP</code>. <code>VM_STAT</code> is the capture's first 23 lines. A later spec file that needs one holds its own copy of the same text: a spec file never imports another spec file, which would run that file's tests twice. They cannot be captured again from a test or from a task: no step runs these commands.</p>
+    <pre><code data-lang="text">SYSCTL
+1
+total = 6144.00M  used = 5273.88M  free = 870.12M  (encrypted)
+{ 6.28 3.24 3.13 }
+
+VM_STAT
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                    18784.
+Pages active:                                 485886.
+Pages inactive:                               483470.
+Pages speculative:                              1083.
+Pages throttled:                                   0.
+Pages wired down:                             215881.
+Pages purgeable:                                 186.
+"Translation faults":                    24849867112.
+Pages copy-on-write:                       729281767.
+Pages zero filled:                       15309386964.
+Pages reactivated:                        2038805709.
+Pages purged:                               47128253.
+File-backed pages:                            224497.
+Anonymous pages:                              745942.
+Pages stored in compressor:                   624049.
+Pages occupied by compressor:                 309047.
+Decompressions:                           1819469331.
+Compressions:                             2180884866.
+Pageins:                                   259470505.
+Pageouts:                                      16709.
+Swapins:                                    17851062.
+Swapouts:                                   23649124.
+
+PS
+    1     0     1   7824  88:05.00
+  229 95979   229  42512   0:32.10
+  612     1   612  61072 530:01.17
+58939 58260 58939   9504   0:01.76
+58958 58939 58939  32256   4:29.64
+58959 58958 58939   8144   1:07.53
+
+TOP
+Processes: 685 total, 3 running, 682 sleeping, 6062 threads
+2026/11/28 09:49:06
+Load Avg: 6.28, 3.24, 3.13
+CPU usage: 18.45% user, 16.30% sys, 65.23% idle
+SharedLibs: 731M resident, 137M data, 108M linkedit.
+MemRegions: 789814 total, 11G resident, 133M private, 1423M shared.
+PhysMem: 23G used (3393M wired, 4799M compressor), 216M unused.
+VM: 380T vsize, 57G framework vsize, 17851118(0) swapins, 23649124(0) swapouts.
+Networks: packets: 390235826/739G in, 356163139/695G out.
+Disks: 100811148/1914G read, 197241713/3265G written.
+
+PID    MEM   TIME
+98888  7777K 00:01.03
+98797  345M  05:31.58
+58939  25M   00:01.75
+58958  192M  04:29.65
+58959  14M   01:07.52
+0      94M   12:44:02</code></pre>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>parse.spec.ts</code>. Each line below is one assertion.
+        <pre><code data-lang="ts">// parseCpuTime
+expect(parseCpuTime('0:32.10')).toBe(32_100);
+expect(parseCpuTime('530:01.17')).toBe(31_801_170);   // no hours, minutes above 59
+expect(parseCpuTime('00:01.03')).toBe(1_030);
+expect(parseCpuTime('12:44:02')).toBe(45_842_000);    // hours, no hundredths
+expect(parseCpuTime('1-02:03:04')).toBe(93_784_000);  // days
+expect(parseCpuTime('1-02:03:04.50')).toBe(93_784_500);
+expect(parseCpuTime('')).toBeNull();
+expect(parseCpuTime('TIME')).toBeNull();
+expect(parseCpuTime('1:2:3:4')).toBeNull();
+
+// parseMem
+expect(parseMem('512')).toBe(512);
+expect(parseMem('0B')).toBe(0);
+expect(parseMem('512B')).toBe(512);
+expect(parseMem('N/A')).toBeNull();
+expect(parseMem('5T')).toBeNull();
+expect(parseMem('7777K')).toBe(7_963_648);
+expect(parseMem('345M')).toBe(361_758_720);
+expect(parseMem('2G')).toBe(2_147_483_648);
+expect(parseMem('1.5G')).toBe(1_610_612_736);
+expect(parseMem('345M+')).toBe(361_758_720);
+expect(parseMem('12K-')).toBe(12_288);
+expect(parseMem('MEM')).toBeNull();
+expect(parseMem('')).toBeNull();
+
+// parseSysctl
+expect(parseSysctl(SYSCTL)).toEqual({
+  pressureLevel: 1, swapUsedBytes: Math.round(5273.88 * 1024 ** 2), loadAvg1: 6.28
+});
+// first line 2 gives 2; 4 gives 4; 3, 0 and 'x' give 1
+// 'used = 12.00K' gives 12_288; 'used = 2.00G' gives 2_147_483_648
+expect(parseSysctl('')).toEqual({ pressureLevel: 1, swapUsedBytes: null, loadAvg1: null });
+expect(parseSysctl('1\nnonsense\nnonsense\n')).toEqual({ pressureLevel: 1, swapUsedBytes: null, loadAvg1: null });
+
+// parseVmStat
+expect(parseVmStat(VM_STAT)).toEqual({
+  freeBytes: 307_757_056, compressorBytes: 5_063_426_048, swapOutPages: 23_649_124
+});
+expect(parseVmStat('')).toEqual({ freeBytes: null, compressorBytes: null, swapOutPages: null });
+// VM_STAT without its first line: freeBytes and compressorBytes null, swapOutPages 23_649_124
+// VM_STAT without its 'Swapouts' line: swapOutPages null, the other two unchanged
+
+// parsePs
+const ps = parsePs(PS);
+expect(ps).toHaveLength(6);
+expect(ps[0]).toEqual({ pid: 1, ppid: 0, pgid: 1, rssKb: 7824, cpuMs: 5_285_000 });
+expect(ps[2]).toEqual({ pid: 612, ppid: 1, pgid: 612, rssKb: 61072, cpuMs: 31_801_170 });
+expect(parsePs('')).toEqual([]);
+expect(parsePs(PS + '\n\n  12 x 12 5 0:01.00\n  13 1 13\n')).toHaveLength(6);  // bad lines skipped
+
+// parseTop
+const top = parseTop(TOP)!;
+expect(top).toHaveLength(6);
+expect(top[0]).toEqual({ pid: 98888, memBytes: 7_963_648, cpuMs: 1_030 });
+expect(top[5]).toEqual({ pid: 0, memBytes: 98_566_144, cpuMs: 45_842_000 });
+expect(parseTop('Processes: 1 total\n')).toBeNull();
+expect(parseTop('')).toBeNull();
+expect(parseTop(TOP + '\n\nnot a row\n')).toHaveLength(6);                      // bad lines skipped
+// cells are read separately:
+expect(parseTop(TOP.replace('94M ', 'N/A '))![5]).toEqual({ pid: 0, memBytes: null, cpuMs: 45_842_000 });
+expect(parseTop(TOP.replace('12:44:02', '--'))![5]).toEqual({ pid: 0, memBytes: 98_566_144, cpuMs: null });</code></pre>
+        Write the commented cases as assertions in the same style.
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Run them and see them fail because <code>./parse.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/parse.spec.ts</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Implement the six functions in <code>parse.ts</code>.
+        <ul>
+          <li>Milliseconds and bytes are rounded with <code>Math.round</code>.</li>
+          <li><code>parseSysctl</code>: the first line is the pressure level; the swap figure is the <code>used = &lt;number&gt;&lt;K|M|G&gt;</code> part wherever it is; the load is the first number after <code>{</code>.</li>
+          <li><code>parseVmStat</code>: the page size is the number in <code>page size of N bytes</code> on the first line. Without it the two byte fields are null.</li>
+          <li><code>parsePs</code>: a line is a row only when it has five fields, the first four are integers and the fifth parses as a CPU time.</li>
+          <li><code>parseTop</code>: rows start on the line after the one beginning <code>PID</code>. A line is a row only when its first field is an integer and it has three fields. A <code>MEM</code> or <code>TIME</code> cell that does not parse leaves that field null.</li>
+        </ul>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Run the tests, the typecheck and the linter, and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/parse.spec.ts &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t1-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/probe/parse.ts src/scheduler/probe/parse.spec.ts
+git commit -m "feat(probe): parse sysctl, vm_stat, ps and top output"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Trees</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/tree.ts</code></li>
+      <li>Test: <code>src/scheduler/probe/tree.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>PsRow</code>, <code>TopRow</code> from <code>./parse.js</code>; <code>TreeRoot</code>, <code>TreeSample</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">/** The rows of one root's tree: the root itself, every descendant of rootPid, every member of group pgid. Each row once. */
+export function treeRows(rows: readonly PsRow[], root: TreeRoot): PsRow[];
+
+/** One TreeSample per root, in the order of `roots`.
+ *  ps null: processes 0, rssBytes 0, footprintBytes null, cpuMs null.
+ *  top null: footprintBytes null.
+ *  A tree pid with no top row, or with a null memBytes, counts as 0 bytes.
+ *  A tree that has processes, none with a non-null memBytes in top: footprintBytes null. */
+export function treeSamples(
+  roots: readonly TreeRoot[],
+  at: number,
+  ps: readonly PsRow[] | null,
+  top: readonly TopRow[] | null
+): TreeSample[];</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the failing tests in <code>tree.spec.ts</code> over this table.
+        <pre><code data-lang="ts">const row = (pid: number, ppid: number, pgid: number, rssKb: number, cpuMs: number): PsRow =>
+  ({ pid, ppid, pgid, rssKb, cpuMs });
+const ROWS = [
+  row(1, 0, 1, 64_000, 64_000),
+  row(100, 1, 100, 1_000, 1_000),      // the root
+  row(101, 100, 100, 2_000, 2_000),    // child, same group
+  row(102, 101, 102, 4_000, 4_000),    // grandchild in its own group
+  row(103, 1, 100, 8_000, 8_000),      // parent exited, still in the group
+  row(200, 1, 200, 16_000, 16_000),    // unrelated
+  row(201, 999, 201, 32_000, 32_000),  // parent not in the table
+  row(300, 301, 300, 1, 1),            // 300 and 301 are each other's parent
+  row(301, 300, 300, 1, 1)
+];
+const pids = (root: TreeRoot) => treeRows(ROWS, root).map((r) => r.pid).sort((a, b) => a - b);
+
+expect(pids({ grantId: 'g', rootPid: 100, pgid: null })).toEqual([100, 101, 102]);      // by descent
+expect(pids({ grantId: 'g', rootPid: 555, pgid: 100 })).toEqual([100, 101, 103]);       // by group, root exited
+expect(pids({ grantId: 'g', rootPid: 100, pgid: 100 })).toEqual([100, 101, 102, 103]);  // both, each once
+expect(pids({ grantId: 'g', rootPid: 555, pgid: 556 })).toEqual([]);                    // root exited, group empty
+expect(pids({ grantId: 'g', rootPid: 200, pgid: null })).toEqual([200]);                // 201, 300, 301 end the walk
+
+const TOP_ROWS: TopRow[] = [
+  { pid: 100, memBytes: 10, cpuMs: 1 },
+  { pid: 101, memBytes: 20, cpuMs: 1 },
+  { pid: 200, memBytes: 40, cpuMs: 1 }
+];
+const both = { grantId: 'a', rootPid: 100, pgid: 100 };
+const gone = { grantId: 'b', rootPid: 555, pgid: 556 };
+const child = { grantId: 'c', rootPid: 101, pgid: null };
+
+expect(treeSamples([both, gone, child], 7, ROWS, null)).toEqual([
+  { grantId: 'a', at: 7, processes: 4, rssBytes: 15_360_000, footprintBytes: null, cpuMs: 15_000 },
+  { grantId: 'b', at: 7, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: 0 },
+  { grantId: 'c', at: 7, processes: 2, rssBytes: 6_144_000, footprintBytes: null, cpuMs: 6_000 }  // 101 and 102 also counted in 'a'
+]);
+expect(treeSamples([both, gone], 7, ROWS, TOP_ROWS).map((s) => s.footprintBytes)).toEqual([30, 0]);  // 102, 103 not in top
+expect(treeSamples([both, gone], 7, null, TOP_ROWS)).toEqual([
+  { grantId: 'a', at: 7, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null },
+  { grantId: 'b', at: 7, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+]);
+expect(treeSamples([], 7, ROWS, TOP_ROWS)).toEqual([]);
+
+// an unreadable MEM cell counts as 0 while the rest is summed
+const UNREADABLE: TopRow[] = [{ pid: 100, memBytes: 10, cpuMs: 1 }, { pid: 101, memBytes: null, cpuMs: 1 }];
+expect(treeSamples([both], 7, ROWS, UNREADABLE)[0].footprintBytes).toBe(10);
+// a tree with processes and no readable cell was not measured: null, not 0
+expect(treeSamples([child], 7, ROWS, UNREADABLE)[0].footprintBytes).toBeNull();                      // 101 unreadable, 102 absent
+expect(treeSamples([{ grantId: 'd', rootPid: 201, pgid: null }], 7, ROWS, TOP_ROWS)[0].footprintBytes).toBeNull();  // 201 absent
+expect(treeSamples([both], 7, ROWS, [])[0].footprintBytes).toBeNull();
+// a readable 0B is a measurement
+expect(treeSamples([child], 7, ROWS, [{ pid: 101, memBytes: 0, cpuMs: 1 }])[0].footprintBytes).toBe(0);</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> Run them and see them fail because <code>./tree.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/tree.spec.ts</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Implement <code>treeRows</code> and <code>treeSamples</code> in <code>tree.ts</code>. Index the rows by pid once per call. A parent walk stops at the root (in the tree), or at pid 0, a pid missing from the table or a pid already visited (outside it). <code>rssBytes</code> is the tree's <code>rssKb</code> sum times 1024.</li>
+      <li id="t2-s4"><input type="checkbox"> Run the tests, the typecheck and the linter, and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/tree.spec.ts &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/probe/tree.ts src/scheduler/probe/tree.spec.ts
+git commit -m "feat(probe): build process trees and their samples"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Dependencies, <code>kernel_task</code> state and darwin <code>machine()</code></h2>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/deps.ts</code>, <code>src/scheduler/probe/kernel.ts</code>, <code>src/scheduler/probe/darwin-machine.ts</code></li>
+      <li>Test: <code>src/scheduler/probe/deps.spec.ts</code>, <code>src/scheduler/probe/kernel.spec.ts</code>, <code>src/scheduler/probe/darwin-machine.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>parseSysctl</code>, <code>parseVmStat</code> from <code>./parse.js</code>; its own copies of <code>SYSCTL</code> and <code>VM_STAT</code> from Task 1 (tests only); <code>MachineSample</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// deps.ts
+export interface ProbeDeps {
+  run: (file: string, args: readonly string[]) =&gt; Promise&lt;string&gt;;
+  now: () =&gt; number;
+  os: { loadavg(): number[]; freemem(): number };
+}
+/** execFile, utf8, timeout 5000 ms, maxBuffer 16 MiB; rejects on a non-zero exit. */
+export const defaultRun: ProbeDeps['run'];
+/** Fills each missing member: defaultRun, Date.now, node:os. */
+export function resolveDeps(deps?: Partial&lt;ProbeDeps&gt;): ProbeDeps;
+/** While a call is in flight, a call whose key is equal returns the same promise. */
+export function shareInFlight&lt;A extends unknown[], R&gt;(
+  fn: (...args: A) =&gt; Promise&lt;R&gt;,
+  key: (...args: A) =&gt; string
+): (...args: A) =&gt; Promise&lt;R&gt;;
+
+// kernel.ts
+export interface KernelState {
+  /** Both null until stored; cores null until a rate has been worked out. */
+  read(): { kernelCpuMs: number | null; kernelCores: number | null };
+  /** Always replaces the stored reading. A rate is worked out only when `at` is later than the stored
+   *  reading's and `cpuMs` is not lower; otherwise the stored rate stays as it was. */
+  store(cpuMs: number, at: number): void;
+}
+export function kernelState(): KernelState;
+
+// darwin-machine.ts — not yet shared in flight; the caller wraps it
+export function darwinMachine(deps: ProbeDeps, kernel: KernelState): () =&gt; Promise&lt;MachineSample&gt;;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing tests.
+        <pre><code data-lang="ts">// deps.spec.ts — vi.mock('node:child_process', () =&gt; ({ execFile: vi.fn() })); no process starts
+// defaultRun('ps', ['-x']): execFile was called once with 'ps', ['-x'], options containing
+//   { encoding: 'utf8', timeout: 5000 }, and a callback as its last argument.
+//   Calling that callback with (null, 'out', '') resolves the promise to 'out'.
+//   Calling it with (new Error('exit 1'), '', 'bad') rejects it.
+// resolveDeps({ now: () =&gt; 5 }).now() is 5, and its run is defaultRun.
+// shareInFlight, with fn = vi.fn returning a promise the test resolves by hand, key = String:
+//   shared(1) and shared(1) before it settles: fn called once, and both are the same promise.
+//   shared(2) meanwhile: fn called a second time.
+//   after the first settles, shared(1) calls fn again.
+//   a rejected call is shared the same way and is forgotten once it rejects.
+
+// kernel.spec.ts
+const k = kernelState();
+expect(k.read()).toEqual({ kernelCpuMs: null, kernelCores: null });
+k.store(45_842_000, 1_000);
+expect(k.read()).toEqual({ kernelCpuMs: 45_842_000, kernelCores: null });
+k.store(45_845_000, 3_000);
+expect(k.read()).toEqual({ kernelCpuMs: 45_845_000, kernelCores: 1.5 });
+expect(k.read()).toEqual({ kernelCpuMs: 45_845_000, kernelCores: 1.5 });   // nothing clears them
+k.store(45_845_000, 5_000);                                               // same CPU time, read later
+expect(k.read()).toEqual({ kernelCpuMs: 45_845_000, kernelCores: 0 });
+k.store(45_846_000, 5_000);                                               // read at the same time
+expect(k.read()).toEqual({ kernelCpuMs: 45_846_000, kernelCores: 0 });
+k.store(45_847_000, 4_000);                                               // read earlier
+expect(k.read()).toEqual({ kernelCpuMs: 45_847_000, kernelCores: 0 });
+k.store(45_840_000, 6_000);                                               // lower CPU time
+expect(k.read()).toEqual({ kernelCpuMs: 45_840_000, kernelCores: 0 });
+k.store(45_842_000, 7_000);                                               // measured against the replaced reading
+expect(k.read()).toEqual({ kernelCpuMs: 45_842_000, kernelCores: 2 });
+// in a fresh state, a second reading that does not qualify leaves the rate null:
+const k2 = kernelState();
+k2.store(100, 1_000);
+k2.store(200, 1_000);
+expect(k2.read()).toEqual({ kernelCpuMs: 200, kernelCores: null });
+
+// darwin-machine.spec.ts — a fake run that answers by file name and records (file, args);
+// now: () =&gt; 1_000; os: { loadavg: () =&gt; [9.5, 0, 0], freemem: () =&gt; 123_456 }
+// 1. Both succeed with SYSCTL and VM_STAT:
+expect(await machine()).toEqual({
+  at: 1_000, loadAvg1: 6.28, pressureLevel: 1,
+  swapUsedBytes: Math.round(5273.88 * 1024 ** 2), swapOutPages: 23_649_124,
+  compressorBytes: 5_063_426_048, freeBytes: 307_757_056,
+  kernelCpuMs: null, kernelCores: null
+});
+//    and run was called with exactly
+//    ('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level', 'vm.swapusage', 'vm.loadavg']) and ('vm_stat', []).
+// 2. Parallel: with a run whose promises the test holds open, both calls are recorded before either resolves.
+// 3. sysctl rejects: pressureLevel 1, swapUsedBytes null, loadAvg1 9.5; the vm_stat fields as in case 1.
+// 4. vm_stat rejects: freeBytes 123_456, compressorBytes null, swapOutPages null; the sysctl fields as in case 1.
+// 5. Both reject: resolves, never rejects.
+// 6. sysctl resolves 'x\ny\nz', vm_stat resolves 'nothing': the same sample as when both reject.
+// 7. After kernel.store(45_842_000, 500) and kernel.store(45_845_000, 2_500):
+//    kernelCpuMs 45_845_000 and kernelCores 1.5, on this call and the next.</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Run them and see them fail because the three modules do not exist.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/deps.spec.ts src/scheduler/probe/kernel.spec.ts src/scheduler/probe/darwin-machine.spec.ts</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Implement <code>deps.ts</code>. <code>defaultRun</code> calls <code>execFile</code> with a callback, not through <code>promisify</code>, so the mock in the test can answer it. <code>shareInFlight</code> keeps a <code>Map</code> from key to promise and deletes the entry when the promise settles either way.</li>
+      <li id="t3-s4"><input type="checkbox"> Implement <code>kernel.ts</code>. The rate is the rise in CPU milliseconds divided by the milliseconds between the two <code>at</code> values, worked out only when the new <code>at</code> is later and the new CPU time is not lower. Every <code>store</code> replaces the stored reading.</li>
+      <li id="t3-s5"><input type="checkbox"> Implement <code>darwinMachine</code>. Start both commands before awaiting either, and turn each rejection into "no reading". <code>at</code> is <code>deps.now()</code> read after both have settled. A null from a parser takes the same default as the command failing: <code>os.loadavg()[0]</code> for the load, <code>os.freemem()</code> for free bytes.</li>
+      <li id="t3-s6"><input type="checkbox"> Run the unit's tests, the typecheck and the linter, and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t3-s7"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/probe/deps.ts src/scheduler/probe/deps.spec.ts src/scheduler/probe/kernel.ts src/scheduler/probe/kernel.spec.ts src/scheduler/probe/darwin-machine.ts src/scheduler/probe/darwin-machine.spec.ts
+git commit -m "feat(probe): darwin machine sample with injected commands"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: darwin <code>trees()</code> and the darwin probe</h2>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/darwin.ts</code></li>
+      <li>Test: <code>src/scheduler/probe/darwin.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>parsePs</code>, <code>parseTop</code> (Task 1); <code>treeSamples</code> (Task 2); <code>ProbeDeps</code>, <code>shareInFlight</code>, <code>kernelState</code>, <code>darwinMachine</code> (Task 3); its own copies of <code>PS</code>, <code>TOP</code>, <code>SYSCTL</code> and <code>VM_STAT</code> from Task 1 (tests only); <code>Probe</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">/** One kernelState per probe. machine and trees are each shared in flight. */
+export function darwinProbe(deps: ProbeDeps): Probe;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing tests in <code>darwin.spec.ts</code>. The fake <code>run</code> answers by file name and records its calls; the clock is a variable the test sets (<code>let t = 1_000; now: () =&gt; t</code>).
+        <pre><code data-lang="ts">const root = { grantId: 'g1', rootPid: 58939, pgid: 58939 };
+const TOP2 = TOP.replace('12:44:02', '12:44:05');
+
+// 1. Without footprint: run called once, with ('ps', ['-axo', 'pid=,ppid=,pgid=,rss=,time=']).
+expect(await probe.trees([root], { footprint: false })).toEqual([
+  { grantId: 'g1', at: 1_000, processes: 3, rssBytes: 51_101_696, footprintBytes: null, cpuMs: 338_930 }
+]);
+// 2. With footprint: run also called with ('top', ['-l', '1', '-stats', 'pid,mem,time']);
+//    both calls are recorded before either resolves; footprintBytes is 242_221_056.
+// 3. ps rejects, top succeeds, footprint true:
+//    [{ grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }],
+//    and the next machine() has kernelCpuMs 45_842_000.
+// 4. top rejects, ps succeeds, footprint true: footprintBytes null, the other fields as in case 1.
+// 5. top resolves 'Processes: 1 total\n' (no PID line): the same as case 4.
+// 6. trees([], { footprint: false }) resolves [] and run was never called.
+// 7. trees([], { footprint: true }) resolves [], run was called once, with 'top',
+//    and the next machine() has kernelCpuMs 45_842_000.
+// 8. The kernel_task readings, through machine():
+//    before any trees call:                              kernelCpuMs null,       kernelCores null
+//    after trees([root], { footprint: false }):          both still null
+//    t = 1_000, trees([root], { footprint: true }), TOP: kernelCpuMs 45_842_000, kernelCores null
+//    t = 3_000, the same call with TOP2:                 kernelCpuMs 45_845_000, kernelCores 1.5
+//    t = 9_000, the same call with top rejecting:        unchanged, on this machine() and the next
+//    a top table with no pid 0 row:                      unchanged
+//    a pid 0 row whose TIME cell is '--':                unchanged
+//    in a fresh probe, t = 1_000, TOP with pid 0's MEM cell 'N/A': kernelCpuMs 45_842_000
+// 8a. TOP with 58958's MEM cell 'N/A': footprintBytes is 40_894_464 (25M + 14M).
+//     TOP with the 58939, 58958 and 58959 rows removed: footprintBytes null, the other fields as in case 1.
+// 9. Sharing: two trees([root], { footprint: true }) calls made before run resolves run ps once and top once;
+//    a third with footprint false runs ps again; two machine() calls run sysctl once and vm_stat once.
+// 10. A second call made with an equal but different roots array is shared too.
+// 11. Every call resolves when run rejects for every command.</code></pre>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run them and see them fail because <code>./darwin.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/darwin.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>darwinProbe</code> in <code>darwin.ts</code>.
+        <ul>
+          <li><code>ps</code> runs when there is at least one root. <code>top</code> runs when <code>footprint</code> is true. Start every command before awaiting any; a rejection becomes a null table.</li>
+          <li><code>at</code> is <code>deps.now()</code> read after the commands have settled. When the <code>top</code> table has a pid 0 row with a CPU time, call <code>kernel.store(cpuMs, at)</code>.</li>
+          <li>The result is <code>treeSamples(roots, at, ps, footprint ? top : null)</code>.</li>
+          <li>The sharing key for <code>trees</code> is <code>JSON.stringify</code> of each root's <code>grantId</code>, <code>rootPid</code> and <code>pgid</code>, in order, with <code>footprint</code>.</li>
+        </ul>
+      </li>
+      <li id="t4-s4"><input type="checkbox"> Run the unit's tests, the typecheck and the linter, and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/probe/darwin.ts src/scheduler/probe/darwin.spec.ts
+git commit -m "feat(probe): darwin tree samples and kernel_task readings"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Fallback probe and <code>createProbe</code></h2>
+    <p>Delivers row real-S4.</p>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/fallback.ts</code></li>
+      <li>Modify: <code>src/scheduler/probe/index.ts</code> (the stub written by <code>contracts</code>; replace its body, keep its exported name)</li>
+      <li>Test: <code>src/scheduler/probe/fallback.spec.ts</code>, <code>src/scheduler/probe/index.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>parsePs</code> (Task 1); <code>treeSamples</code> (Task 2); <code>ProbeDeps</code>, <code>resolveDeps</code>, <code>shareInFlight</code> (Task 3); <code>darwinProbe</code> (Task 4); its own copy of <code>PS</code> from Task 1 (tests only).</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// fallback.ts
+export function fallbackProbe(deps: ProbeDeps): Probe;
+
+// index.ts
+export type { ProbeDeps } from './deps.js';
+/** platform defaults to process.platform. */
+export function createProbe(platform?: NodeJS.Platform, deps?: Partial&lt;ProbeDeps&gt;): Probe;</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing tests. Fakes as in Task 4: <code>now: () =&gt; 1_000</code>, <code>os: { loadavg: () =&gt; [9.5, 0, 0], freemem: () =&gt; 123_456 }</code>.
+        <pre><code data-lang="ts">// fallback.spec.ts
+expect(await probe.machine()).toEqual({
+  at: 1_000, loadAvg1: 9.5, pressureLevel: 1, swapUsedBytes: null, swapOutPages: null,
+  compressorBytes: null, freeBytes: 123_456, kernelCpuMs: null, kernelCores: null
+});
+// machine() never calls run.
+// trees([root], { footprint: false }) with PS: run called once, with ('ps', ['-eo', 'pid=,ppid=,pgid=,rss=,time=']);
+//   [{ grantId: 'g1', at: 1_000, processes: 3, rssBytes: 51_101_696, footprintBytes: null, cpuMs: 338_930 }]
+// trees([root], { footprint: true }): the same result, footprintBytes null, and run was never called with 'top'.
+// ps rejects: [{ grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }]
+// trees([], { footprint: true }) and trees([], { footprint: false }) resolve [] and never call run.
+// Two equal trees calls made before run resolves run ps once.
+
+// index.spec.ts — every createProbe call passes fakes for all three deps
+// createProbe('darwin', deps).trees([root], { footprint: false }) calls run with 'ps' and '-axo'.
+// createProbe('linux', deps).trees([root], { footprint: false }) calls run with 'ps' and '-eo'.
+// createProbe('win32', deps).machine() resolves with loadAvg1 9.5 and never calls run.
+// createProbe('darwin', deps).machine() calls run with 'sysctl' and with 'vm_stat'.
+// createProbe(undefined, deps) behaves as createProbe(process.platform, deps):
+//   its trees call uses '-axo' when process.platform is 'darwin' and '-eo' otherwise.
+// typeof createProbe() is 'object', and constructing it calls nothing.</code></pre>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Run them and see them fail: <code>./fallback.js</code> does not exist and the stub <code>createProbe</code> does not sample.
+        <pre><code data-lang="sh">npx vitest run src/scheduler/probe/fallback.spec.ts src/scheduler/probe/index.spec.ts</code></pre>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Implement <code>fallbackProbe</code> in <code>fallback.ts</code>. <code>ps</code> runs only when there is at least one root; the result is <code>treeSamples(roots, at, ps, null)</code>. Both methods are shared in flight, with the same <code>trees</code> key as the darwin probe.</li>
+      <li id="t5-s4"><input type="checkbox"> Replace the stub body of <code>createProbe</code> in <code>index.ts</code>: resolve the deps, return <code>darwinProbe</code> when the platform is <code>'darwin'</code> and <code>fallbackProbe</code> otherwise. Leave nothing of the stub behind.</li>
+      <li id="t5-s5"><input type="checkbox"> Run the whole suite, the typecheck, the linter and the build, and see them pass.
+        <pre><code data-lang="sh">npm test &amp;&amp; npm run typecheck &amp;&amp; npm run lint &amp;&amp; npm run build</code></pre>
+      </li>
+      <li id="t5-s6"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/scheduler/probe/fallback.ts src/scheduler/probe/fallback.spec.ts src/scheduler/probe/index.ts src/scheduler/probe/index.spec.ts
+git commit -m "feat(probe): createProbe with a fallback for other platforms"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>
