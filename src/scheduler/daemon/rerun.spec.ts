@@ -226,12 +226,13 @@ describe('the stall rule', () => {
     const a = h.client();
     a.hello();
     const ra = a.enqueue();
+    const rb = a.enqueue();
     a.want(ra, 0);
     expect(a.grants()).toHaveLength(1);
     allow = false;
-    await h.advance(STALL_MS - 1000);
-    const rb = a.enqueue();
+    // Every step until the release has a candidate, so only a grant can clear the note.
     a.want(rb, 0);
+    await h.advance(STALL_MS - 1000);
     // The machine is first seen empty with the second want waiting at this release.
     a.send({
       type: 'release',
