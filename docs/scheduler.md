@@ -2,7 +2,7 @@
 
 ## What it does
 
-chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: it admits one unit at a time, waits for the machine to settle, and holds work back while memory, swap, kernel CPU or load show pressure. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
+chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: it admits one unit at a time, waits for the machine to settle, and holds work back while memory, swap, kernel CPU or load show pressure. When nothing is running, the first unit in the queue starts at once, whatever the machine shows, so load from outside chreode cannot stall the queue. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
 ## Commands
 
@@ -14,7 +14,7 @@ Run the steps your changes need for a sign-off:
 npx chreode signoff
 ```
 
-Run the steps your changes need without pushing; it writes a note on HEAD and never merges, pushes or calls GitHub:
+Run the steps your changes need without pushing; on success it writes a note on HEAD and never merges, pushes or calls GitHub:
 
 ```sh
 npx chreode check --base main
@@ -110,7 +110,7 @@ npx chreode install
 
 `install` runs three parts in order, and a part that fails does not stop the later ones. `--dry-run` goes to all three; `--no-protect` skips the last. None of them commits or stages a file, and none contacts the scheduler.
 
-**`wrap-scripts`** rewrites the scripts of `package.json` so that a script running a mediated program goes through the queue. A wrapped script is `chreode run --label <script name> --` followed by the script's body, unchanged:
+**`wrap-scripts`** rewrites the scripts of `package.json` so that a script running a mediated program goes through the queue. A wrapped script is `chreode run --label <script name> --` followed by the script's body, unchanged. Only a `match` of one word is wrapped; an entry such as `npm run build` is left to the hook. For a repo whose `mediate` lists only `tsc`:
 
 ```json
 {
@@ -163,15 +163,15 @@ A command the hook cannot analyse is refused too, as is `eval`, or `bash -c` wit
 
 ## CI
 
-With `CI` set to anything but an empty string, `false` or `0`, a wrapped script runs its command directly, in its own process: no scheduler is started or contacted and no job is left behind. chreode must be installed wherever a wrapped script runs, because the wrapped script starts with `chreode run`.
+With `CI` set to anything but an empty string, `false` or `0`, and `CHREODE_SCHEDULER_DIR` not set, a wrapped script runs its command directly, in its own process: no scheduler is started or contacted and no job is left behind. chreode must be installed wherever a wrapped script runs, because the wrapped script starts with `chreode run`.
 
 ## What is not mediated
 
 The hook breaks a habit; it does not defeat an adversary. Stated plainly:
 
 - Routes the hook cannot see stay open, such as a script file that runs a test runner. They are caught by the gate where a gate exists.
-- A compound script is not wrapped, and neither is a lifecycle script (`preinstall`, `postinstall`, `prepare`, `prepublishOnly` and the rest that npm runs by itself). Their mediated programs run unqueued unless the hook refuses them.
-- A wrapped script runs as a job, with no stdin and no terminal, so a program used interactively or in watch mode should not be listed in `mediate`.
+- A compound script is not wrapped, and neither is a lifecycle script (`preinstall`, `postinstall`, `prepare`, `prepublishOnly` and the rest that npm runs by itself). Their mediated programs run unqueued, unless the program is a test runner whose config has the gate.
+- A wrapped script that a person or an agent runs is a job, with no stdin and no terminal, so a program used interactively or in watch mode should not be listed in `mediate`. Run as a signoff step, a wrapped script runs in place inside the step.
 - The hook is for Claude Code's Bash tool. Other tools get the wrapped scripts and the gate, and nothing else.
 - Without `node_modules` the hook command fails, which Claude Code treats as a non-blocking error: nothing is refused until dependencies are installed.
 
@@ -216,7 +216,7 @@ npx chreode scheduler replay --policy fit-fifo --params ./candidate.json --since
 
 ## Where things live
 
-Everything is under `~/.chreode/scheduler`, or the directory in `CHREODE_SCHEDULER_DIR`:
+Everything is under `~/.chreode/scheduler`, or, for test isolation only, the directory in `CHREODE_SCHEDULER_DIR`:
 
 | Path          | Holds                                                 |
 | ------------- | ----------------------------------------------------- |
@@ -229,7 +229,7 @@ Everything is under `~/.chreode/scheduler`, or the directory in `CHREODE_SCHEDUL
 
 The leadership lock is `$TMPDIR/chreode-signoff.lock`, or `leader.lock` in the scheduler directory when `CHREODE_SCHEDULER_DIR` is set.
 
-Only the scheduler writes the log, and chreode never rewrites or deletes its files. While anything is running or waiting, it writes a sample record every two seconds, so the log grows for as long as work does and not at all while the machine is idle; clear old days by hand when you want the space. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
+Only the scheduler writes the log, and chreode never rewrites or deletes its files. While anything is running or waiting, it writes a sample record every two seconds, so the log grows for as long as work does and not at all while the machine is idle. The scheduler's estimates come from the last 30 days of the log. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
 
 ## When it goes wrong
 
@@ -237,4 +237,4 @@ Only the scheduler writes the log, and chreode never rewrites or deletes its fil
 - **Bypass it.** `CHREODE_NO_SCHEDULER=1` sends every session straight to serial running and makes the gate return at once.
 - **Restart it.** `npx chreode scheduler stop` sends SIGTERM to a running scheduler, or prints `[chreode] no scheduler is running`. Running units are not touched; their sessions carry on without it. The next command starts a fresh one, which reads `policy.json` again.
 - **A lost job.** When a job's runner is gone and left no final state, watching it prints `[chreode] job <id> was lost: its runner is gone. Its output so far is above.` and exits 1. Submit the work again.
-- **A stuck queue.** When nothing is running and the head of the queue has waited 30 seconds without being admitted, the scheduler admits it itself and logs it as forced, so load from outside chreode cannot stall the queue for good.
+- **A stuck queue.** When nothing has been running and work has waited 30 seconds without an admission, the scheduler admits the first waiting unit itself and logs it as forced.
