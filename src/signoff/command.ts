@@ -7,7 +7,7 @@ export interface CommandDeps {
   env: NodeJS.ProcessEnv;
 }
 
-export const signoffCommand: CommandFn<SignoffFlags, CommandDeps> = (flags, _ctx, deps) =>
+export const signoffCommand: CommandFn<SignoffFlags, CommandDeps> = async (flags, _ctx, deps) =>
   runSignoff(
     repoConfigLoader(flags.config),
     resolveSignoffOptions(flags, deps?.env ?? process.env)

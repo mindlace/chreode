@@ -80,6 +80,21 @@ vi.mock('./signoff/command.js', () => ({ signoffCommand: recordAs('signoff') }))
 vi.mock('./check/index.js', () => ({ checkCommand: recordAs('check') }));
 vi.mock('./run-command/index.js', () => ({ runCommand: recordAs('run') }));
 vi.mock('./status/index.js', () => ({ statusCommand: recordAs('status') }));
+// Tripwires: if the mocks above stop reaching `main`, fail rather than run a real signoff.
+vi.mock('./signoff/run.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./signoff/run.js')>()),
+  runSignoff: () => {
+    throw new Error('test reached real runSignoff');
+  },
+  runSignoffReport: () => {
+    throw new Error('test reached real runSignoffReport');
+  }
+}));
+vi.mock('./config/repo.js', () => ({
+  repoConfigLoader: () => {
+    throw new Error('test reached real repoConfigLoader');
+  }
+}));
 
 function linkToCli(): string {
   const link = join(mkdtempSync(join(tmpdir(), 'chreode-bin-')), 'chreode.ts');
@@ -370,7 +385,12 @@ describe('main', () => {
     onWait: () => {},
     onStep: () => {}
   };
-  const env = { CHREODE_FULL: '1' };
+  const env = {
+    CHREODE_FULL: '1',
+    CHREODE_NO_MERGE: '1',
+    CHREODE_NO_PUSH: '1',
+    CHREODE_NO_SCHEDULER: '1'
+  };
   const argv = (...words: string[]) => ['node', 'chreode', ...words];
 
   beforeEach(() => {
