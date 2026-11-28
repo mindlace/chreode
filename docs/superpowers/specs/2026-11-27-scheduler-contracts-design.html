@@ -411,6 +411,7 @@ export interface SchedulerStatus {
         <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
         <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
         <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+        <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
         <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
         <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
         <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
@@ -571,7 +572,8 @@ export function readLog(dir: string, opts?: { since?: number }): Iterable&lt;Log
         <li>The log is JSON lines, one file per UTC day named <code>YYYY-MM-DD.jsonl</code> under the log directory in S11.</li>
         <li>Only the scheduler writes it. A client in serial fallback writes nothing.</li>
         <li>A grant's <code>waitMs</code> runs from the unit's <code>want</code> to its grant.</li>
-        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A <code>cancel</code> record is written for each request removed by a <code>cancel</code> message, with cause <code>client</code>, and for each unfinished request removed because its connection closed, with cause <code>disconnect</code>.</li>
+        <li>A request is finished when the unit with its highest index has been released and it has neither a pending want nor a grant. A finished request removed because its connection closed leaves no record.</li>
         <li><code>scheduler-start</code> records the parameters as read from <code>policy.json</code>, before the policy's defaults fill the gaps.</li>
         <li>A <code>decision</code> record holds the complete policy input, so any policy can be run against it later.</li>
         <li><code>readLog</code> skips a line that does not parse, and yields records in file order.</li>
