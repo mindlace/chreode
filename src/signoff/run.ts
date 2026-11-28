@@ -320,7 +320,7 @@ export async function runSignoffReport(
   const allowedStderr = results.filter((r) => r.outcome === 'allowed-stderr').map((r) => r.label);
 
   // 6. Flakes: after the steps, passed or failed, so a flake is charged to the run that saw
-  //    it. Network, not machine load: the lock is already released.
+  //    it. Network, not machine load: the session is already closed.
   let escalated = false;
   if (config.flakes !== null) {
     const outcome = runFlakePhase({
