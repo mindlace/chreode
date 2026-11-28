@@ -1,21 +1,12 @@
-import type { MediatedCommand } from '../config/types.js';
-import type { analyseScript } from '../hook/index.js';
 import type {
   CommandFn,
   HookInstallFlags,
   HookPlan,
   InstallFlags,
-  WrapPlan,
   WrapScriptsFlags
 } from '../scheduler/contract/index.js';
 
-export function planWrap(
-  _scripts: Readonly<Record<string, unknown>>,
-  _mediate: readonly MediatedCommand[],
-  _analyse: typeof analyseScript
-): WrapPlan {
-  throw new Error('not implemented: planWrap');
-}
+export { planWrap } from './plan-wrap.js';
 
 export function planHookInstall(_settings: Readonly<Record<string, unknown>>): HookPlan {
   throw new Error('not implemented: planHookInstall');
