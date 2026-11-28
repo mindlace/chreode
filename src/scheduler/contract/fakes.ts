@@ -1,5 +1,8 @@
+import { JobRefused } from './index.js';
 import type {
   History,
+  JobRecord,
+  JobsApi,
   LogRecord,
   LogWriter,
   MachineSample,
@@ -153,4 +156,104 @@ export function fakeSession(opts: FakeSessionOptions = {}): FakeSession {
     }
   };
   return session;
+}
+
+const isActive = (job: JobRecord): boolean => job.state === 'queued' || job.state === 'running';
+
+/** An in-memory job store: a signoff or check joins or blocks as S14 says; `finish` ends a job. */
+export function memoryJobs(
+  opts: { failSubmit?: Error } = {}
+): JobsApi & { finish(id: string, patch: Partial<JobRecord>): void } {
+  const records: JobRecord[] = [];
+  const watchers = new Map<string, ((record: JobRecord) => void)[]>();
+
+  const find = (id: string): JobRecord => {
+    const record = records.find((r) => r.id === id);
+    if (record === undefined) throw new Error(`no such job: ${id}`);
+    return record;
+  };
+  const copy = (record: JobRecord): JobRecord => structuredClone(record);
+  const settle = (record: JobRecord): void => {
+    const waiting = watchers.get(record.id) ?? [];
+    watchers.delete(record.id);
+    for (const resolve of waiting) resolve(copy(record));
+  };
+
+  return {
+    submitJob: (spec) => {
+      if (opts.failSubmit !== undefined) return Promise.reject(opts.failSubmit);
+      if (spec.kind !== 'run') {
+        const active = records.find((r) => r.kind !== 'run' && r.cwd === spec.cwd && isActive(r));
+        if (active !== undefined) {
+          const same =
+            active.kind === spec.kind &&
+            active.head === spec.head &&
+            active.argv.length === spec.argv.length &&
+            active.argv.every((arg, i) => arg === spec.argv[i]);
+          if (same) return Promise.resolve({ job: copy(active), joined: true });
+          return Promise.reject(
+            new JobRefused(`job ${active.id} (${active.kind}) is already active in ${spec.cwd}`)
+          );
+        }
+      }
+      const record: JobRecord = {
+        id: String(records.length + 1).padStart(8, '0'),
+        kind: spec.kind,
+        cwd: spec.cwd,
+        argv: [...spec.argv],
+        head: spec.head,
+        state: 'running',
+        createdAt: 0,
+        startedAt: 0,
+        finishedAt: null,
+        exitCode: null,
+        runnerPid: null,
+        waitingFor: null,
+        steps: []
+      };
+      records.push(record);
+      return Promise.resolve({ job: copy(record), joined: false });
+    },
+    watchJob: (id, watchOpts) => {
+      let record: JobRecord;
+      try {
+        record = find(id);
+      } catch (err) {
+        return Promise.reject(err as Error);
+      }
+      if (watchOpts.waitMs !== null || !isActive(record)) return Promise.resolve(copy(record));
+      return new Promise((resolve) => {
+        watchers.set(id, [...(watchers.get(id) ?? []), resolve]);
+      });
+    },
+    cancelJob: (id) => {
+      let record: JobRecord;
+      try {
+        record = find(id);
+      } catch (err) {
+        return Promise.reject(err as Error);
+      }
+      if (isActive(record)) {
+        record.state = 'cancelled';
+        record.exitCode = 130;
+        record.finishedAt = 0;
+        settle(record);
+      }
+      return Promise.resolve(copy(record));
+    },
+    readJob: (id) => {
+      const record = records.find((r) => r.id === id);
+      return record === undefined ? null : copy(record);
+    },
+    listJobs: (listOpts) =>
+      records
+        .filter((r) => listOpts?.cwd === undefined || r.cwd === listOpts.cwd)
+        .filter((r) => listOpts?.active !== true || isActive(r))
+        .map(copy),
+    finish: (id, patch) => {
+      const record = find(id);
+      Object.assign(record, patch);
+      settle(record);
+    }
+  };
 }

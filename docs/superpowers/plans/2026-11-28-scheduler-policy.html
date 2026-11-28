@@ -1,0 +1,623 @@
+<article>
+  <header>
+    <h1>Scheduler policy (fit-fifo) Implementation Plan</h1>
+    <p>Implements the scheduler policy spec: <code>getPolicy</code> and the built-in <code>fit-fifo</code> policy.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> Replace the <code>getPolicy</code> stub with a registry holding one pure admission policy, <code>fit-fifo</code>, version 1.</p>
+    <p><strong>Architecture:</strong> Four small modules under <code>src/scheduler/policy/</code>: parameters and their defaults, the brake signals, the nine-step decision, and the registry. Each is a pure function of its arguments; nothing reads a clock, file or process. The S3, S1, S2, S4 and S13 types are imported from <code>src/scheduler/contract/index.js</code>, which the <code>contracts</code> unit lands before this plan runs.</p>
+    <p><strong>Tech Stack:</strong> TypeScript, Node 22.12 or later, ESM (relative imports end in <code>.js</code>), Vitest with <code>expect.requireAssertions</code>, spec files beside their sources.</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-policy-design.html</code>, sections <code>sec-params</code>, <code>sec-brakes</code>, <code>sec-algorithm</code>, <code>sec-registry</code>, <code>sec-tests</code>. Read it from the package worktree <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>, not from this branch.</p>
+    <table id="tbl-files">
+      <caption>Files this plan writes</caption>
+      <thead><tr><th scope="col">File</th><th scope="col">Responsibility</th><th scope="col">Task</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>src/scheduler/policy/params.ts</code></th><td>The eight defaults, resolving <code>input.params</code> against them, the ceiling.</td><td>1</td></tr>
+        <tr><th scope="row"><code>src/scheduler/policy/brakes.ts</code></th><td>Which of the four brake signals are raised.</td><td>1</td></tr>
+        <tr><th scope="row"><code>src/scheduler/policy/fit-fifo.ts</code></th><td>The <code>fit-fifo</code> policy object and its <code>decide</code>.</td><td>2</td></tr>
+        <tr><th scope="row"><code>src/scheduler/policy/index.ts</code></th><td>The registry map and <code>getPolicy</code>. Exists as a stub from <code>contracts</code>.</td><td>3</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>The write set is <code>src/scheduler/policy/**</code> and nothing else. A change needed in any other file is reported, not made.</li>
+      <li>The three tasks are one lane: task 2 imports task 1, task 3 imports task 2.</li>
+      <li>Verification commands for every task: <code>npx vitest run src/scheduler/policy</code>, <code>npm run typecheck</code>, <code>npm run lint</code>.</li>
+    </ul>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>Copied word for word from the spec: its global constraints, then its interface table and row sections.</p>
+    <section id="sec-design-constraints">
+      <h3>Global constraints</h3>
+      <ul>
+        <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+        <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+        <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+        <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+        <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+        <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+        <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+        <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+        <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+        <li>The scheduler enforces these invariants whatever the policy returns:
+          <ul>
+            <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+            <li>Two units with a common <code>holds</code> entry never run together.</li>
+            <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+            <li>One request has at most one grant at a time.</li>
+            <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+            <li>The empty-machine rule in S11 keeps the queue moving.</li>
+          </ul>
+        </li>
+        <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+        <li>The scheduler never kills, signals or slows a unit.</li>
+        <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+        <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+      </ul>
+    </section>
+    <section id="sec-interfaces">
+      <h3>Interface table</h3>
+      <table id="tbl-interfaces">
+        <caption>Interface table</caption>
+        <thead>
+          <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">S3</th><td>policy</td><td>model commitment</td><td>The pure function that chooses the next unit to admit.</td><td><a href="#sec-if-s3">S3</a></td></tr>
+          <tr><th scope="row">S1</th><td>contracts</td><td>decomposition choice</td><td>What a unit and a request are, and how a unit is keyed.</td><td><a href="#sec-if-s1">S1</a></td></tr>
+          <tr><th scope="row">S2</th><td>daemon</td><td>decomposition choice</td><td>Messages between a client and the scheduler over a socket.</td><td><a href="#sec-if-s2">S2</a></td></tr>
+          <tr><th scope="row">S4</th><td>probe</td><td>model commitment</td><td>Machine pressure and per-unit footprint samples.</td><td><a href="#sec-if-s4">S4</a></td></tr>
+          <tr><th scope="row">S13</th><td>log</td><td>decomposition choice</td><td>Estimates of a unit's size and duration from history.</td><td><a href="#sec-if-s13">S13</a></td></tr>
+        </tbody>
+      </table>
+
+      <section id="sec-if-s3">
+        <h4>S3 Policy</h4>
+        <pre><code data-lang="ts">export interface MachineInfo {
+  platform: NodeJS.Platform;
+  cores: number;
+  totalMemBytes: number;
+}
+
+export interface RunningUnit {
+  grantId: string;
+  unit: UnitSpec;
+  origin: Origin;
+  grantedAt: number;
+  exclusive: boolean;
+  estimate: UnitEstimate | null;
+  tree: TreeSample | null;
+}
+
+export interface WaitingUnit {
+  id: string;
+  unit: UnitSpec;
+  origin: Origin;
+  enqueuedAt: number;
+  wantedAt: number;
+  estimate: UnitEstimate | null;
+}
+
+export interface PolicyInput {
+  now: number;
+  machine: MachineInfo;
+  sample: MachineSample | null;
+  previousSample: MachineSample | null;
+  running: RunningUnit[];
+  waiting: WaitingUnit[];
+  lastAdmissionAt: number | null;
+  params: Record&lt;string, number&gt;;
+}
+
+export interface PolicyDecision {
+  admit: string | null;
+  braked: string[];
+  reasons: Record&lt;string, WaitReason&gt;;
+  recheckInMs: number;
+}
+
+export interface Policy {
+  name: string;
+  version: number;
+  defaults: Record&lt;string, number&gt;;
+  decide(input: PolicyInput): PolicyDecision;
+}
+
+export function getPolicy(name: string): Policy;</code></pre>
+        <dl>
+          <dt><code>waiting</code></dt><dd>Units whose client has sent <code>want</code>, in arrival order of their requests. Units the scheduler's own invariants forbid right now are left out.</dd>
+          <dt><code>admit</code></dt><dd>The <code>id</code> of one waiting unit, or null.</dd>
+          <dt><code>braked</code></dt><dd>The names of the signals that stopped admission, empty when none did.</dd>
+          <dt><code>reasons</code></dt><dd>Why each waiting unit that was not admitted is waiting, keyed by its <code>id</code>.</dd>
+          <dt><code>recheckInMs</code></dt><dd>How long the scheduler may wait before calling <code>decide</code> again when nothing else happens.</dd>
+          <dt><code>params</code></dt><dd>The policy's <code>defaults</code> overlaid with the machine's <code>policy.json</code> (S11).</dd>
+        </dl>
+        <ul>
+          <li><code>decide</code> is pure: the same input gives the same decision. It reads no clock, file or process.</li>
+          <li>A policy admits at most one unit per call.</li>
+          <li><code>getPolicy</code> throws for an unknown name. The built-in name is <code>fit-fifo</code>.</li>
+          <li>The scheduler, not the policy, enforces the invariants listed under <a href="#sec-global-constraints">Global constraints</a>.</li>
+        </ul>
+      </section>
+
+      <section id="sec-if-s1">
+        <h4>S1 Units and requests</h4>
+        <pre><code data-lang="ts">export type Origin = 'signoff' | 'check' | 'run' | 'direct' | 'burn-in';
+
+export interface UnitKey {
+  repo: string;
+  label: string;
+  variant: string;
+}
+
+export interface UnitSpec {
+  key: UnitKey;
+  cwd: string;
+  command: string;
+  holds: string[];
+}
+
+export interface RequestSpec {
+  requestId: string;
+  origin: Origin;
+  jobId: string | null;
+  units: UnitSpec[];
+}
+
+export function repoId(exec: Exec): string;
+export function variantOf(argv: readonly string[]): string;</code></pre>
+        <dl>
+          <dt><code>repo</code></dt><dd>The same for every worktree of one repository: <code>owner/name</code> from the <code>origin</code> remote, or the main checkout's directory name when there is no remote.</dd>
+          <dt><code>label</code></dt><dd>The step label for a planned step; <code>afterMerge</code> and <code>burn-in</code> for those; the gate's label for a direct run; the <code>--label</code> of <code>chreode run</code>.</dd>
+          <dt><code>variant</code></dt><dd>Empty for a planned step. For <code>run</code> and <code>direct</code> units, the first 12 hex characters of the SHA-1 of the arguments joined by NUL.</dd>
+          <dt><code>command</code></dt><dd>For display in <code>status</code> and the log only. The scheduler never executes it.</dd>
+          <dt><code>holds</code></dt><dd>Names of machine-wide exclusive resources, compared as plain strings.</dd>
+          <dt><code>jobId</code></dt><dd>The job this request serves. Null for a direct run through the gate.</dd>
+        </dl>
+        <ul>
+          <li>The key is used only to look up history. It never decides whether a unit is scheduled.</li>
+          <li>A <code>requestId</code> is a random UUID chosen by the client.</li>
+          <li>A request has at least one unit.</li>
+          <li><code>repoId</code> and <code>variantOf</code> are implemented by <code>contracts</code>, not stubbed.</li>
+        </ul>
+      </section>
+
+      <section id="sec-if-s2">
+        <h4>S2 Wire protocol</h4>
+        <pre><code data-lang="ts">export const PROTOCOL = 1;
+
+export type ClientMessage =
+  | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+  | { type: 'enqueue'; request: RequestSpec }
+  | { type: 'want'; requestId: string; unitIndex: number; attempt: number; exclusive: boolean; holderPid: number | null }
+  | { type: 'started'; grantId: string; rootPid: number; pgid: number | null }
+  | { type: 'release'; grantId: string; outcome: UnitOutcome }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'status' };
+
+export type SchedulerMessage =
+  | { type: 'welcome'; protocol: number; chreodeVersion: string; schedulerPid: number }
+  | { type: 'retiring' }
+  | { type: 'queued'; requestId: string; ahead: number; reason: WaitReason }
+  | { type: 'grant'; grantId: string; requestId: string; unitIndex: number; attempt: number; telemetryPath: string }
+  | { type: 'released'; grantId: string; coRan: boolean }
+  | { type: 'status'; status: SchedulerStatus }
+  | { type: 'error'; code: 'bad-message' | 'unknown-request' | 'unknown-grant' | 'protocol'; message: string };
+
+export interface UnitOutcome {
+  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export type WaitReason =
+  | { kind: 'ahead'; units: number }
+  | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'ceiling'; running: number; max: number }
+  | { kind: 'holds'; resource: string; heldBy: UnitKey }
+  | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
+  | { kind: 'brake'; signals: string[] }
+  | { kind: 'settling'; ms: number };
+
+export interface SchedulerStatus {
+  schedulerPid: number;
+  chreodeVersion: string;
+  policy: string;
+  braked: string[];
+  sample: MachineSample | null;
+  running: { grantId: string; unit: UnitSpec; origin: Origin; jobId: string | null; grantedAt: number; footprintBytes: number | null }[];
+  waiting: { requestId: string; unit: UnitSpec; origin: Origin; jobId: string | null; enqueuedAt: number; reason: WaitReason }[];
+}</code></pre>
+        <dl>
+          <dt><code>want</code></dt><dd>The client is ready to run unit <code>unitIndex</code> of its request.</dd>
+          <dt><code>attempt</code></dt><dd>1 for the first run of a unit, 2 for the rerun alone.</dd>
+          <dt><code>exclusive</code></dt><dd>Admit this unit only when nothing else is running, and admit nothing else until it is released.</dd>
+          <dt><code>holderPid</code></dt><dd>Set by the gate. The grant then belongs to that process, not to the connection.</dd>
+          <dt><code>started</code></dt><dd>Tells the scheduler which process tree to sample for this grant. A later <code>started</code> for the same grant replaces the tree.</dd>
+          <dt><code>coRan</code></dt><dd>True when any other grant overlapped this one in time.</dd>
+          <dt><code>exited</code></dt><dd>The outcome of a gate-held grant whose holder process ended; its exit code is not known.</dd>
+          <dt><code>abandoned</code></dt><dd>The outcome the scheduler records when a client's connection drops while it holds a grant.</dd>
+        </dl>
+        <ul>
+          <li>The transport is a Unix domain socket carrying one JSON object per line.</li>
+          <li>The first message on a connection is <code>hello</code>, answered by <code>welcome</code> or <code>retiring</code>.</li>
+          <li>A scheduler whose <code>PROTOCOL</code> is lower than the client's answers <code>retiring</code> and follows the retirement rules in S11.</li>
+          <li>A scheduler accepts every client protocol from 1 up to its own.</li>
+          <li>A request's place in arrival order is fixed when <code>enqueue</code> arrives.</li>
+          <li>A client sends <code>want</code> for one unit of a request at a time, in ascending order of index, and only after the previous unit's <code>released</code>.</li>
+          <li>The first <code>want</code> of a request may name any index. A client that enqueues its request again after losing its connection carries on where it was.</li>
+          <li>Every <code>want</code> is answered by <code>grant</code>, possibly after one or more <code>queued</code> messages. A <code>queued</code> message is sent when the reason changes.</li>
+          <li>A <code>want</code> with <code>attempt</code> 2 does not wait behind other requests: it is admitted as soon as the running set is empty.</li>
+          <li>When a connection closes, the scheduler removes its requests and releases its grants as <code>abandoned</code>, except grants with a <code>holderPid</code>.</li>
+          <li>A request stays known to the scheduler until a <code>cancel</code> message or the close of its connection removes it. Releasing a unit, the last one included, does not remove it, so the client can still send the <code>want</code> that reruns that unit.</li>
+          <li>A grant with a <code>holderPid</code> is released as <code>exited</code> when that process no longer exists. The scheduler checks every two seconds.</li>
+          <li>A grant with a <code>holderPid</code> is sampled as the tree rooted at that process from the moment it is granted. It needs no <code>started</code> message.</li>
+          <li>In a wait reason, <code>exclusive</code> with role <code>self</code> means this unit waits to run alone; with role <code>other</code>, another unit is waiting to run alone or is doing so.</li>
+          <li>A malformed message is answered with <code>error</code> and the connection stays open.</li>
+        </ul>
+      </section>
+
+      <section id="sec-if-s4">
+        <h4>S4 Probe</h4>
+        <pre><code data-lang="ts">export interface MachineSample {
+  at: number;
+  loadAvg1: number;
+  pressureLevel: 1 | 2 | 4;
+  swapUsedBytes: number | null;
+  swapOutPages: number | null;
+  compressorBytes: number | null;
+  freeBytes: number;
+  kernelCpuMs: number | null;
+  kernelCores: number | null;
+}
+
+export interface TreeRoot {
+  grantId: string;
+  rootPid: number;
+  pgid: number | null;
+}
+
+export interface TreeSample {
+  grantId: string;
+  at: number;
+  processes: number;
+  rssBytes: number;
+  footprintBytes: number | null;
+  cpuMs: number | null;
+}
+
+export interface Probe {
+  machine(): Promise&lt;MachineSample&gt;;
+  trees(roots: readonly TreeRoot[], opts: { footprint: boolean }): Promise&lt;TreeSample[]&gt;;
+}
+
+export function createProbe(platform?: NodeJS.Platform): Probe;</code></pre>
+        <dl>
+          <dt><code>pressureLevel</code></dt><dd>The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. Always 1 where the platform does not report one.</dd>
+          <dt><code>swapOutPages</code></dt><dd>Cumulative pages swapped out since boot. A rate is the difference between two samples.</dd>
+          <dt><code>kernelCpuMs</code></dt><dd>Cumulative CPU time of <code>kernel_task</code> at the latest footprint sample, carried forward on every sample after it. Null until one was taken.</dd>
+          <dt><code>kernelCores</code></dt><dd>The CPU cores <code>kernel_task</code> used between the latest two footprint samples, carried forward the same way. Null until two were taken.</dd>
+          <dt>A tree</dt><dd>Every process that is a descendant of <code>rootPid</code> or belongs to process group <code>pgid</code>.</dd>
+          <dt><code>footprintBytes</code></dt><dd>Memory footprint including compressed pages. Null on a sample taken without <code>footprint</code>, and on platforms that cannot report it.</dd>
+        </dl>
+        <ul>
+          <li>A probe call never throws. A reading it cannot take is null, or the documented default.</li>
+          <li>On darwin, <code>machine</code> reads <code>sysctl</code> and <code>vm_stat</code>; <code>trees</code> without <code>footprint</code> reads <code>ps</code>; <code>trees</code> with <code>footprint</code> reads <code>ps</code> and one <code>top</code> sample, which also supplies the two <code>kernel_task</code> readings.</li>
+          <li>Measured on the target machine: the <code>top</code> sample costs about 0.5 s of CPU, <code>ps</code> and <code>sysctl</code> about 0.03 s each.</li>
+          <li>A tree whose root has exited and whose group is empty is reported with <code>processes</code> 0.</li>
+        </ul>
+      </section>
+
+      <section id="sec-if-s13">
+        <h4>S13 History estimates</h4>
+        <pre><code data-lang="ts">export interface UnitEstimate {
+  samples: number;
+  peakBytes: number;
+  durationMs: number;
+  soloDurationMs: number | null;
+  cpuCores: number | null;
+}
+
+export interface History {
+  estimate(key: UnitKey): UnitEstimate | null;
+  observe(record: LogRecord): void;
+}
+
+export function loadHistory(logDir: string, opts?: { days?: number }): History;</code></pre>
+        <dl>
+          <dt><code>peakBytes</code></dt><dd>The highest peak seen for this key in its last ten releases. Footprint when it was measured, otherwise resident size.</dd>
+          <dt><code>durationMs</code></dt><dd>The median duration over the last ten releases, counting those that passed or exited. When none of the ten did, all ten count.</dd>
+          <dt><code>soloDurationMs</code></dt><dd>The same median over releases that did not co-run. Null when there are none.</dd>
+          <dt><code>cpuCores</code></dt><dd>CPU time divided by duration, as a median. Null when CPU time was never measured.</dd>
+        </dl>
+        <ul>
+          <li>An exact key is tried first. For a key with a non-empty <code>variant</code> and no history, the estimate is the largest <code>peakBytes</code> and the median duration over every variant of the same <code>repo</code> and <code>label</code>.</li>
+          <li>A key with no history at either level has a null estimate.</li>
+          <li>A release that ended within four seconds and was never sampled counts as a peak of 256 MiB, so a very short unit still gets an estimate.</li>
+          <li>Releases with outcome <code>abandoned</code> or <code>interrupted</code> are ignored.</li>
+          <li><code>loadHistory</code> reads the last 30 days of log by default.</li>
+          <li>The scheduler calls <code>observe</code> with each <code>grant</code> and <code>release</code> record as it writes it, so estimates follow the current run.</li>
+        </ul>
+      </section>
+    </section>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li>A parameter set to 0 in <code>params</code> (<code>settleMs: 0</code>, <code>brakeSwapOutPagesPerSec: 0</code>) is a value, not a missing one: it is used, never replaced by the default. Pinned in task 1.</li>
+      <li>A unit larger than the whole memory budget, or arriving under a raised brake, is still admitted when nothing is running; otherwise it would wait forever. Pinned in task 2.</li>
+      <li>A running unit that has outlived its estimate (its end is before <code>now</code>) does not crash the backfill and lets no unit backfill against it. Pinned in task 2.</li>
+      <li>Swap samples that give no usable rate (counter went down, or <code>sample.at</code> is not later than <code>previousSample.at</code>) raise no signal and produce no <code>NaN</code> or <code>Infinity</code> comparison. Pinned in task 1.</li>
+      <li><code>getPolicy</code> with a name that is a property of every object (<code>toString</code>, <code>__proto__</code>, <code>constructor</code>) throws like any unknown name. Pinned in task 3.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Parameters and brake signals</h2>
+    <p>Implements spec <code>sec-params</code> and <code>sec-brakes</code>.</p>
+    <ul>
+      <li>Create: <code>src/scheduler/policy/params.ts</code>, <code>src/scheduler/policy/params.spec.ts</code></li>
+      <li>Create: <code>src/scheduler/policy/brakes.ts</code>, <code>src/scheduler/policy/brakes.spec.ts</code></li>
+    </ul>
+    <ul>
+      <li>Consumes: <code>MachineSample</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces, in <code>params.ts</code>:
+        <pre><code data-lang="ts">export interface FitFifoParams {
+  settleMs: number;
+  memFraction: number;
+  unknownBytes: number;
+  maxRunning: number;
+  brakePressureLevel: number;
+  brakeSwapOutPagesPerSec: number;
+  brakeKernelCpuCores: number;
+  brakeLoadPerCore: number;
+}
+export const DEFAULTS: Readonly&lt;FitFifoParams&gt;;
+export function resolveParams(params: Record&lt;string, number&gt;): FitFifoParams;
+export function ceilingOf(params: FitFifoParams, cores: number): number;</code></pre>
+      </li>
+      <li>Produces, in <code>brakes.ts</code>:
+        <pre><code data-lang="ts">export function brakeSignals(
+  sample: MachineSample | null,
+  previousSample: MachineSample | null,
+  cores: number,
+  params: FitFifoParams
+): string[];</code></pre>
+      </li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write the failing tests in <code>params.spec.ts</code>
+        <pre><code data-lang="ts">it('holds exactly the eight defaults', () =&gt; {
+  expect(DEFAULTS).toEqual({
+    settleMs: 8000,
+    memFraction: 0.6,
+    unknownBytes: 6e9,
+    maxRunning: 0,
+    brakePressureLevel: 2,
+    brakeSwapOutPagesPerSec: 500,
+    brakeKernelCpuCores: 1.5,
+    brakeLoadPerCore: 1.5
+  });
+});
+it('gives a missing parameter its default', () =&gt; {
+  expect(resolveParams({})).toEqual(DEFAULTS);
+  expect(resolveParams({ memFraction: 0.5 })).toEqual({ ...DEFAULTS, memFraction: 0.5 });
+});
+it('keeps a parameter set to 0', () =&gt; {
+  const p = resolveParams({ settleMs: 0, brakeSwapOutPagesPerSec: 0 });
+  expect(p.settleMs).toBe(0);
+  expect(p.brakeSwapOutPagesPerSec).toBe(0);
+});
+it('ignores names it does not know', () =&gt; {
+  expect(resolveParams({ somethingElse: 9 })).toEqual(DEFAULTS);
+});
+it('derives the ceiling from the cores when maxRunning is 0', () =&gt; {
+  expect(ceilingOf(DEFAULTS, 15)).toBe(5);
+  expect(ceilingOf(DEFAULTS, 8)).toBe(2);
+  expect(ceilingOf(DEFAULTS, 1)).toBe(2);
+});
+it('uses a set maxRunning as the ceiling', () =&gt; {
+  expect(ceilingOf({ ...DEFAULTS, maxRunning: 1 }, 15)).toBe(1);
+  expect(ceilingOf({ ...DEFAULTS, maxRunning: 9 }, 15)).toBe(9);
+});</code></pre>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Write the failing tests in <code>brakes.spec.ts</code>. Use one local builder, <code>sample(over: Partial&lt;MachineSample&gt;)</code>, whose base is the calm sample below, and call <code>brakeSignals(s, prev, 10, DEFAULTS)</code> with 10 cores throughout.
+        <pre><code data-lang="ts">const calm: MachineSample = {
+  at: 10_000, loadAvg1: 1, pressureLevel: 1, swapUsedBytes: 0, swapOutPages: 1000,
+  compressorBytes: 0, freeBytes: 8e9, kernelCpuMs: 0, kernelCores: 0.5
+};
+const prev = sample({ at: 0, swapOutPages: 1000 });</code></pre>
+        <table id="tbl-brake-cases">
+          <caption>Brake test cases: one <code>it</code> per row group, each asserting <code>toEqual</code> on the returned array</caption>
+          <thead><tr><th scope="col">Case</th><th scope="col">sample</th><th scope="col">previousSample</th><th scope="col">Expected</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">calm</th><td><code>calm</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">no sample</th><td><code>null</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">pressure at the level</th><td><code>pressureLevel: 2</code></td><td><code>prev</code></td><td><code>['pressure']</code></td></tr>
+            <tr><th scope="row">pressure above the level</th><td><code>pressureLevel: 4</code></td><td><code>prev</code></td><td><code>['pressure']</code></td></tr>
+            <tr><th scope="row">swap above the limit</th><td><code>swapOutPages: 6001</code> (500.1 pages per second over 10 s)</td><td><code>prev</code></td><td><code>['swap']</code></td></tr>
+            <tr><th scope="row">swap at the limit</th><td><code>swapOutPages: 6000</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, no previous sample</th><td><code>swapOutPages: 9_000_000</code></td><td><code>null</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, null in the sample</th><td><code>swapOutPages: null</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, null in the previous sample</th><td><code>swapOutPages: 9_000_000</code></td><td><code>sample({ at: 0, swapOutPages: null })</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, counter went down</th><td><code>swapOutPages: 10</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, same timestamp</th><td><code>at: 0, swapOutPages: 9_000_000</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">swap, timestamp goes backwards</th><td><code>swapOutPages: 9_000_000</code> (at 10_000)</td><td><code>sample({ at: 20_000, swapOutPages: 1000 })</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">kernel above the limit</th><td><code>kernelCores: 1.6</code></td><td><code>prev</code></td><td><code>['kernel']</code></td></tr>
+            <tr><th scope="row">kernel at the limit</th><td><code>kernelCores: 1.5</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">kernel null</th><td><code>kernelCores: null</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">load above the limit</th><td><code>loadAvg1: 15.1</code></td><td><code>prev</code></td><td><code>['load']</code></td></tr>
+            <tr><th scope="row">load at the limit</th><td><code>loadAvg1: 15</code></td><td><code>prev</code></td><td><code>[]</code></td></tr>
+            <tr><th scope="row">all four, in table order</th><td><code>pressureLevel: 4, swapOutPages: 9_000_000, kernelCores: 3, loadAvg1: 40</code></td><td><code>prev</code></td><td><code>['pressure', 'swap', 'kernel', 'load']</code></td></tr>
+            <tr><th scope="row">a swap limit of 0</th><td><code>swapOutPages: 1001</code>, params <code>{ ...DEFAULTS, brakeSwapOutPagesPerSec: 0 }</code></td><td><code>prev</code></td><td><code>['swap']</code></td></tr>
+          </tbody>
+        </table>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Run the tests and see them fail because the modules do not exist
+        <pre><code data-lang="sh">npx vitest run src/scheduler/policy</code></pre>
+      </li>
+      <li id="t1-s4"><input type="checkbox"> Implement <code>params.ts</code>. <code>resolveParams</code> returns a new object with exactly the eight names; a name is missing when <code>params</code> has no own property of that name (test with <code>Object.hasOwn</code>, never truthiness). <code>ceilingOf</code> returns <code>params.maxRunning</code> unless it is 0, in which case <code>Math.max(2, Math.floor(cores / 3))</code>.</li>
+      <li id="t1-s5"><input type="checkbox"> Implement <code>brakes.ts</code>. Signals are tested and pushed in the order pressure, swap, kernel, load. The swap rate is <code>(sample.swapOutPages - previousSample.swapOutPages) / ((sample.at - previousSample.at) / 1000)</code>; when <code>sample.at</code> is not later than <code>previousSample.at</code> the rate is unknown and the signal is not raised, so nothing is divided by zero.</li>
+      <li id="t1-s6"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/policy &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t1-s7"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/policy/params.ts src/scheduler/policy/params.spec.ts src/scheduler/policy/brakes.ts src/scheduler/policy/brakes.spec.ts
+git commit -m "feat(scheduler): fit-fifo parameters and brake signals"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: The fit-fifo decision</h2>
+    <p>Implements spec <code>sec-algorithm</code> and the <code>sec-tests</code> items on steps, backfill, live size, <code>maxRunning</code>, empty <code>params</code> and purity.</p>
+    <ul>
+      <li>Create: <code>src/scheduler/policy/fit-fifo.ts</code>, <code>src/scheduler/policy/fit-fifo.spec.ts</code></li>
+    </ul>
+    <ul>
+      <li>Consumes: <code>DEFAULTS</code>, <code>resolveParams</code>, <code>ceilingOf</code> from <code>./params.js</code>; <code>brakeSignals</code> from <code>./brakes.js</code>; the S3 types, <code>WaitReason</code>, <code>UnitEstimate</code>, <code>TreeSample</code>, <code>MachineSample</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces, in <code>fit-fifo.ts</code>: <code>export const fitFifo: Policy</code> with <code>name: 'fit-fifo'</code>, <code>version: 1</code>, <code>defaults</code> a plain copy of <code>DEFAULTS</code>, and <code>decide</code>.</li>
+    </ul>
+    <p>Test fixtures, local to <code>fit-fifo.spec.ts</code>. Every case starts from <code>input()</code> and overrides fields.</p>
+    <pre><code data-lang="ts">const GB = 1e9;
+const NOW = 100_000;
+const machine: MachineInfo = { platform: 'darwin', cores: 12, totalMemBytes: 100 * GB };
+// budget = 100 GB x 0.6 = 60 GB; derived ceiling = max(2, floor(12 / 3)) = 4
+const est = (peakBytes: number, durationMs: number): UnitEstimate =&gt;
+  ({ samples: 3, peakBytes, durationMs, soloDurationMs: null, cpuCores: null });
+function waiting(id: string, estimate: UnitEstimate | null = null): WaitingUnit;   // enqueuedAt and wantedAt 0, origin 'signoff'
+function running(grantId: string, over: Partial&lt;RunningUnit&gt; = {}): RunningUnit; // grantedAt NOW, exclusive false, estimate null, tree null
+function tree(grantId: string, over: Partial&lt;TreeSample&gt;): TreeSample;            // at NOW, processes 1, rssBytes 0, footprintBytes null, cpuMs null
+function input(over: Partial&lt;PolicyInput&gt; = {}): PolicyInput;
+// input() base: now NOW, machine, sample null, previousSample null, running [], waiting [], lastAdmissionAt 0, params {}
+const hot = { at: NOW, loadAvg1: 1, pressureLevel: 4, swapUsedBytes: 0, swapOutPages: 0,
+  compressorBytes: 0, freeBytes: 0, kernelCpuMs: 0, kernelCores: 0 } satisfies MachineSample;</code></pre>
+    <table id="tbl-decide-cases">
+      <caption>Decision test cases: one <code>it</code> per row, asserting <code>toEqual</code> on the whole decision unless the row says otherwise</caption>
+      <thead><tr><th scope="col">Case</th><th scope="col">Input over <code>input()</code></th><th scope="col">Expected decision</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Step 1</th><td><code>running: [running('r1')]</code></td><td><code>{ admit: null, braked: [], reasons: {}, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 2: empty machine admits the head whatever else holds, with a signal raised and three units waiting</th><td><code>waiting: [waiting('a', est(200 * GB, 1000)), waiting('b'), waiting('c')]</code>, <code>sample: hot</code>, <code>lastAdmissionAt: NOW - 1</code></td><td><code>{ admit: 'a', braked: [], reasons: { b: { kind: 'ahead', units: 1 }, c: { kind: 'ahead', units: 2 } }, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 3: settling, with a signal raised</th><td><code>running: [running('r1')]</code>, <code>waiting: [waiting('a'), waiting('b')]</code>, <code>sample: hot</code>, <code>lastAdmissionAt: NOW - 6500</code></td><td><code>{ admit: null, braked: [], reasons: { a: { kind: 'settling', ms: 1500 }, b: { kind: 'settling', ms: 1500 } }, recheckInMs: 1500 }</code></td></tr>
+        <tr><th scope="row">Step 3 boundary: exactly <code>settleMs</code> ago is settled</th><td><code>running: [running('r1')]</code>, <code>waiting: [waiting('a')]</code>, <code>lastAdmissionAt: NOW - 8000</code></td><td><code>admit</code> is <code>'a'</code></td></tr>
+        <tr><th scope="row">Step 3: null <code>lastAdmissionAt</code> with a unit running passes over step 3</th><td><code>running: [running('r1')]</code>, <code>waiting: [waiting('a')]</code>, <code>lastAdmissionAt: null</code></td><td><code>{ admit: 'a', braked: [], reasons: {}, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 4: brake</th><td><code>running: [running('r1')]</code>, <code>waiting: [waiting('a'), waiting('b')]</code>, <code>sample: hot</code></td><td><code>{ admit: null, braked: ['pressure'], reasons: { a: { kind: 'brake', signals: ['pressure'] }, b: { kind: 'brake', signals: ['pressure'] } }, recheckInMs: 2000 }</code></td></tr>
+        <tr><th scope="row">Step 5: derived ceiling</th><td><code>running</code>: four units <code>r1</code> to <code>r4</code>, each <code>estimate: est(1 * GB, 1000)</code>; <code>waiting: [waiting('a', est(1 * GB, 1000)), waiting('b')]</code></td><td><code>{ admit: null, braked: [], reasons: { a: { kind: 'ceiling', running: 4, max: 4 }, b: { kind: 'ceiling', running: 4, max: 4 } }, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 5: a set <code>maxRunning</code> lowers the ceiling</th><td><code>running: [running('r1', { estimate: est(1 * GB, 1000) })]</code>, <code>waiting: [waiting('a', est(1 * GB, 1000))]</code>, <code>params: { maxRunning: 1 }</code></td><td><code>reasons.a</code> is <code>{ kind: 'ceiling', running: 1, max: 1 }</code>, <code>admit</code> null</td></tr>
+        <tr><th scope="row">Step 5: a set <code>maxRunning</code> raises the ceiling</th><td>The derived-ceiling input with <code>params: { maxRunning: 5 }</code></td><td><code>admit</code> is <code>'a'</code></td></tr>
+        <tr><th scope="row">Step 5: the ceiling follows the cores</th><td><code>machine: { ...machine, cores: 6 }</code>, <code>running</code>: two units with <code>est(1 * GB, 1000)</code>, <code>waiting: [waiting('a', est(1 * GB, 1000))]</code></td><td><code>reasons.a</code> is <code>{ kind: 'ceiling', running: 2, max: 2 }</code></td></tr>
+        <tr><th scope="row">Step 6: the head fits exactly</th><td><code>running: [running('r1', { estimate: est(20 * GB, 60_000) })]</code>, <code>waiting: [waiting('a', est(40 * GB, 1000)), waiting('b')]</code></td><td><code>{ admit: 'a', braked: [], reasons: { b: { kind: 'ahead', units: 1 } }, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 6: unknown units count as <code>unknownBytes</code>, running and waiting</th><td><code>running: [running('r1')]</code>, <code>waiting: [waiting('a', est(54 * GB, 1000))]</code>; then the same with <code>est(54 * GB + 1, 1000)</code></td><td>First: <code>admit</code> <code>'a'</code>. Second: <code>admit</code> null and <code>reasons.a</code> is <code>{ kind: 'no-room', neededBytes: 54 * GB + 1, freeBytes: 54 * GB }</code></td></tr>
+        <tr><th scope="row">Step 6: a head with no estimate needs <code>unknownBytes</code></th><td><code>running: [running('r1', { estimate: est(55 * GB, 60_000) })]</code>, <code>waiting: [waiting('a')]</code></td><td><code>reasons.a</code> is <code>{ kind: 'no-room', neededBytes: 6 * GB, freeBytes: 5 * GB }</code></td></tr>
+        <tr><th scope="row">Step 7: no running unit has an estimate</th><td><code>running: [running('r1', { tree: tree('r1', { footprintBytes: 30 * GB }) })]</code>, <code>waiting: [waiting('a', est(31 * GB, 1000)), waiting('b', est(1 * GB, 1))]</code></td><td><code>{ admit: null, braked: [], reasons: { a: { kind: 'no-room', neededBytes: 31 * GB, freeBytes: 30 * GB }, b: { kind: 'ahead', units: 1 } }, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 8: backfill admits the first qualifying unit</th><td>The backfill input below</td><td><code>{ admit: 'e', braked: [], reasons: { a: { kind: 'no-room', neededBytes: 31 * GB, freeBytes: 30 * GB }, b: { kind: 'ahead', units: 1 }, c: { kind: 'ahead', units: 2 }, d: { kind: 'ahead', units: 3 }, f: { kind: 'ahead', units: 5 } }, recheckInMs: 5000 }</code></td></tr>
+        <tr><th scope="row">Step 9: nothing qualifies</th><td>The backfill input without <code>e</code> and <code>f</code></td><td><code>admit</code> null; <code>reasons</code> has <code>a</code> as above and <code>b</code>, <code>c</code>, <code>d</code> as <code>ahead</code> 1, 2, 3</td></tr>
+        <tr><th scope="row">Backfill: a running unit past its estimated end</th><td><code>running: [running('r1', { grantedAt: NOW - 90_000, estimate: est(30 * GB, 60_000) })]</code>, <code>waiting: [waiting('a', est(31 * GB, 1000)), waiting('b', est(1 * GB, 1))]</code></td><td><code>admit</code> null; <code>reasons.b</code> is <code>{ kind: 'ahead', units: 1 }</code></td></tr>
+        <tr><th scope="row">Live footprint above the estimate reduces the room, floored at zero in the reason</th><td><code>running: [running('r1', { estimate: est(20 * GB, 60_000), tree: tree('r1', { footprintBytes: 70 * GB, rssBytes: 1 * GB }) })]</code>, <code>waiting: [waiting('a', est(1 * GB, 1000))]</code></td><td><code>admit</code> null; <code>reasons.a</code> is <code>{ kind: 'no-room', neededBytes: 1 * GB, freeBytes: 0 }</code></td></tr>
+        <tr><th scope="row">Live size falls back to <code>rssBytes</code> when the footprint is null</th><td><code>running: [running('r1', { estimate: est(20 * GB, 60_000), tree: tree('r1', { rssBytes: 30 * GB }) })]</code>, <code>waiting: [waiting('a', est(30 * GB, 1000))]</code>; then the head as <code>est(30 * GB + 1, 1000)</code></td><td>First: <code>admit</code> <code>'a'</code>. Second: <code>admit</code> null</td></tr>
+        <tr><th scope="row">An estimate above the live size still counts in full</th><td><code>running: [running('r1', { estimate: est(20 * GB, 60_000), tree: tree('r1', { footprintBytes: 1 * GB }) })]</code>, <code>waiting: [waiting('a', est(40 * GB + 1, 1000))]</code></td><td><code>admit</code> null</td></tr>
+      </tbody>
+    </table>
+    <p>The backfill input: <code>r1</code> ends at <code>NOW + 50_000</code>, <code>r2</code> later; the room is 30 GB.</p>
+    <pre><code data-lang="ts">input({
+  running: [
+    running('r1', { grantedAt: NOW - 10_000, estimate: est(20 * GB, 60_000) }),
+    running('r2', { grantedAt: NOW, estimate: est(10 * GB, 600_000) })
+  ],
+  waiting: [
+    waiting('a', est(31 * GB, 1000)),      // head, does not fit
+    waiting('b'),                          // no estimate
+    waiting('c', est(31 * GB, 1000)),      // too big
+    waiting('d', est(1 * GB, 50_001)),     // would end 1 ms after the earliest end
+    waiting('e', est(1 * GB, 50_000)),     // ends exactly at the earliest end: qualifies
+    waiting('f', est(1 * GB, 1))           // also qualifies, but e is first
+  ]
+})</code></pre>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write the fixtures and the failing tests of <code>tbl-decide-cases</code> in <code>fit-fifo.spec.ts</code>, plus <code>expect(fitFifo.name).toBe('fit-fifo')</code>, <code>expect(fitFifo.version).toBe(1)</code> and <code>expect(fitFifo.defaults).toEqual(DEFAULTS)</code>.</li>
+      <li id="t2-s2"><input type="checkbox"> Add the two property tests over a list <code>cases: PolicyInput[]</code> holding the input of every row of <code>tbl-decide-cases</code> that does not set <code>params</code>
+        <pre><code data-lang="ts">it.each(cases)('an empty params object decides like the explicit defaults', (c) =&gt; {
+  expect(fitFifo.decide({ ...c, params: {} })).toEqual(fitFifo.decide({ ...c, params: { ...DEFAULTS } }));
+});
+it.each(cases)('decide is pure', (c) =&gt; {
+  const before = structuredClone(c);
+  const first = fitFifo.decide(c);
+  const second = fitFifo.decide(c);
+  expect(second).toEqual(first);
+  expect(c).toEqual(before);
+});</code></pre>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Run the tests and see them fail because <code>./fit-fifo.js</code> does not exist
+        <pre><code data-lang="sh">npx vitest run src/scheduler/policy/fit-fifo.spec.ts</code></pre>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> Implement <code>fitFifo</code> in <code>fit-fifo.ts</code>, following the nine numbered steps of spec <code>sec-algorithm</code> in order, with its definitions of needed, used, room, end, head and ceiling. Decisions the steps leave to this plan:
+        <ul>
+          <li>Parameters come from <code>resolveParams(input.params)</code>; nothing else in the module names a default value.</li>
+          <li><code>brakeSignals</code> is called with <code>input.machine.cores</code>. <code>braked</code> is its result on a call that ends at step 4 and <code>[]</code> on every other call, even while a signal is raised.</li>
+          <li>Step 2 gives every unit behind the head the reason <code>ahead</code> with its index in <code>waiting</code>.</li>
+          <li>Step 3 does not apply when <code>lastAdmissionAt</code> is null. The remaining time is <code>settleMs - (now - lastAdmissionAt)</code>.</li>
+          <li>In steps 6 to 9, <code>ahead</code> carries the unit's index in <code>input.waiting</code>, whether or not a unit before it was admitted. The admitted unit has no entry in <code>reasons</code>.</li>
+          <li><code>no-room</code> carries <code>freeBytes: Math.max(0, room)</code>; the comparisons in steps 6 and 8 use the unfloored room.</li>
+          <li><code>reasons</code> and <code>braked</code> are new objects on every call; the input is never written to or sorted in place.</li>
+        </ul>
+      </li>
+      <li id="t2-s5"><input type="checkbox"> Run the tests, the type check and the linter and see them pass
+        <pre><code data-lang="sh">npx vitest run src/scheduler/policy &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t2-s6"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/policy/fit-fifo.ts src/scheduler/policy/fit-fifo.spec.ts
+git commit -m "feat(scheduler): fit-fifo admission decision"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: The registry and getPolicy</h2>
+    <p>Implements spec <code>sec-registry</code>. <strong>Delivers row real-S3</strong> (<code>getPolicy</code>, <code>fit-fifo</code>).</p>
+    <ul>
+      <li>Modify: <code>src/scheduler/policy/index.ts</code> (the <code>contracts</code> stub: one <code>getPolicy</code> that throws <code>not implemented: getPolicy</code>)</li>
+      <li>Create: <code>src/scheduler/policy/index.spec.ts</code></li>
+    </ul>
+    <ul>
+      <li>Consumes: <code>fitFifo</code> from <code>./fit-fifo.js</code>; <code>Policy</code> from <code>../contract/index.js</code>.</li>
+      <li>Produces: <code>export function getPolicy(name: string): Policy</code>, the signature of row S3, unchanged from the stub.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing tests in <code>index.spec.ts</code>
+        <pre><code data-lang="ts">it('returns the fit-fifo policy', () =&gt; {
+  const policy = getPolicy('fit-fifo');
+  expect(policy).toBe(fitFifo);
+  expect(policy.name).toBe('fit-fifo');
+  expect(policy.version).toBe(1);
+  expect(Object.keys(policy.defaults)).toHaveLength(8);
+});
+it('throws for an unknown name and lists the known names', () =&gt; {
+  expect(() =&gt; getPolicy('nope')).toThrow(/nope.*fit-fifo/);
+});
+it.each(['toString', '__proto__', 'constructor', ''])('throws for %j', (name) =&gt; {
+  expect(() =&gt; getPolicy(name)).toThrow(/fit-fifo/);
+});
+it('decides through the registry', () =&gt; {
+  // one waiting unit on an empty machine, built by hand from the S3 types
+  expect(getPolicy('fit-fifo').decide(input).admit).toBe('a');
+});</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Run the tests and see them fail with <code>not implemented: getPolicy</code>
+        <pre><code data-lang="sh">npx vitest run src/scheduler/policy/index.spec.ts</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Implement <code>getPolicy</code> in <code>index.ts</code>. The registry is one module-level <code>Map&lt;string, Policy&gt;</code> built from a list of policy objects keyed by their <code>name</code>, so a second policy is added by importing it and adding it to that list. The error message is <code>unknown policy '&lt;name&gt;'; known policies: &lt;names joined by ', '&gt;</code>. Keep the module's existing exports and their signatures.</li>
+      <li id="t3-s4"><input type="checkbox"> Run the whole suite, the type check and the linter and see them pass. A failure in a file outside <code>src/scheduler/policy/</code> is reported as a blocker, not fixed.
+        <pre><code data-lang="sh">npm test &amp;&amp; npm run typecheck &amp;&amp; npm run lint</code></pre>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> Commit
+        <pre><code data-lang="sh">git add src/scheduler/policy/index.ts src/scheduler/policy/index.spec.ts
+git commit -m "feat(scheduler): policy registry with fit-fifo"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>
