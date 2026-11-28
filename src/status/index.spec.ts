@@ -37,15 +37,34 @@ describe('statusCommand', () => {
     expect(JSON.parse(out[0])).toEqual(status);
   });
 
-  it('writes the text form from a hand-built status', async () => {
+  it('writes the text form from a hand-built status using the injected now', async () => {
     const out: string[] = [];
+    const withUnit: SchedulerStatus = {
+      ...status,
+      running: [
+        {
+          grantId: 'g1',
+          unit: {
+            key: { repo: 'a/b', label: 'x', variant: 'default' },
+            cwd: '/x',
+            command: 'true',
+            holds: []
+          },
+          origin: 'direct',
+          jobId: null,
+          grantedAt: 1_000_000 - 192_000,
+          footprintBytes: null
+        }
+      ]
+    };
     const code = await statusCommand({}, null, {
-      queryStatus: async () => status,
+      queryStatus: async () => withUnit,
       now: () => 1_000_000,
       write: (t) => out.push(t)
     });
     expect(code).toBe(0);
-    expect(out).toEqual([formatStatus(status, 1_000_000) + '\n']);
+    expect(out).toEqual([formatStatus(withUnit, 1_000_000) + '\n']);
+    expect(out[0]).toContain('3m12s');
   });
 
   it('calls queryStatus with no arguments', async () => {
