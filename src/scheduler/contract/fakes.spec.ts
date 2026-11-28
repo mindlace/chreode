@@ -210,6 +210,31 @@ describe('fakeSession', () => {
     await session.close();
     expect(session.closed).toBe(true);
   });
+
+  it('grants an acquire made after close like any other; closed stays true', async () => {
+    const session = fakeSession({ coRan: [false, true] });
+    const g1 = await session.acquire(0);
+    await session.close();
+    const g2 = await session.acquire(1, { attempt: 2, exclusive: true, maxWaitMs: 5 });
+    expect([g1.id, g2.id]).toEqual(['g1', 'g2']);
+    expect(session.acquired).toEqual([
+      { unitIndex: 0, attempt: 1, exclusive: false, maxWaitMs: null },
+      { unitIndex: 1, attempt: 2, exclusive: true, maxWaitMs: 5 }
+    ]);
+    expect(session.closed).toBe(true);
+    expect(await g1.release(PASSED)).toEqual({ coRan: false });
+    expect(await g2.release(PASSED)).toEqual({ coRan: true });
+    expect(session.closed).toBe(true);
+  });
+
+  it('rejects an acquire after close only when asked to with rejectAcquire', async () => {
+    const error = new Error('closed');
+    const session = fakeSession({ rejectAcquire: { at: 1, error } });
+    await session.acquire(0);
+    await session.close();
+    await expect(session.acquire(1)).rejects.toBe(error);
+    expect(session.closed).toBe(true);
+  });
 });
 
 describe('memoryJobs', () => {
