@@ -172,7 +172,7 @@ export function parsePs(out: string): PsRow[];
 export function parseTop(out: string): TopRow[] | null;</code></pre>
       </li>
     </ul>
-    <p>These four strings were captured on the target machine on 2026-11-28. Put them in <code>parse.spec.ts</code> exactly as written, as the constants <code>SYSCTL</code>, <code>VM_STAT</code>, <code>PS</code> and <code>TOP</code>, and export them for the later spec files. They cannot be captured again from a test or from a task: no step runs these commands.</p>
+    <p>These four strings were captured on the target machine on 2026-11-28. Put them in <code>parse.spec.ts</code> exactly as written, as the constants <code>SYSCTL</code>, <code>VM_STAT</code>, <code>PS</code> and <code>TOP</code>. <code>VM_STAT</code> is the capture's first 23 lines. A later spec file that needs one holds its own copy of the same text: a spec file never imports another spec file, which would run that file's tests twice. They cannot be captured again from a test or from a task: no step runs these commands.</p>
     <pre><code data-lang="text">SYSCTL
 1
 total = 6144.00M  used = 5273.88M  free = 870.12M  (encrypted)
@@ -401,7 +401,7 @@ git commit -m "feat(probe): build process trees and their samples"</code></pre>
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes: <code>parseSysctl</code>, <code>parseVmStat</code> from <code>./parse.js</code>; <code>SYSCTL</code>, <code>VM_STAT</code> from <code>./parse.spec.js</code> (tests only); <code>MachineSample</code> from <code>../contract/index.js</code>.</li>
+      <li>Consumes: <code>parseSysctl</code>, <code>parseVmStat</code> from <code>./parse.js</code>; its own copies of <code>SYSCTL</code> and <code>VM_STAT</code> from Task 1 (tests only); <code>MachineSample</code> from <code>../contract/index.js</code>.</li>
       <li>Produces:
         <pre><code data-lang="ts">// deps.ts
 export interface ProbeDeps {
@@ -497,7 +497,7 @@ git commit -m "feat(probe): darwin machine sample with injected commands"</code>
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes: <code>parsePs</code>, <code>parseTop</code> (Task 1); <code>treeSamples</code> (Task 2); <code>ProbeDeps</code>, <code>shareInFlight</code>, <code>kernelState</code>, <code>darwinMachine</code> (Task 3); <code>PS</code>, <code>TOP</code>, <code>SYSCTL</code>, <code>VM_STAT</code> from <code>./parse.spec.js</code> (tests only); <code>Probe</code> from <code>../contract/index.js</code>.</li>
+      <li>Consumes: <code>parsePs</code>, <code>parseTop</code> (Task 1); <code>treeSamples</code> (Task 2); <code>ProbeDeps</code>, <code>shareInFlight</code>, <code>kernelState</code>, <code>darwinMachine</code> (Task 3); its own copies of <code>PS</code>, <code>TOP</code>, <code>SYSCTL</code> and <code>VM_STAT</code> from Task 1 (tests only); <code>Probe</code> from <code>../contract/index.js</code>.</li>
       <li>Produces:
         <pre><code data-lang="ts">/** One kernelState per probe. machine and trees are each shared in flight. */
 export function darwinProbe(deps: ProbeDeps): Probe;</code></pre>
@@ -565,7 +565,7 @@ git commit -m "feat(probe): darwin tree samples and kernel_task readings"</code>
     </ul>
     <p><strong>Interfaces</strong></p>
     <ul>
-      <li>Consumes: <code>parsePs</code> (Task 1); <code>treeSamples</code> (Task 2); <code>ProbeDeps</code>, <code>resolveDeps</code>, <code>shareInFlight</code> (Task 3); <code>darwinProbe</code> (Task 4); <code>PS</code>, <code>TOP</code> from <code>./parse.spec.js</code> (tests only).</li>
+      <li>Consumes: <code>parsePs</code> (Task 1); <code>treeSamples</code> (Task 2); <code>ProbeDeps</code>, <code>resolveDeps</code>, <code>shareInFlight</code> (Task 3); <code>darwinProbe</code> (Task 4); its own copy of <code>PS</code> from Task 1 (tests only).</li>
       <li>Produces:
         <pre><code data-lang="ts">// fallback.ts
 export function fallbackProbe(deps: ProbeDeps): Probe;
