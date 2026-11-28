@@ -69,10 +69,13 @@ export const jobsCommand: CommandFn&lt;{ all?: boolean; json?: boolean }, JobCom
       <li>List the active jobs.</li>
       <li>For a <code>signoff</code> or <code>check</code>: if an active job has the same kind, cwd, argv and head, release the lock and return it with <code>joined</code> true.</li>
       <li>For a <code>signoff</code> or <code>check</code>: if another active <code>signoff</code> or <code>check</code> has the same cwd, release the lock and reject with an error naming that job's id and kind.</li>
-      <li>Create the job directory, write the record with state <code>queued</code>, create an empty <code>output.log</code>, and start the job runner.</li>
-      <li>Write the runner's pid into the record, release the lock and return the job with <code>joined</code> false.</li>
+      <li>Create the job directory, write the record with state <code>queued</code> and a null <code>runnerPid</code>, create an empty <code>output.log</code>, and start the job runner.</li>
+      <li>Write the runner's pid, as decimal text, to <code>runner.pid</code> in the job directory.</li>
+      <li>Release the lock and return the job with <code>joined</code> false and the runner's pid as its <code>runnerPid</code>.</li>
     </ol>
     <ul>
+      <li>Step 7 is the submitter's only write of <code>job.json</code>. Once the runner exists, the submitter never touches that file again.</li>
+      <li>The runner never writes <code>runner.pid</code>, so neither file has two writers at once.</li>
       <li>A job is active when its state is <code>queued</code> or <code>running</code> and it is not lost.</li>
       <li>Two <code>argv</code> arrays are the same when they have the same strings in the same order.</li>
       <li>A new id that already names a directory is drawn again.</li>
@@ -109,6 +112,7 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>The context's <code>signal</code> belongs to an <code>AbortController</code> the runner owns.</li>
       <li>Finishing writes <code>exitCode</code>, <code>finishedAt</code> and a null <code>waitingFor</code>.</li>
       <li>Every record write goes to <code>job.json.tmp</code> and is renamed over <code>job.json</code>.</li>
+      <li>From step 2 on, the runner is the only process that writes <code>job.json</code>.</li>
     </ul>
 
     <section id="sec-cancelled">
@@ -134,7 +138,10 @@ const runArgs = ['node', 'chreode', 'run', ...job.argv.slice(0, split), '--no-de
       <li>When the job is lost, it resolves with the record, whose state reads <code>lost</code>.</li>
       <li>When <code>waitMs</code> passes first, it resolves with the record as it is, still active.</li>
       <li>The final states are <code>passed</code>, <code>failed</code>, <code>cancelled</code> and <code>lost</code>.</li>
-      <li><code>readJob</code> and <code>listJobs</code> report a job as <code>lost</code> when its state is <code>queued</code> or <code>running</code>, it has a runner pid, and that process does not exist.</li>
+      <li><code>readJob</code> and <code>listJobs</code> give a job's <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
+      <li>A <code>runner.pid</code> that is missing, empty or not a number counts as no pid.</li>
+      <li>They report a job as <code>lost</code> when its state is <code>queued</code> or <code>running</code>, it has a runner pid, and that process does not exist.</li>
+      <li>A runner that dies before its first write is therefore lost: its record still reads <code>queued</code>, and <code>runner.pid</code> names a process that is gone.</li>
       <li>They do not rewrite the record of a lost job.</li>
       <li>A <code>queued</code> job with no runner pid yet is not lost.</li>
     </ul>
@@ -207,6 +214,8 @@ export function reportOf(job: JobRecord): RunReport;</code></pre>
       <li>Cancellation: while <code>main</code> is waiting on the signal, and while it is running; the record reads <code>cancelled</code> either way.</li>
       <li>Watch: output copied in order across several polls, each final state, the limit, a lost job, a queued job without a pid.</li>
       <li>Record writes are atomic: a reader never sees a partial file.</li>
+      <li>The submitter writes <code>job.json</code> exactly once, before <code>spawnRunner</code> is called; a runner that finishes inside <code>spawnRunner</code> keeps its final state.</li>
+      <li>The pid from <code>runner.pid</code> while the record's is null; a runner that died before its first write reads as <code>lost</code>; a missing or unreadable <code>runner.pid</code>.</li>
       <li><code>watchToEnd</code>: each of its steps, both JSON forms, the pending and lost messages, the terminal <code>SIGINT</code>, no handler without a terminal.</li>
       <li>Each command's output and exit code.</li>
       <li>The file system, clock, sleep and process functions are injected.</li>
@@ -315,9 +324,11 @@ export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;</code></pre>
         <dt><code>json</code></dt><dd><code>record</code> prints the final <code>JobRecord</code> on stdout; <code>report</code> prints the <code>RunReport</code>. With either, the job's output goes to stderr.</dd>
       </dl>
       <ul>
-        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code> and <code>output.log</code> (S11).</li>
+        <li>A job lives in <code>&lt;jobsDir&gt;/&lt;id&gt;/</code> as <code>job.json</code>, <code>output.log</code> and <code>runner.pid</code> (S11).</li>
         <li><code>submitJob</code> starts the job runner as a detached process: the submitter's own Node binary running its own installed <code>dist/jobs/runner.js</code>, with stdout and stderr appended to <code>output.log</code> and no stdin.</li>
-        <li>Only the job runner writes <code>job.json</code> after submission, by writing a temporary file and renaming it.</li>
+        <li>The submitter writes <code>job.json</code> once, before it starts the job runner. Every later write of <code>job.json</code> is the job runner's, made by writing a temporary file and renaming it.</li>
+        <li>The submitter writes the job runner's pid to <code>runner.pid</code> once the runner has started. It is the only writer of that file.</li>
+        <li>A reader gives <code>runnerPid</code> as the record's own value, or as the pid in <code>runner.pid</code> while the record's is null.</li>
         <li><code>submitJob</code> joins an active <code>signoff</code> or <code>check</code> job when one has the same <code>kind</code>, <code>cwd</code>, <code>argv</code> and <code>head</code>. A <code>run</code> job is never joined.</li>
         <li><code>cwd</code> is the repository root for <code>signoff</code> and <code>check</code>, and the directory the command was typed in for <code>run</code>.</li>
         <li><code>submitJob</code> rejects a <code>signoff</code> or <code>check</code> while a different <code>signoff</code> or <code>check</code> is active in the same <code>cwd</code>, naming that job. Any number of <code>run</code> jobs may be active.</li>
