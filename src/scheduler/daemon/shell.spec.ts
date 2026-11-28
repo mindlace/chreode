@@ -7,6 +7,7 @@ import { fileLock } from '../../lock/machine-lock.js';
 import { fakeHistory, fakePolicy, fakeProbe, memoryLog } from '../contract/fakes.js';
 import { IDLE_EXIT_MS, PROTOCOL, schedulerPaths } from '../contract/index.js';
 import { prefixCoreErrors, startDaemon } from './shell.js';
+import type { DaemonDeps } from './types.js';
 
 let dir: string | null = null;
 
@@ -223,24 +224,67 @@ describe('startDaemon', () => {
   });
 
   it('cleans up and resolves 1 with one line when starting the core throws', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'chreode-sched-'));
-    const env = { CHREODE_SCHEDULER_DIR: dir };
-    const log = memoryLog();
-    log.append = () => {
-      throw new Error('disk full');
-    };
-    const errors: string[] = [];
-    const code = await startDaemon(env, { ...fakes(), log, error: (m) => errors.push(m) });
-    expect(code).toBe(1);
-    expect(errors).toEqual([expect.stringMatching(/^\[chreode\] .*disk full/)]);
-    expect(existsSync(join(dir, 'sock'))).toBe(false);
-    const release = await fileLock({
-      label: 't',
-      lockPath: join(dir, 'leader.lock'),
-      maxWaitMs: 0,
-      log: () => {}
-    }).acquire();
-    await release();
+    const setups: { name: string; message: string; make: () => Partial<DaemonDeps> }[] = [
+      {
+        // Step 6: the scheduler-start record cannot be written.
+        name: 'step 6',
+        message: 'disk full',
+        make: () => {
+          const log = memoryLog();
+          log.append = () => {
+            throw new Error('disk full');
+          };
+          return { log };
+        }
+      },
+      {
+        // Step 7: loading history works, then the core's ready call reads the clock and throws.
+        name: 'step 7',
+        message: 'clock broke',
+        make: () => {
+          let loaded = false;
+          return {
+            loadHistory: () => {
+              loaded = true;
+              return fakeHistory({});
+            },
+            now: () => {
+              if (loaded) throw new Error('clock broke');
+              return 1_000_000;
+            }
+          };
+        }
+      }
+    ];
+    for (const setup of setups) {
+      dir = mkdtempSync(join(tmpdir(), 'chreode-sched-'));
+      const env = { CHREODE_SCHEDULER_DIR: dir };
+      const errors: string[] = [];
+      const listeners = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')];
+      const code = await startDaemon(env, {
+        ...fakes(),
+        ...setup.make(),
+        error: (m) => errors.push(m)
+      });
+      expect(code, setup.name).toBe(1);
+      expect(errors, setup.name).toEqual([
+        expect.stringMatching(new RegExp(`^\\[chreode\\] .*${setup.message}`))
+      ]);
+      expect(existsSync(join(dir, 'sock')), setup.name).toBe(false);
+      expect(
+        [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')],
+        setup.name
+      ).toEqual(listeners);
+      const release = await fileLock({
+        label: 't',
+        lockPath: join(dir, 'leader.lock'),
+        maxWaitMs: 0,
+        log: () => {}
+      }).acquire();
+      await release();
+      rmSync(dir, { recursive: true, force: true });
+      dir = null;
+    }
   });
 
   it('prefixes the lines the core reports', () => {

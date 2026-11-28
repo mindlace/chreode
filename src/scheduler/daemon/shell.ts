@@ -138,9 +138,43 @@ export async function startDaemon(
     return 1;
   }
 
-  // 5, 6, 7 (with the core created after 6)
-  let theCore: Core;
+  const guarded = async (what: string, step: () => void | Promise<void>): Promise<void> => {
+    try {
+      await step();
+    } catch (err) {
+      error(
+        `[chreode] scheduler: ${what} failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
   let log: LogWriter | undefined;
+  /** The shell's own parts of stopping, in the spec's order; a failed start and a stop share it. */
+  const closeDown = async (): Promise<void> => {
+    shuttingDown = true;
+    await guarded('closing the server', () => {
+      server.close();
+      // The core half-closed each connection; a client that keeps its end open must not hold the process.
+      for (const socket of sockets) socket.destroy();
+    });
+    await guarded('removing the socket file', () => removeFile(paths.socket));
+    if (log !== undefined) await guarded('closing the log', () => log?.close());
+    await guarded('releasing the leadership lock', () => release());
+  };
+
+  // 5, 6, 7 (with the core created after 6)
+  let idleTimer: { cancel(): void } | null = null;
+  const onSignal = (): void => {
+    if (core !== null) void core.stop('signal');
+  };
+  const cancelIdle = (): void => idleTimer?.cancel();
+  const armIdle = (): void => {
+    idleTimer = setTimer(() => {
+      const since = core?.idleSince() ?? null;
+      if (since !== null && now() - since >= IDLE_EXIT_MS) void core?.stop('idle');
+      armIdle();
+    }, IDLE_CHECK_MS);
+  };
+  let theCore: Core;
   try {
     const file = readPolicyFile(() => readFileSync(paths.policyFile, 'utf8'), error);
     const policy = overrides.policy ?? choosePolicy(file, getPolicy, error);
@@ -180,72 +214,33 @@ export async function startDaemon(
       chreodeVersion,
       error: prefixCoreErrors(error)
     });
+    core = theCore;
+
+    process.on('SIGTERM', onSignal);
+    process.on('SIGINT', onSignal);
+    armIdle();
+
+    for (const socket of early.splice(0)) attach(socket, theCore);
+    const history = loadHistoryOrEmpty(
+      () => (overrides.loadHistory ?? (() => loadHistory(paths.logDir)))(),
+      error
+    );
+    theCore.ready(history);
   } catch (err) {
     error(`[chreode] scheduler: cannot start: ${err instanceof Error ? err.message : String(err)}`);
-    for (const socket of sockets) socket.destroy();
-    server.close();
-    try {
-      log?.close();
-    } catch {
-      // best effort: the start already failed
-    }
-    try {
-      removeFile(paths.socket);
-    } catch (removeErr) {
-      error(`[chreode] scheduler: cannot remove the socket file: ${String(removeErr)}`);
-    }
-    try {
-      await release();
-    } catch (releaseErr) {
-      error(`[chreode] scheduler: cannot release leadership lock: ${String(releaseErr)}`);
-    }
+    // The core is not stopped: it is idle here, so it holds no timer, and a stop would log a stop
+    // record for a scheduler that never served.
+    cancelIdle();
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
+    await closeDown();
     return 1;
   }
-  core = theCore;
-
-  let idleTimer: { cancel(): void } | null = null;
-  const armIdle = (): void => {
-    idleTimer = setTimer(() => {
-      const since = theCore.idleSince();
-      if (since !== null && now() - since >= IDLE_EXIT_MS) void theCore.stop('idle');
-      armIdle();
-    }, IDLE_CHECK_MS);
-  };
-  const onSignal = (): void => {
-    void theCore.stop('signal');
-  };
-  process.on('SIGTERM', onSignal);
-  process.on('SIGINT', onSignal);
-  armIdle();
-
-  for (const socket of early.splice(0)) attach(socket, theCore);
-  const history = loadHistoryOrEmpty(
-    () => (overrides.loadHistory ?? (() => loadHistory(paths.logDir)))(),
-    error
-  );
-  theCore.ready(history);
 
   await theCore.stopped;
-  shuttingDown = true;
   process.off('SIGTERM', onSignal);
   process.off('SIGINT', onSignal);
-  const guarded = async (what: string, step: () => void | Promise<void>): Promise<void> => {
-    try {
-      await step();
-    } catch (err) {
-      error(
-        `[chreode] scheduler: ${what} failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  };
-  await guarded('cancelling the idle check', () => idleTimer?.cancel());
-  await guarded('closing the server', () => {
-    server.close();
-    // The core half-closed each connection; a client that keeps its end open must not hold the process.
-    for (const socket of sockets) socket.destroy();
-  });
-  await guarded('removing the socket file', () => removeFile(paths.socket));
-  await guarded('closing the log', () => log.close());
-  await guarded('releasing the leadership lock', () => release());
+  await guarded('cancelling the idle check', cancelIdle);
+  await closeDown();
   return 0;
 }
