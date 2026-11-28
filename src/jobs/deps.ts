@@ -19,6 +19,7 @@ export interface JobsDeps {
   spawnRunner: (id: string, spec: JobSpec, outputFd: number) => number;
   lock: (path: string) => MachineLock;
   pidAlive: (pid: number) => boolean;
+  startOf: (pid: number) => number | null;
   kill: (pid: number, signal: NodeJS.Signals) => void;
   onSigterm: (fn: () => void) => () => void;
   now: () => number;

@@ -42,6 +42,11 @@ describe('createJobs', () => {
     expect(seen).toEqual(['/nowhere/a/jobs', '/nowhere/b/jobs']);
   });
 
+  it('exports QUEUED_LIMIT_MS and START_SLACK_MS', () => {
+    expect(mod.QUEUED_LIMIT_MS).toBe(5 * 60_000);
+    expect(mod.START_SLACK_MS).toBe(5_000);
+  });
+
   it('exports jobs with the five API functions, and the same functions at module level', () => {
     expect(Object.keys(mod.jobs).sort()).toEqual(
       ['cancelJob', 'listJobs', 'readJob', 'submitJob', 'watchJob'].sort()
@@ -58,6 +63,25 @@ describe('defaultJobsDeps', () => {
     const { pidAlive } = defaultJobsDeps();
     expect(pidAlive(process.pid)).toBe(true);
     expect(pidAlive(2 ** 30)).toBe(false);
+  });
+
+  it('startOf gives a time not later than now for this process, and null for no process', () => {
+    const { startOf } = defaultJobsDeps();
+    const mine = startOf(process.pid);
+    expect(typeof mine).toBe('number');
+    expect(Number.isFinite(mine)).toBe(true);
+    expect(mine!).toBeLessThanOrEqual(Date.now());
+    expect(startOf(2 ** 30)).toBeNull();
+  });
+
+  it('startOf gives null on win32 without running anything', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      expect(defaultJobsDeps().startOf(process.pid)).toBeNull();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('newId gives eight hex characters', () => {

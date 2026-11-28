@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { JobState } from '../scheduler/contract/index.js';
-import { jobDir, writeRecord } from './store.js';
+import { jobDir, QUEUED_LIMIT_MS, writeRecord } from './store.js';
 import { harness, record, sink, type Harness } from './testing.js';
 import { cancelJob, watchJob } from './watch.js';
 
@@ -163,6 +163,36 @@ describe('cancelJob', () => {
   it('rejects when the job does not exist', async () => {
     const h = harness();
     await expect(cancelJob(h.deps, ID)).rejects.toThrow('no such job: aaaaaaaa');
+  });
+
+  it('rejects for an id that is not eight hex characters, as watchJob does', async () => {
+    const h = harness();
+    h.mem.dirs.add('/s/x');
+    h.mem.files.set('/s/x/job.json', Buffer.from(JSON.stringify(record({ id: 'x' }))));
+    await expect(cancelJob(h.deps, '../x')).rejects.toThrow('no such job: ../x');
+    await expect(watchJob(h.deps, '../x', { waitMs: null, out: sink() })).rejects.toThrow(
+      'no such job: ../x'
+    );
+    expect(h.killed).toEqual([]);
+  });
+
+  it('calls kill for nothing on a lost job whose pid another process has', async () => {
+    const T = 1_700_000_000_000;
+    const h = harness();
+    h.put({ id: ID, state: 'running', runnerPid: 7 }, undefined, String(T));
+    h.alive.add(7);
+    h.starts.set(7, T + 60_000);
+    const job = await cancelJob(h.deps, ID);
+    expect(job.state).toBe('lost');
+    expect(h.killed).toEqual([]);
+    expect(h.clock.t).toBe(1_000_000);
+
+    const old = harness();
+    old.put({ id: ID }, '4001');
+    old.alive.add(4001);
+    old.clock.t += QUEUED_LIMIT_MS + 1;
+    expect((await cancelJob(old.deps, ID)).state).toBe('lost');
+    expect(old.killed).toEqual([]);
   });
 
   it('returns a final record unchanged and signals nothing', async () => {
