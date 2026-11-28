@@ -317,6 +317,21 @@ describe('fitFifo', () => {
       });
     });
 
+    it('step 5: a maxRunning that is not a number decides like a missing one', () => {
+      const bad = { maxRunning: null } as unknown as Record<string, number>;
+      const d = decide({ ...ceilingInput, params: bad });
+      expect(d).toEqual(decide({ ...ceilingInput, params: {} }));
+      expect(d).toEqual({
+        admit: null,
+        braked: [],
+        reasons: {
+          a: { kind: 'ceiling', running: 4, max: 4 },
+          b: { kind: 'ceiling', running: 4, max: 4 }
+        },
+        recheckInMs: 5000
+      });
+    });
+
     it('step 5: a set maxRunning lowers the ceiling', () => {
       const d = decide(
         input({
