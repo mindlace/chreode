@@ -1,6 +1,8 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TestModule } from 'vitest/node';
 import { truncateError, type FlakeEvent } from '../flakes/log.js';
 import type { TelemetryRecord } from '../scheduler/contract/index.js';
@@ -58,6 +60,18 @@ function collect(options: FlakeReporterOptions = {}) {
   const reporter = new VitestFlakeReporter({ ...options, append: (e) => void events.push(e) });
   return { events, reporter };
 }
+
+// Simulates a gated run that inherits CHREODE_TELEMETRY. Registered before the guard below, so
+// the guard has to win; only active inside the regression describe at the end of this file.
+let inheritedPath: string | undefined;
+beforeEach(() => {
+  if (inheritedPath) vi.stubEnv('CHREODE_TELEMETRY', inheritedPath);
+});
+
+beforeEach(() => {
+  // Keep reporter specs out of any CHREODE_TELEMETRY inherited from a gated run.
+  vi.stubEnv('CHREODE_TELEMETRY', '');
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -225,5 +239,24 @@ describe('VitestFlakeReporter telemetry', () => {
         retried: 0
       }
     ]);
+  });
+});
+
+describe('VitestFlakeReporter env isolation', () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'chreode-reporter-env-'));
+    inheritedPath = join(dir, 'inherited.jsonl');
+  });
+  afterAll(() => {
+    inheritedPath = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not write default-sink telemetry into an inherited CHREODE_TELEMETRY file', () => {
+    // collect() injects no telemetry sink, so the reporter uses the default appendTelemetry sink.
+    const { reporter } = collect();
+    reporter.onTestRunEnd([testModule('client', 'src/store.spec.ts', TREE)]);
+    expect(existsSync(inheritedPath!)).toBe(false);
   });
 });

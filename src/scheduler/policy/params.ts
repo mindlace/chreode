@@ -23,7 +23,9 @@ export const DEFAULTS: Readonly<FitFifoParams> = Object.freeze({
 export function resolveParams(params: Record<string, number>): FitFifoParams {
   const resolved: FitFifoParams = { ...DEFAULTS };
   for (const name of Object.keys(DEFAULTS) as (keyof FitFifoParams)[]) {
-    if (Object.hasOwn(params, name)) resolved[name] = params[name];
+    if (!Object.hasOwn(params, name)) continue;
+    const value: unknown = params[name];
+    if (typeof value === 'number' && Number.isFinite(value)) resolved[name] = value;
   }
   return resolved;
 }
