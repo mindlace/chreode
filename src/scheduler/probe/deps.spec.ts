@@ -27,7 +27,8 @@ describe('defaultRun', () => {
     expect(mockExec).toHaveBeenCalledTimes(1);
     expect(call[0]).toBe('ps');
     expect(call[1]).toEqual(['-x']);
-    expect(call[2]).toMatchObject({ encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 ** 2 });
+    expect(call[2]).toMatchObject({ encoding: 'utf8', maxBuffer: 16 * 1024 ** 2 });
+    expect(call[2]).toHaveProperty('timeout', 5000);
     expect(typeof call[call.length - 1]).toBe('function');
   });
 
