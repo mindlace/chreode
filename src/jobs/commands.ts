@@ -56,7 +56,10 @@ export async function watchToEnd(
       off = io.onSigint(() => resolve(null));
     });
     try {
-      const first = await Promise.race([api.watchJob(id, watchOpts), interrupted]);
+      const watch = api.watchJob(id, watchOpts);
+      // A watch no longer waited for can still reject; that must never go unhandled.
+      watch.catch(() => {});
+      const first = await Promise.race([watch, interrupted]);
       if (first === null) {
         try {
           await api.cancelJob(id);

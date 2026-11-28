@@ -274,6 +274,36 @@ describe('watchToEnd', () => {
     expect(watches).toBe(1);
   });
 
+  it('at a terminal, a watch that rejects after the function returned is handled and changes nothing', async () => {
+    let rejectWatch: (error: Error) => void = () => {};
+    const watch = new Promise<JobRecord>((_resolve, reject) => {
+      rejectWatch = reject;
+    });
+    const rejectionHandlers: unknown[] = [];
+    const originalThen = watch.then.bind(watch);
+    watch.then = ((onFulfilled: unknown, onRejected: unknown) => {
+      if (typeof onRejected === 'function') rejectionHandlers.push(onRejected);
+      return originalThen(onFulfilled as never, onRejected as never);
+    }) as typeof watch.then;
+    const api = stubApi({
+      watchJob: () => watch,
+      cancelJob: async () => job({ state: 'cancelled', exitCode: 130 })
+    });
+    const i = io({ stdinIsTerminal: true });
+    const done = watchToEnd('aaaaaaaa', { waitMs: null, json: null }, i, api);
+    i.sigint();
+    expect(await done).toBe(130);
+    const out = i.out();
+    const err = i.err();
+    // The race already holds one rejection handler; the function adds its own no-op one.
+    expect(rejectionHandlers.length).toBeGreaterThanOrEqual(2);
+    rejectWatch(new Error('job directory removed'));
+    await watch.catch(() => {});
+    expect(i.out()).toBe(out);
+    expect(i.err()).toBe(err);
+    expect(i.handlers()).toBe(0);
+  });
+
   it('at a terminal, removes the handler when the watch ends by itself', async () => {
     const i = io({ stdinIsTerminal: true });
     const seen: number[] = [];
