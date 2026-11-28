@@ -13,3 +13,5 @@ export * from './session.js';
 export * from './steps.js';
 export * from './telemetry.js';
 export * from './units.js';
+export * from './wait.js';
+export * from './duration.js';
