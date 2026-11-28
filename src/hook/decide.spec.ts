@@ -101,6 +101,8 @@ describe('decideCommand', () => {
     ['bash -c "cd $DIR && ls"', ALLOW],
     ['bash -c "vitest $FILES"', VITEST],
     ['bash -c "$CMD run"', HIDDEN],
+    [`bash -c "'"$X"'"`, ALLOW],
+    ['bash -c "\\\\$X"', ALLOW],
     // command -v and -V
     ['command -v vitest', ALLOW],
     ['command -V tsc', ALLOW],
