@@ -16,7 +16,7 @@ function sweepExpired(deps: JobsDeps): void {
   }
 }
 
-/** Step 7: the directory, the record, output.log and the runner. Returns the runner's pid. */
+/** Step 7: the directory, the record, output.log and the runner. Returns the job record, with its runnerPid. */
 function startJob(
   deps: JobsDeps,
   spec: JobSpec,

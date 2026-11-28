@@ -90,6 +90,36 @@ describe('readJob', () => {
     expect(readStored(h.deps, 'aaaaaaaa')?.state).toBe('running');
   });
 
+  it('returns the final record when the job finishes between the read and the pid check', () => {
+    const h = harness();
+    const rec = h.put({ id: 'aaaaaaaa', state: 'running', runnerPid: 7 });
+    h.deps.pidAlive = () => {
+      writeRecord(h.deps, {
+        ...rec,
+        state: 'passed',
+        exitCode: 0,
+        finishedAt: h.clock.t
+      });
+      return false;
+    };
+    const job = readJob(h.deps, 'aaaaaaaa');
+    expect(job?.state).toBe('passed');
+    expect(job?.exitCode).toBe(0);
+    expect(job?.runnerPid).toBe(7);
+  });
+
+  it('reports lost when the second read is still active, checking the pid once', () => {
+    const h = harness();
+    h.put({ id: 'aaaaaaaa', state: 'running', runnerPid: 7 });
+    let calls = 0;
+    h.deps.pidAlive = () => {
+      calls++;
+      return false;
+    };
+    expect(readJob(h.deps, 'aaaaaaaa')?.state).toBe('lost');
+    expect(calls).toBe(1);
+  });
+
   it('leaves a final state alone when the runner is gone', () => {
     const h = harness();
     h.put({ id: 'aaaaaaaa', state: 'passed', runnerPid: 7 });

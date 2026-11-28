@@ -47,6 +47,10 @@ export function readJob(deps: JobsDeps, id: string): JobRecord | null {
   if (!stored) return null;
   const job: JobRecord = { ...stored, runnerPid: stored.runnerPid ?? readPidFile(deps, id) };
   if (isActive(job) && job.runnerPid !== null && !deps.pidAlive(job.runnerPid)) {
+    // The runner may have written its final record and exited since the first read.
+    const again = readStored(deps, id);
+    if (!again) return null;
+    if (!isActive(again)) return { ...again, runnerPid: again.runnerPid ?? job.runnerPid };
     job.state = 'lost';
   }
   return job;

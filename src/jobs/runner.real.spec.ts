@@ -31,6 +31,7 @@ it('runs a real detached job runner to the end', async () => {
         env: { ...spec.env, CHREODE_JOB: id },
         stdio: ['ignore', outputFd, outputFd]
       });
+      child.on('error', () => {});
       child.unref();
       if (child.pid === undefined) throw new Error('fixture did not start');
       return child.pid;
