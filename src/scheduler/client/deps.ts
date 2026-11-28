@@ -42,9 +42,9 @@ export function resolveDeps(over: Partial<ClientDeps> = {}): ClientDeps {
     spawnScheduler: (paths, env) => startScheduler(paths, env),
     lock: (path) =>
       fileLock({
-        label: 'signoff',
+        label: 'machine',
         lockPath: path,
-        hint: 'The holder is another chreode signoff on this machine (any repo). Do not kill it; wait it out.',
+        hint: 'The holder is the chreode scheduler or another chreode run on this machine (any repo). Do not kill it; wait it out.',
         log
       }),
     now: Date.now,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SchedulerMessage, UnitOutcome } from '../contract/protocol.js';
 import { SchedulerCancelled, SchedulerWaitTimeout, type Session } from '../contract/session.js';
 import type { UnitSpec } from '../contract/units.js';
-import { fakeScheduler, flush, manualClock, testDeps } from './fake-scheduler.js';
+import { fakeScheduler, flush, manualClock, testDeps, WELCOME } from './fake-scheduler.js';
 import { openSession } from './index.js';
 
 const outcome: UnitOutcome = { state: 'passed', exitCode: 0, durationMs: 12 };
@@ -167,6 +167,28 @@ describe('losing the scheduler while an acquire is pending', () => {
     expect(sched.connectCalls).toHaveLength(calls);
     expect(sched.connections).toHaveLength(1);
     expect(deps.locks).toEqual([]);
+    expect(session.mode).toBe('scheduled');
+  });
+});
+
+describe('a reconnection to a retiring scheduler', () => {
+  it('a reconnection after a loss logs the retiring line once', async () => {
+    const { session, sched, clock, deps } = await open();
+    const acquiring = session.acquire(0);
+    await flush();
+    let hellos = 0;
+    sched.respond = (message, conn) => {
+      if (message.type !== 'hello') return;
+      hellos++;
+      conn.send(hellos <= 2 ? { type: 'retiring' } : WELCOME);
+    };
+    sched.connections[0].drop();
+    await flush();
+    await clock.advance(4_000);
+    expect(hellos).toBe(3);
+    expect(deps.logs).toEqual(['[chreode] waiting for an older scheduler to finish its work']);
+    sched.last().send(grantFor(0, { requestId: 'r2' }));
+    expect((await acquiring).id).toBe('g1');
     expect(session.mode).toBe('scheduled');
   });
 });

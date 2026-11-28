@@ -228,6 +228,125 @@ describe('connectScheduler', () => {
     });
   });
 
+  describe('the retiring line', () => {
+    const line = '[chreode] waiting for an older scheduler to finish its work';
+
+    it('tells onRetiring once across several retiring answers', async () => {
+      const told: string[] = [];
+      let hellos = 0;
+      sched.respond = (message, conn) => {
+        if (message.type !== 'hello') return;
+        hellos++;
+        conn.send(hellos <= 3 ? { type: 'retiring' } : WELCOME);
+      };
+      const connecting = connectScheduler(deps, {
+        start: true,
+        deadline,
+        onRetiring: (l) => told.push(l)
+      });
+      await flush();
+      await clock.advance(6_000);
+      expect((await connecting).welcome).toEqual(WELCOME);
+      expect(told).toEqual([line]);
+      expect(deps.logs).toEqual([]);
+    });
+
+    it('tells nothing when the first answer is welcome, or when start is false', async () => {
+      const told: string[] = [];
+      await connectScheduler(deps, { start: true, deadline, onRetiring: (l) => told.push(l) });
+      sched.respond = (_message, conn) => conn.send({ type: 'retiring' });
+      await expect(
+        connectScheduler(deps, { start: false, deadline, onRetiring: (l) => told.push(l) })
+      ).rejects.toMatchObject({ kind: 'retiring' });
+      expect(told).toEqual([]);
+    });
+  });
+
+  describe('when its signal aborts', () => {
+    it('ends the start retries at once, with no further connect', async () => {
+      const controller = new AbortController();
+      sched.listening = false;
+      const connecting = connectScheduler(deps, {
+        start: true,
+        deadline,
+        signal: controller.signal
+      });
+      const assertion = expect(connecting).rejects.toBeInstanceOf(SchedulerUnavailable);
+      await flush();
+      await clock.advance(150);
+      controller.abort();
+      await assertion;
+      expect(clock.now()).toBe(150);
+      sched.listening = true;
+      await clock.advance(10_000);
+      expect(sched.connectCalls).toHaveLength(2);
+      expect(sched.connections).toHaveLength(0);
+    });
+
+    it('ends the hello wait at once and closes the connection', async () => {
+      const controller = new AbortController();
+      sched.respond = () => {};
+      const connecting = connectScheduler(deps, {
+        start: true,
+        deadline,
+        signal: controller.signal
+      });
+      const assertion = expect(connecting).rejects.toBeInstanceOf(SchedulerUnavailable);
+      await flush();
+      await clock.advance(1_000);
+      controller.abort();
+      await assertion;
+      expect(clock.now()).toBe(1_000);
+      expect(sched.last().closedByClient).toBe(true);
+    });
+
+    it('ends the retiring wait at once, with no further connect', async () => {
+      const controller = new AbortController();
+      sched.respond = (_message, conn) => conn.send({ type: 'retiring' });
+      const connecting = connectScheduler(deps, {
+        start: true,
+        deadline,
+        signal: controller.signal
+      });
+      const assertion = expect(connecting).rejects.toBeInstanceOf(SchedulerUnavailable);
+      await flush();
+      await clock.advance(500);
+      controller.abort();
+      await assertion;
+      expect(clock.now()).toBe(500);
+      await clock.advance(10_000);
+      expect(sched.connections).toHaveLength(1);
+      expect(deps.spawned).toHaveLength(0);
+    });
+
+    it('closes a connect still in flight when it aborts', async () => {
+      const controller = new AbortController();
+      let arrive: () => void = () => {};
+      deps = testDeps(sched, clock, {
+        transport: {
+          connect: (socketPath) =>
+            new Promise<Channel>((resolve) => {
+              arrive = () => resolve(sched.transport.connect(socketPath));
+            })
+        }
+      });
+      const connecting = connectScheduler(deps, {
+        start: true,
+        deadline,
+        signal: controller.signal
+      });
+      const assertion = expect(connecting).rejects.toBeInstanceOf(SchedulerUnavailable);
+      await flush();
+      controller.abort();
+      await assertion;
+      arrive();
+      await flush();
+      expect(sched.connections).toHaveLength(1);
+      expect(sched.last().closedByClient).toBe(true);
+      expect(sched.last().received).toEqual([]);
+    });
+  });
+
   it('closes a connect that resolves after the start limit', async () => {
     let calls = 0;
     let arrive: () => void = () => {};
