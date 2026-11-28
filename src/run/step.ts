@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { AllowlistEntry } from '../config/types.js';
-import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { MachineLock } from '../lock/machine-lock.js';
+import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { PlannedStep } from '../signoff/plan.js';
 import { decidePolicedOutcome } from './stderr.js';
 

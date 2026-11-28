@@ -39,6 +39,16 @@ describe('runWithTimeout', () => {
     expect(r).toMatchObject({ code: 3, timedOut: false, interrupted: false });
   });
 
+  it('calls onSpawn once with the pid of the child', async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), 'chreode-step-')), 'pid');
+    const pids: number[] = [];
+    await runWithTimeout(`echo $$ > ${pidFile}`, 10_000, {
+      signals: new EventEmitter(),
+      onSpawn: (pid) => void pids.push(pid)
+    });
+    expect(pids).toEqual([Number(readFileSync(pidFile, 'utf8'))]);
+  });
+
   it('passes env to the command', async () => {
     const r = await runWithTimeout('test "$CHREODE_SIGNOFF" = 1', 10_000, {
       env: { ...process.env, CHREODE_SIGNOFF: '1' },
