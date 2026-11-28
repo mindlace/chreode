@@ -638,3 +638,93 @@ describe('chreode scheduler, end to end: check', { timeout: 60_000 }, () => {
     expect(jobs.map((j) => j.kind)).toEqual(['check']);
   });
 });
+
+const HOOK = { type: 'command', command: 'npx --no-install chreode hook' };
+const HOOK_SETTINGS = {
+  hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [HOOK] }],
+    SessionStart: [{ hooks: [HOOK] }],
+    SubagentStart: [{ hooks: [HOOK] }]
+  }
+};
+
+describe('chreode scheduler, end to end: hook and install', { timeout: 60_000 }, () => {
+  let sb: Sandbox;
+  afterEach(() => {
+    const stop = teardown(sb);
+    expect(stop.status, stop.out).toBe(0);
+  });
+  const bash = (command: string) =>
+    JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+
+  it('hook denies a mediated command and says nothing for an unmediated one', () => {
+    sb = setup();
+    const denied = cli(sb, ['hook'], {}, bash('npx vitest run src/a.spec.ts'));
+    expect(denied.status, denied.out).toBe(0);
+    expect(JSON.parse(denied.stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason:
+          '[chreode] `vitest` runs through the test queue here. Use: npm test'
+      }
+    });
+
+    const allowed = cli(sb, ['hook'], {}, bash('git status'));
+    expect(allowed.status, allowed.out).toBe(0);
+    expect(allowed.stdout).toBe('');
+  });
+
+  it('hook answers SessionStart with context naming the mediated command and its replacement', () => {
+    sb = setup();
+    const r = cli(sb, ['hook'], {}, JSON.stringify({ hook_event_name: 'SessionStart' }));
+    expect(r.status, r.out).toBe(0);
+    const answer = JSON.parse(r.stdout) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
+    expect(answer.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(answer.hookSpecificOutput.additionalContext.split('\n')).toEqual([
+      "[chreode] Heavy commands in this repo run through chreode's test queue, so the machine is not overloaded.",
+      'Instead of `vitest`, use: npm test',
+      'For any other heavy command, use: npx chreode run -- <command>',
+      'To run the steps your changes need without pushing, use: npx chreode check',
+      'These behave like any command: the output is printed as it arrives, and the exit status is the result.',
+      'Do not tee or redirect the output to keep it. chreode stores it, and `npx chreode wait <job>` prints it again.',
+      'If a run says its result is pending, it names a `chreode wait <job>` command. Run that to get the result.'
+    ]);
+  });
+
+  it('install --no-protect wraps the mediated script, installs three hooks, and is idempotent', () => {
+    sb = setup();
+    const pkg = join(sb.work, 'package.json');
+    const settings = join(sb.work, '.claude/settings.json');
+
+    const first = cli(sb, ['install', '--no-protect']);
+    expect(first.status, first.out).toBe(0);
+    const pkgText = readFileSync(pkg, 'utf8');
+    expect(JSON.parse(pkgText)).toEqual({
+      name: 'sandbox',
+      private: true,
+      scripts: { test: 'chreode run --label test -- vitest run', build: 'tsc -p .' }
+    });
+    const settingsText = readFileSync(settings, 'utf8');
+    expect(JSON.parse(settingsText)).toEqual(HOOK_SETTINGS);
+    expect(first.out).toContain('[chreode] wrapped test: chreode run --label test -- vitest run');
+    expect(first.out).toContain('[chreode] package.json: 1 script wrapped');
+    expect(first.out).toContain(
+      '[chreode] .claude/settings.json: added hooks for PreToolUse, SessionStart, SubagentStart'
+    );
+    expect(first.out).toContain(
+      '[chreode] install: wrap-scripts ok, hook install ok, protect skipped'
+    );
+    expect(first.out).toContain('[chreode] review and commit: package.json, .claude/settings.json');
+
+    const second = cli(sb, ['install', '--no-protect']);
+    expect(second.status, second.out).toBe(0);
+    expect(readFileSync(pkg, 'utf8')).toBe(pkgText);
+    expect(readFileSync(settings, 'utf8')).toBe(settingsText);
+    expect(second.out).toContain('[chreode] package.json: nothing to wrap');
+    expect(second.out).toContain('[chreode] .claude/settings.json: hooks already installed');
+    expect(second.out).not.toContain('[chreode] review and commit');
+  });
+});
