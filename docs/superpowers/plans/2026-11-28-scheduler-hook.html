@@ -1,0 +1,860 @@
+<article>
+  <header>
+    <h1>Mediation hook implementation plan</h1>
+    <p>Builds the real S12: <code>decideCommand</code>, <code>analyseScript</code>, <code>sessionContext</code> and <code>hookCommand</code>, under <code>src/hook/**</code>.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <p><strong>Goal:</strong> the <code>chreode hook</code> command tells a starting session which commands to use and denies configured heavy commands typed directly; <code>analyseScript</code> classifies a package script for the <code>install</code> unit.</p>
+    <p><strong>Architecture:</strong> three pure layers and one I/O shell. <code>program.ts</code> finds the program of one simple command from its words. <code>walk.ts</code> parses a command string with <code>unbash</code> and collects every simple command. <code>decide.ts</code> joins the two into one list of findings that both <code>decideCommand</code> and <code>analyseScript</code> read. <code>command.ts</code> is <code>hookCommand</code>, with all I/O injected.</p>
+    <p><strong>Tech stack:</strong> TypeScript, ESM, Node 22.12 or later, vitest, <code>unbash</code> 6 (already a dependency once <code>contracts</code> has merged).</p>
+    <p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-scheduler-hook-design.html</code>, sections <code>sec-io</code>, <code>sec-context</code>, <code>sec-analyse</code>, <code>sec-decide</code>, <code>sec-program</code>, <code>sec-match</code>, <code>sec-tests</code>. Read it from the package worktree, <code>/Users/mindlace/Projects/chreode/.claude/worktrees/test-scheduler</code>, not from this branch's copy.</p>
+
+    <section id="sec-files">
+      <h3>Files</h3>
+      <table id="tbl-files">
+        <caption>Files this plan writes, all under <code>src/hook/</code></caption>
+        <thead><tr><th scope="col">File</th><th scope="col">Holds</th><th scope="col">Task</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>program.ts</code>, <code>program.spec.ts</code></th><td>The four constant lists of the spec and <code>findProgram</code>.</td><td>1</td></tr>
+          <tr><th scope="row"><code>walk.ts</code>, <code>walk.spec.ts</code></th><td><code>walkCommand</code>: parse, collect simple commands, nesting limit.</td><td>2</td></tr>
+          <tr><th scope="row"><code>decide.ts</code>, <code>decide.spec.ts</code></th><td><code>inspect</code>, <code>decideCommand</code>, the three reason texts.</td><td>3</td></tr>
+          <tr><th scope="row"><code>analyse.ts</code>, <code>analyse.spec.ts</code></th><td><code>analyseScript</code>, over <code>inspect</code>.</td><td>4</td></tr>
+          <tr><th scope="row"><code>context.ts</code>, <code>context.spec.ts</code></th><td><code>sessionContext</code>.</td><td>5</td></tr>
+          <tr><th scope="row"><code>command.ts</code>, <code>command.spec.ts</code></th><td><code>HookDeps</code> and <code>hookCommand</code>.</td><td>5</td></tr>
+          <tr><th scope="row"><code>index.ts</code></th><td>Exists as a stub from <code>contracts</code>. Each task replaces the stubs it makes real with re-exports. Its export names and signatures never change.</td><td>3, 4, 5</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>The contract types come from where the stub <code>src/hook/index.ts</code> already imports them: <code>HookDecision</code>, <code>ScriptAnalysis</code>, <code>CommandFn</code> and <code>ENV</code> from <code>src/scheduler/contract/index.js</code>, <code>MediatedCommand</code> from <code>src/config/types.js</code>, <code>repoConfigLoader</code> from <code>src/config/repo.js</code>. Follow the stub's import lines if they differ.</li>
+        <li>No file outside <code>src/hook/**</code> is edited. If a step seems to need one (a <code>tsconfig.json</code> setting for <code>unbash</code>'s types, for example), stop and report it; do not make the edit.</li>
+        <li>Each task ends with these checks, all clean: <code>npx vitest run src/hook</code>, <code>npx tsc -p tsconfig.json</code>, <code>npx eslint src/hook</code>, <code>npx prettier --check src/hook</code>.</li>
+        <li>Tests are tables (<code>it.each</code>) of inputs and expected values. No timers, no real stdin, no filesystem, no process.</li>
+      </ul>
+    </section>
+
+    <section id="sec-parser-facts">
+      <h3>What is known about <code>unbash</code></h3>
+      <p>Read from the published types of version 6.0.5, not run. Check each against <code>node_modules/unbash/dist/types.d.ts</code> before relying on it.</p>
+      <ul>
+        <li><code>import { parse, forEachChild } from 'unbash'</code>. <code>parse(source)</code> does not throw on bad syntax. It returns a <code>ParsedScript</code> with an optional <code>errors</code> list. Every nested script (a command substitution's <code>script</code>) has its own <code>errors</code>.</li>
+        <li>A script holds <code>commands: Statement[]</code>. A <code>Statement</code> has <code>command</code> and <code>background</code>. <code>;</code> and newlines only separate statements.</li>
+        <li>A simple command is a node of type <code>Command</code>: <code>name</code> (a <code>Word</code> or undefined), <code>prefix</code> (assignments and redirections), <code>suffix</code> (words, assignments and redirections), and the derived <code>args</code> and <code>redirects</code>.</li>
+        <li>Other node types: <code>Pipeline</code> (also carries the prefixes <code>!</code> and <code>time</code>, so <code>time tsc</code> is a <code>Pipeline</code>, not a word), <code>AndOr</code>, <code>Subshell</code>, <code>BraceGroup</code>, <code>If</code>, <code>For</code>, <code>ArithmeticFor</code>, <code>Select</code>, <code>While</code>, <code>Case</code>, <code>Function</code>, <code>Coproc</code>, <code>Redirected</code>, <code>TestCommand</code>, <code>ArithmeticCommand</code>.</li>
+        <li><code>forEachChild(node, cb)</code> visits the direct children of any node, word parts and substitution scripts among them. Recursing with it reaches every <code>Command</code>; walking fields by hand misses some.</li>
+        <li>A <code>Word</code> has <code>text</code> (the source slice), <code>value</code> (quotes and escapes removed) and optional <code>parts</code>. A word with no <code>parts</code> is a bare literal. Part types <code>Literal</code>, <code>SingleQuoted</code> and <code>AnsiCQuoted</code> are literal; a <code>DoubleQuoted</code> part is literal when all its children are <code>Literal</code>. Every other part type is an expansion or a pattern.</li>
+        <li>A command substitution is a word part of type <code>CommandExpansion</code> with a parsed <code>script</code>; a process substitution is <code>ProcessSubstitution</code>, likewise.</li>
+        <li>Every node has <code>pos</code> and <code>end</code>, offsets into the source.</li>
+        <li>Not confirmed: whether an unterminated quote is reported in <code>errors</code>. Task 2 finds out.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <p>The unit's interface rows and the design's global constraints, word for word from the spec.</p>
+    <table id="tbl-interfaces">
+      <caption>Interface table</caption>
+      <thead>
+        <tr><th scope="col">Row</th><th scope="col">Owner</th><th scope="col">Layer</th><th scope="col">Summary</th><th scope="col">Contract</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">S12</th><td>hook</td><td>decomposition choice</td><td>The hook's answers: a decision per command, and session context.</td><td><a href="#sec-if-s12">S12</a></td></tr>
+        <tr><th scope="row">S10</th><td>contracts</td><td>decomposition choice</td><td>New keys in <code>chreode.config.ts</code>.</td><td><a href="#sec-if-s10">S10</a></td></tr>
+        <tr><th scope="row">S7</th><td>client</td><td>model commitment</td><td>The synchronous gate and the environment variables.</td><td><a href="#sec-if-s7">S7</a></td></tr>
+      </tbody>
+    </table>
+    <section id="sec-if-s12">
+      <h3>S12 Hook decision</h3>
+      <pre><code data-lang="ts">export type HookDecision =
+  | { allow: true }
+  | { allow: false; reason: string };
+
+export type ScriptAnalysis =
+  | { kind: 'clear' }
+  | { kind: 'mediated'; match: string; simple: boolean }
+  | { kind: 'unanalysable' };
+
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;
+export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;</code></pre>
+      <pre><code data-lang="sh"># the command of every chreode hook in a consumer repo's .claude/settings.json
+npx --no-install chreode hook</code></pre>
+      <ul>
+        <li><code>chreode hook</code> reads the Claude Code hook input as JSON on stdin and prints its answer as JSON on stdout. It always exits 0.</li>
+        <li>It answers three hook events, told apart by the input's <code>hook_event_name</code>: <code>PreToolUse</code>, <code>SessionStart</code> and <code>SubagentStart</code>. For any other event it prints nothing.</li>
+        <li>For <code>PreToolUse</code> it prints a permission decision, by the rules below.</li>
+        <li>For <code>SessionStart</code> and <code>SubagentStart</code> it prints the text of <code>sessionContext(mediate)</code> as the event's <code>additionalContext</code>, so an agent knows the commands to use before it runs anything. It prints nothing when that text is null.</li>
+        <li><code>sessionContext</code> returns null for an empty <code>mediate</code> list. Otherwise it names each entry's <code>match</code> and <code>use</code>, then <code>chreode run</code>, <code>chreode check</code> and <code>chreode wait</code>. The hook spec gives the text.</li>
+        <li>A subagent gets the text through <code>SubagentStart</code>, because <code>SessionStart</code> is not documented to fire for subagents.</li>
+        <li><code>analyseScript</code> classifies the body of a package script for <code>wrap-scripts</code> (S15). It uses the same parser and the same program-finding rules as <code>decideCommand</code>.</li>
+        <li>It returns <code>mediated</code>, with the entry's <code>match</code>, when <code>decideCommand</code> would deny the body for matching an entry.</li>
+        <li>It returns <code>unanalysable</code> when <code>decideCommand</code> would deny the body for any other reason, and <code>clear</code> when it would allow it.</li>
+        <li>When any simple command in the body matches an entry, the answer is <code>mediated</code>, whatever else the body holds.</li>
+        <li><code>simple</code> is true when the whole body is one simple command with no leading variable assignment and no redirection.</li>
+        <li><code>simple</code> is false when the program follows <code>command</code>, <code>exec</code> or <code>time</code>. Those are shell words, and a wrapped script starts its command without a shell.</li>
+        <li>A command is denied when any simple command in it invokes a <code>match</code>: directly, through a package runner such as <code>npx</code>, or behind a wrapper such as <code>timeout</code>. The hook spec lists both sets in full.</li>
+        <li>When <code>chreode.config.ts</code> cannot be loaded, the hook allows, so an agent can repair the config.</li>
+        <li>The denial reason names the matched command and its <code>use</code> text.</li>
+        <li>A command chreode itself would mediate is allowed: anything whose program is <code>chreode</code>, and any <code>npm run</code> script not listed in <code>mediate</code>.</li>
+        <li>When <code>CHREODE_GRANT</code> is set in the hook's environment, every command is allowed.</li>
+        <li>A script that <code>wrap-scripts</code> has wrapped is allowed like any other unlisted script, and its program is <code>chreode</code>.</li>
+        <li>A command the parser cannot analyse is denied, with a reason that says so. An empty <code>mediate</code> list allows everything without parsing.</li>
+        <li><code>eval</code>, <code>bash -c</code> and <code>sh -c</code> with a non-literal argument are denied when <code>mediate</code> is not empty.</li>
+        <li>The hook breaks a habit; it does not defeat an adversary. Routes it cannot see, such as a script file that runs a test runner, stay open and are caught by the gate where a gate exists.</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s10">
+      <h3>S10 Config additions</h3>
+      <pre><code data-lang="ts">export interface StepConfig {
+  // existing keys unchanged
+  holds?: string[];
+}
+
+export interface MediatedCommand {
+  /** A program name, or `npm run &lt;script&gt;`. */
+  match: string;
+  /** The command the denial tells the agent to use. */
+  use: string;
+}
+
+export interface ChreodeConfig {
+  // existing keys unchanged
+  mediate?: MediatedCommand[];
+}
+
+export interface ResolvedStep extends StepConfig {
+  holds: string[];
+}
+
+export interface ResolvedConfig {
+  mediate: MediatedCommand[];
+}</code></pre>
+      <pre><code data-lang="ts">// a consumer's chreode.config.ts
+steps: [
+  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], holds: ['port:4173'] }
+],
+mediate: [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' }
+]</code></pre>
+      <ul>
+        <li><code>holds</code> defaults to an empty array. Each entry is a non-empty string with no whitespace.</li>
+        <li><code>mediate</code> defaults to an empty array. <code>match</code> and <code>use</code> are non-empty strings.</li>
+        <li>The validator rejects a duplicate <code>match</code>.</li>
+        <li>Scheduler tuning is not in this file. It belongs to the machine, not the repo (S11).</li>
+      </ul>
+    </section>
+
+    <section id="sec-if-s7">
+      <h3>S7 Gate and environment</h3>
+      <pre><code data-lang="ts">// exported from '@mindlace/chreode/gate'
+export interface GateOptions {
+  label: string;
+  holds?: string[];
+}
+
+export function gate(options: GateOptions): void;
+
+export const ENV = {
+  grant: 'CHREODE_GRANT',
+  telemetry: 'CHREODE_TELEMETRY',
+  schedulerDir: 'CHREODE_SCHEDULER_DIR',
+  lockPath: 'CHREODE_LOCK_PATH',
+  noScheduler: 'CHREODE_NO_SCHEDULER',
+  job: 'CHREODE_JOB'
+} as const;</code></pre>
+      <pre><code data-lang="ts">// vitest.config.ts or playwright.config.ts in a consumer repo
+import { gate } from '@mindlace/chreode/gate';
+
+gate({ label: 'unit' });
+
+export default defineConfig({ /* ... */ });</code></pre>
+      <dl>
+        <dt><code>gate</code></dt><dd>Blocks the calling process until the scheduler grants it a unit, then returns.</dd>
+        <dt><code>CHREODE_GRANT</code></dt><dd>The id of the grant this process runs inside. Its presence means "do not ask again".</dd>
+        <dt><code>CHREODE_TELEMETRY</code></dt><dd>The file the reporters append telemetry records to.</dd>
+        <dt><code>CHREODE_LOCK_PATH</code></dt><dd>The machine lock's path. Set without <code>CHREODE_SCHEDULER_DIR</code>, it also means "no scheduler", so a test that isolates itself with this one variable stays isolated.</dd>
+        <dt><code>CHREODE_SCHEDULER_DIR</code></dt><dd>Moves the socket, the log and the leadership lock under one directory. It exists for test isolation.</dd>
+        <dt><code>CHREODE_JOB</code></dt><dd>The id of the job this process works for. A job runner sets it; a session copies it into its request.</dd>
+        <dt><code>CHREODE_NO_SCHEDULER</code></dt><dd>When <code>1</code>, sessions go straight to serial fallback and the gate returns at once.</dd>
+      </dl>
+      <ul>
+        <li><code>gate</code> is synchronous. It runs a helper process that enqueues one <code>direct</code> unit with <code>holderPid</code> set to the caller's pid, waits for the grant, prints it and exits.</li>
+        <li>When <code>CHREODE_GRANT</code> is already set, <code>gate</code> returns at once. This covers runner worker processes, configs evaluated twice, and runs started by a granted step.</li>
+        <li>After a grant, <code>gate</code> sets <code>CHREODE_GRANT</code> and <code>CHREODE_TELEMETRY</code> in <code>process.env</code>, so child processes inherit them.</li>
+        <li>The grant ends when the calling process exits. Nothing has to release it.</li>
+        <li>The unit's <code>variant</code> comes from <code>process.argv</code> after the runner's own path.</li>
+        <li>While waiting, the helper writes the wait reason to stderr.</li>
+        <li>If the scheduler cannot be reached or started, <code>gate</code> writes one warning to stderr and returns. A direct run is never blocked by a broken scheduler.</li>
+        <li>The gate does not inspect arguments to decide whether to gate. Every invocation that loads the config is gated.</li>
+      </ul>
+    </section>
+    <ul>
+      <li>TypeScript only, Node 22.12 or later, ESM. No native code and no new runtime dependency except a shell parser for the hook.</li>
+      <li>All I/O is injected, as in the existing code, so every unit is tested without real sockets, timers, processes or the filesystem.</li>
+      <li>Three tests start real processes: the daemon's one socket test, the jobs unit's one runner test, and the <code>adoption</code> end-to-end test.</li>
+      <li>Spec files sit beside their source files. Tests use no fixed waits and raise no timeouts; chreode's own timing check applies. The one exception is the <code>adoption</code> end-to-end test, whose cases run under a 60-second limit that the timing check allows by a reviewed entry.</li>
+      <li>Every message line chreode prints starts with <code>[chreode]</code>. Listings, reports, a job's copied output and JSON are exempt.</li>
+      <li>Under a policed step, chreode writes nothing to stderr on a successful run.</li>
+      <li>A process chreode starts for itself (the scheduler, a job runner, the gate's helper) is a built JavaScript file of the installed package, found relative to the module that starts it. Code under test injects the function that starts it.</li>
+      <li>Every command function takes its flags, a <code>RunContext</code> or null, and an optional object of injected dependencies, in that order.</li>
+      <li>No test may contact the machine's real scheduler. Tests that start one set <code>CHREODE_SCHEDULER_DIR</code> to a temporary directory and remove it afterwards.</li>
+      <li>The scheduler enforces these invariants whatever the policy returns:
+        <ul>
+          <li>A unit is admitted only if its client asked for it and it is still waiting.</li>
+          <li>Two units with a common <code>holds</code> entry never run together.</li>
+          <li>An exclusive unit is admitted only when nothing is running, and nothing is admitted while it runs.</li>
+          <li>One request has at most one grant at a time.</li>
+          <li>A policy that throws or returns an unknown id admits nothing; the error goes to <code>daemonLog</code>.</li>
+          <li>The empty-machine rule in S11 keeps the queue moving.</li>
+        </ul>
+      </li>
+      <li>A scheduler failure never fails a run by itself. Sessions fall back to serial running; the gate returns with a warning.</li>
+      <li>The scheduler never kills, signals or slows a unit.</li>
+      <li>A job's work is done by exactly one process, its job runner. A watcher only reads.</li>
+      <li>Commit messages follow Conventional Commits and carry no tool attribution.</li>
+    </ul>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ol>
+      <li>A wrapper option that takes a value, such as <code>timeout -s KILL 60 vitest</code>, <code>env -u X FOO=1 vitest</code> or <code>nice -n 5 vitest</code>. A person expects the denial; taking the option's value for the program would allow it. Tested in Task 1.</li>
+      <li>A quoted or escaped program word, such as <code>'vitest' run</code>, <code>"vitest"</code> or <code>vi\test</code>. It runs vitest, so it is denied for the match, not as hidden. Tested in Tasks 2 and 3.</li>
+      <li>A command over several lines, and a heredoc. <code>echo a</code>, newline, <code>vitest</code> is denied. <code>cat &lt;&lt;EOF</code> with <code>vitest</code> in the body is allowed: the body is text. Tested in Task 3.</li>
+      <li>Forms outside the spec's list of compound forms: <code>vitest &amp;</code>, <code>! vitest</code>, <code>time vitest</code>, <code>f() { vitest; }</code>. Each still holds a simple command that runs vitest, so each is denied. Tested in Task 3.</li>
+      <li>Hook input that is JSON but not the expected shape: <code>null</code>, an array, a <code>tool_input</code> that is a string, a <code>command</code> that is a number or empty. The hook allows, writes nothing, returns 0 and does not throw. Tested in Task 5.</li>
+    </ol>
+  </section>
+
+  <hr>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Finding the program</h2>
+    <p>Implements spec <code>sec-program</code>. Pure, over a list of words; no parser.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/hook/program.ts</code></li>
+      <li>Test: <code>src/hook/program.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: nothing.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">/** One word of a simple command, after its leading assignments. */
+export interface CommandWord {
+  /** The word as written in the source. */
+  raw: string;
+  /** Its text with quotes and escapes removed, or null when it is not a plain literal. */
+  literal: string | null;
+}
+
+export type Program =
+  | { kind: 'none' } // no program word: only assignments, or a wrapper with nothing after it
+  | { kind: 'hidden' } // the command hides what it runs
+  | { kind: 'shell'; script: string } // bash, sh or zsh with a literal -c argument
+  | {
+      kind: 'found';
+      /** Base name of the program word, or null after a script runner. */
+      program: string | null;
+      /** The package script it runs, or null. */
+      script: string | null;
+      /** True when the program follows the wrapper `command`, `exec` or `time`. */
+      shellWord: boolean;
+    };
+
+export const WRAPPERS: readonly string[];
+export const RUNNERS: readonly string[];
+export const SCRIPT_RUNNERS: readonly string[];
+export const MANAGER_COMMANDS: readonly string[];
+export function findProgram(words: readonly CommandWord[]): Program;</code></pre>
+      </li>
+    </ul>
+    <h3>Rules</h3>
+    <ul>
+      <li>The four constants have exactly the values in spec <code>sec-program</code>.</li>
+      <li><code>findProgram</code> reads words left to right. At each position the candidate is the base name (after the last <code>/</code>) of the word's <code>literal</code>. A candidate whose <code>literal</code> is null gives <code>hidden</code>. Running out of words gives <code>none</code>.</li>
+      <li>Candidate <code>chreode</code>: return <code>found</code> with program <code>chreode</code>. Nothing after it is read.</li>
+      <li>Candidate <code>eval</code>: <code>hidden</code>.</li>
+      <li>Candidate <code>bash</code>, <code>sh</code> or <code>zsh</code>: look at the following words whose <code>raw</code> starts with <code>-</code>. If one is a short-option cluster containing <code>c</code> (<code>-c</code>, <code>-lc</code>, <code>-ec</code>), the word after it is the script: a null <code>literal</code> gives <code>hidden</code>, otherwise <code>shell</code> with that literal. With no such option, the shell itself is the program (<code>bash build.sh</code> is <code>found</code>, program <code>bash</code>).</li>
+      <li>Candidate in <code>WRAPPERS</code>: skip it, then skip its options (words whose <code>raw</code> starts with <code>-</code>) and the values the table below says they take, then go on. A lone <code>--</code> ends the options. Set <code>shellWord</code> when the wrapper is <code>command</code>, <code>exec</code> or <code>time</code>.</li>
+      <li>Candidate and the next word's literal, joined by a space, in <code>RUNNERS</code> (<code>npm exec</code>), or the candidate alone in <code>RUNNERS</code> (<code>npx</code>): skip it and every following word whose <code>raw</code> starts with <code>-</code>, then go on.</li>
+      <li>Candidate and the next word's literal in <code>SCRIPT_RUNNERS</code>: the word after those two is the script. Return <code>found</code> with program null and that script; a null <code>literal</code> gives <code>hidden</code>, no word gives <code>none</code>.</li>
+      <li>Candidate <code>npm</code>, <code>pnpm</code> or <code>yarn</code> followed by the literal <code>test</code>: <code>found</code>, program null, script <code>test</code>.</li>
+      <li>Candidate <code>pnpm</code> or <code>yarn</code> followed by a word not in <code>MANAGER_COMMANDS</code>: <code>found</code>, with the script that word's literal and the program its base name. A null <code>literal</code> gives <code>hidden</code>.</li>
+      <li>Anything else: <code>found</code> with the candidate as program and script null.</li>
+      <li>Wrappers and runners may follow each other in any order and number (<code>timeout 60 npx vitest</code>, <code>env nice vitest</code>).</li>
+    </ul>
+    <table id="tbl-wrapper-options">
+      <caption>Wrapper options that take the next word as their value, and other words a wrapper owns</caption>
+      <thead><tr><th scope="col">Wrapper</th><th scope="col">Options with a value</th><th scope="col">Also skipped</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>env</code></th><td><code>-u</code>, <code>-C</code>, <code>-P</code>, <code>-S</code></td><td>Every following word whose <code>raw</code> has the form <code>NAME=...</code>.</td></tr>
+        <tr><th scope="row"><code>time</code></th><td><code>-o</code></td><td></td></tr>
+        <tr><th scope="row"><code>nice</code></th><td><code>-n</code></td><td></td></tr>
+        <tr><th scope="row"><code>nohup</code></th><td></td><td></td></tr>
+        <tr><th scope="row"><code>timeout</code></th><td><code>-s</code>, <code>-k</code></td><td>The first word after the options: the duration.</td></tr>
+        <tr><th scope="row"><code>command</code></th><td></td><td></td></tr>
+        <tr><th scope="row"><code>exec</code></th><td><code>-a</code></td><td></td></tr>
+        <tr><th scope="row"><code>caffeinate</code></th><td><code>-t</code>, <code>-w</code></td><td></td></tr>
+      </tbody>
+    </table>
+    <p>A long option written <code>--name=value</code> is one word and takes no further value.</p>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write the failing test table in <code>src/hook/program.spec.ts</code>. A helper <code>w(text)</code> splits on spaces and makes each word <code>{ raw, literal: raw }</code>, except that a word starting with <code>$</code> gets <code>literal: null</code>. Rows, as <code>[input, expected]</code>:
+        <pre><code data-lang="ts">const found = (program: string | null, script: string | null = null, shellWord = false) => ({
+  kind: 'found', program, script, shellWord
+});
+
+it.each([
+  ['vitest run', found('vitest')],
+  ['./node_modules/.bin/vitest', found('vitest')],
+  ['/usr/bin/env vitest', found('vitest')],
+  ['env FOO=1 BAR=2 vitest', found('vitest')],
+  ['env -u X FOO=1 vitest', found('vitest')],
+  ['timeout 60 tsc', found('tsc')],
+  ['timeout -s KILL 60 vitest', found('vitest')],
+  ['timeout --signal=KILL 60 vitest', found('vitest')],
+  ['timeout $T vitest', found('vitest')],
+  ['nice -n 5 vitest', found('vitest')],
+  ['nohup vitest', found('vitest')],
+  ['caffeinate -i -t 60 vitest', found('vitest')],
+  ['command vitest', found('vitest', null, true)],
+  ['exec tsc', found('tsc', null, true)],
+  ['env time -p tsc', found('tsc', null, true)],
+  ['npx vitest', found('vitest')],
+  ['npx --no-install vitest run', found('vitest')],
+  ['bunx vitest', found('vitest')],
+  ['pnpx vitest', found('vitest')],
+  ['npm exec -- vitest', found('vitest')],
+  ['pnpm exec vitest', found('vitest')],
+  ['pnpm dlx vitest', found('vitest')],
+  ['yarn dlx vitest', found('vitest')],
+  ['bun x vitest', found('vitest')],
+  ['timeout 60 npx vitest', found('vitest')],
+  ['env nice vitest', found('vitest')],
+  ['npm run build', found(null, 'build')],
+  ['npm run-script build', found(null, 'build')],
+  ['pnpm run build', found(null, 'build')],
+  ['yarn run build', found(null, 'build')],
+  ['bun run build', found(null, 'build')],
+  ['time npm run build', found(null, 'build', true)],
+  ['npm test', found(null, 'test')],
+  ['pnpm test', found(null, 'test')],
+  ['yarn test', found(null, 'test')],
+  ['pnpm vitest', found('vitest', 'vitest')],
+  ['yarn build', found('build', 'build')],
+  ['pnpm install', found('pnpm')],
+  ['yarn add left-pad', found('yarn')],
+  ['npm install', found('npm')],
+  ['bun test', found('bun')],
+  ['npx chreode run -- vitest', found('chreode')],
+  ['chreode run -- eval x', found('chreode')],
+  ['grep vitest package.json', found('grep')],
+  ['bash build.sh', found('bash')],
+  ['bash -c vitest', { kind: 'shell', script: 'vitest' }],
+  ['sh -lc vitest', { kind: 'shell', script: 'vitest' }],
+  ['/bin/zsh -c vitest', { kind: 'shell', script: 'vitest' }],
+  ['bash -c $X', { kind: 'hidden' }],
+  ['eval vitest', { kind: 'hidden' }],
+  ['$CMD run', { kind: 'hidden' }],
+  ['npx $TOOL', { kind: 'hidden' }],
+  ['npm run $S', { kind: 'hidden' }],
+  ['pnpm $S', { kind: 'hidden' }],
+  ['timeout 60', { kind: 'none' }],
+  ['npm run', { kind: 'none' }],
+  ['', { kind: 'none' }]
+])('findProgram(%j)', (input, expected) => {
+  expect(findProgram(w(input))).toEqual(expected);
+});</code></pre>
+        Add one test that a <code>-c</code> script with spaces is returned whole: words <code>bash</code>, <code>-c</code>, <code>{ raw: "'vitest run'", literal: 'vitest run' }</code> give <code>{ kind: 'shell', script: 'vitest run' }</code>. Add one test that each constant equals the spec's list.
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Run it and see it fail because <code>./program.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/hook/program.spec.ts</code></pre>
+      </li>
+      <li id="t1-s3"><input type="checkbox"> Implement <code>src/hook/program.ts</code> to the interface and rules above.</li>
+      <li id="t1-s4"><input type="checkbox"> Run the task checks and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/hook && npx tsc -p tsconfig.json && npx eslint src/hook && npx prettier --check src/hook</code></pre>
+      </li>
+      <li id="t1-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/hook/program.ts src/hook/program.spec.ts
+git commit -m "feat(hook): find the program of a simple command"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Walking a parsed command</h2>
+    <p>Implements steps 2 to 4 of spec <code>sec-decide</code> and the facts <code>sec-analyse</code> needs about each command.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/hook/walk.ts</code></li>
+      <li>Test: <code>src/hook/walk.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>CommandWord</code> from <code>./program.js</code> (Task 1); <code>parse</code> and <code>forEachChild</code> from <code>unbash</code>.</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export const MAX_NESTING = 50;
+
+export interface SimpleCommand {
+  /** The command's name and argument words, in order, without its leading assignments. */
+  words: CommandWord[];
+  /** It has a leading variable assignment. */
+  assigns: boolean;
+  /** It has a redirection. */
+  redirects: boolean;
+  /** It sits inside a command substitution or a process substitution. */
+  substituted: boolean;
+  /** The nesting depth it was found at, counted as the rules below say. */
+  depth: number;
+}
+
+export type Walk =
+  | { parsed: false }
+  | {
+      parsed: true;
+      /** Every simple command, in source order. */
+      commands: SimpleCommand[];
+      /** The whole source is one simple command, with nothing around it. */
+      sole: boolean;
+      /** Some part was nested deeper than MAX_NESTING and was not read. */
+      tooDeep: boolean;
+    };
+
+export function walkCommand(source: string, depth?: number): Walk;</code></pre>
+      </li>
+    </ul>
+    <h3>Rules</h3>
+    <ul>
+      <li><code>parsed</code> is false when the top-level script, or any nested script the walk reaches, has a non-empty <code>errors</code> list, or when <code>parse</code> throws.</li>
+      <li>The walk recurses with <code>forEachChild</code> from the script node, so it goes through every node type, word parts included. Each <code>Command</code> node with a name yields one <code>SimpleCommand</code>; a <code>Command</code> with no name (only assignments) yields none, but its assignment values are still walked.</li>
+      <li>Source order is the order of the commands' <code>pos</code>. A command that holds a substitution comes before the commands inside the substitution.</li>
+      <li>A word's <code>raw</code> is its <code>text</code>. Its <code>literal</code> is its <code>value</code> when the word is a plain literal by the rule in <a href="#sec-parser-facts">the parser facts</a>, else null. An assignment among the arguments (as in <code>env FOO=1 tsc</code>, if the parser reports one there) is a word whose <code>raw</code> and <code>literal</code> are both its <code>text</code>.</li>
+      <li>Depth starts at the <code>depth</code> argument, default 0. It grows by one on entering a <code>Subshell</code>, <code>BraceGroup</code>, <code>If</code>, <code>For</code>, <code>ArithmeticFor</code>, <code>Select</code>, <code>While</code>, <code>Case</code>, <code>Function</code>, <code>Coproc</code>, <code>CommandExpansion</code> or <code>ProcessSubstitution</code>. It does not grow for <code>Pipeline</code>, <code>AndOr</code>, statements or words. A node that would be entered at a depth above <code>MAX_NESTING</code> is not entered, and <code>tooDeep</code> is set.</li>
+      <li><code>sole</code> is true when the script has exactly one statement, that statement is not a background one, and its command is a <code>Command</code> node directly.</li>
+    </ul>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Before writing tests, run a throwaway test that logs <code>JSON.stringify(parse(x))</code> for <code>echo "abc</code>, <code>if true; then</code>, <code>env FOO=1 tsc</code> and <code>'vitest' run</code>. Note which inputs carry <code>errors</code> and how the quoted word and the argument assignment are shaped. Delete the throwaway test. If <code>import ... from 'unbash'</code> does not type-check under the repo's <code>tsconfig.json</code>, stop and report it.</li>
+      <li id="t2-s2"><input type="checkbox"> Write the failing tests in <code>src/hook/walk.spec.ts</code>. A helper <code>names(source)</code> returns each command's first word's <code>literal</code>.
+        <pre><code data-lang="ts">it.each([
+  ['a; b', ['a', 'b']],
+  ['a\nb', ['a', 'b']],
+  ['a &amp;&amp; b || c', ['a', 'b', 'c']],
+  ['a | b', ['a', 'b']],
+  ['(a; b)', ['a', 'b']],
+  ['{ a; b; }', ['a', 'b']],
+  ['if a; then b; elif c; then d; else e; fi', ['a', 'b', 'c', 'd', 'e']],
+  ['for x in 1 2; do a; done', ['a']],
+  ['while a; do b; done', ['a', 'b']],
+  ['until a; do b; done', ['a', 'b']],
+  ['case $x in y) a ;; *) b ;; esac', ['a', 'b']],
+  ['f() { a; }', ['a']],
+  ['! a', ['a']],
+  ['time a', ['a']],
+  ['a &amp;', ['a']],
+  ['echo $(a)', ['echo', 'a']],
+  ['echo `a`', ['echo', 'a']],
+  ['echo "x $(a) y"', ['echo', 'a']],
+  ['X=$(a) b', ['a', 'b']],
+  ['X=$(a)', ['a']],
+  ['diff &lt;(a) &lt;(b)', ['diff', 'a', 'b']],
+  ['a > $(b)', ['a', 'b']],
+  ['for x in $(a); do b; done', ['a', 'b']],
+  ['[[ -n $(a) ]]', ['a']],
+  ['cat &lt;&lt;EOF\nvitest\nEOF', ['cat']],
+  ['', []]
+])('walkCommand(%j) collects %j', (source, expected) => {
+  expect(names(source)).toEqual(expected);
+});</code></pre>
+        (Where this block shows the entities <code>&amp;amp;</code> and <code>&amp;lt;</code>, the test file has the plain characters.) Further tests, each with its assertion:
+        <ul>
+          <li>Words: <code>FOO=1 vitest run --x</code> gives words with <code>raw</code> <code>['vitest', 'run', '--x']</code>, <code>assigns</code> true, <code>redirects</code> false.</li>
+          <li>Literals: for each of <code>'vitest' run</code>, <code>"vitest" run</code>, <code>vi\test run</code>, the first word's <code>literal</code> is <code>vitest</code>.</li>
+          <li>Non-literals: for each of <code>$CMD</code>, <code>"$CMD"</code>, <code>${CMD}</code>, <code>$(which vitest)</code>, <code>"vi$X"</code>, <code>vi*</code>, the first command's first word has <code>literal</code> null.</li>
+          <li>Redirections: <code>tsc > out.txt</code>, <code>tsc 2>&amp;1</code> and <code>> out.txt tsc</code> each give <code>redirects</code> true.</li>
+          <li><code>depth</code>: in <code>a; (b; echo $(c))</code> the depths of <code>a</code>, <code>b</code>, <code>echo</code> and <code>c</code> are 0, 1, 1 and 2; with <code>walkCommand('a', 7)</code> the depth of <code>a</code> is 7.</li>
+          <li><code>substituted</code>: in <code>echo $(a)</code> it is false for <code>echo</code> and true for <code>a</code>; in <code>diff &lt;(a) x</code> it is true for <code>a</code>.</li>
+          <li><code>sole</code>: true for <code>tsc --noEmit</code>, <code>FOO=1 tsc</code> and <code>tsc > x</code>; false for <code>a; b</code>, <code>a &amp;&amp; b</code>, <code>a | b</code>, <code>(a)</code>, <code>{ a; }</code>, <code>if a; then b; fi</code>, <code>! a</code>, <code>time a</code>, <code>a &amp;</code> and the empty string.</li>
+          <li>Unparseable: <code>if true; then</code> and <code>echo $(if true; then)</code> give <code>{ parsed: false }</code>. Add the unterminated quote here only if step 1 showed it is reported.</li>
+          <li>Nesting: with <code>nest = (n) => 'echo $('.repeat(n) + 'a' + ')'.repeat(n)</code>, <code>walkCommand(nest(50))</code> has <code>tooDeep</code> false and its commands include <code>a</code>; <code>walkCommand(nest(51))</code> has <code>parsed</code> true and <code>tooDeep</code> true; <code>walkCommand(nest(1), 50)</code> has <code>tooDeep</code> true.</li>
+          <li>A chain of 60 commands joined by <code> &amp;&amp; </code> has <code>tooDeep</code> false and 60 commands.</li>
+        </ul>
+      </li>
+      <li id="t2-s3"><input type="checkbox"> Run it and see it fail because <code>./walk.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/hook/walk.spec.ts</code></pre>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> Implement <code>src/hook/walk.ts</code> to the interface and rules above. If the parser disagrees with a table row (it reports <code>[[ -n $(a) ]]</code> differently, say), keep the rule "every simple command is collected" and report the difference; do not drop the row silently.</li>
+      <li id="t2-s5"><input type="checkbox"> Run the task checks and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/hook && npx tsc -p tsconfig.json && npx eslint src/hook && npx prettier --check src/hook</code></pre>
+      </li>
+      <li id="t2-s6"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/hook/walk.ts src/hook/walk.spec.ts
+git commit -m "feat(hook): collect the simple commands of a shell command"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Deciding a command</h2>
+    <p>Implements spec <code>sec-decide</code> and <code>sec-match</code>, and the shared walk of <code>sec-analyse</code>'s last line.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/hook/decide.ts</code></li>
+      <li>Modify: <code>src/hook/index.ts</code> (the <code>decideCommand</code> stub becomes <code>export { decideCommand } from './decide.js'</code>)</li>
+      <li>Test: <code>src/hook/decide.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>findProgram</code>, <code>Program</code> (Task 1); <code>walkCommand</code>, <code>MAX_NESTING</code> (Task 2); <code>HookDecision</code>, <code>MediatedCommand</code> (contracts).</li>
+      <li>Produces:
+        <pre><code data-lang="ts">export const REASON_UNANALYSED =
+  '[chreode] this command could not be analysed, so it is refused. Run it in simpler pieces.';
+export const REASON_HIDDEN =
+  '[chreode] this command hides what it runs, so it is refused. Name the program directly.';
+/** `[chreode] \`&lt;match&gt;\` runs through the test queue here. Use: &lt;use&gt;` */
+export function reasonMediated(entry: MediatedCommand): string;
+
+export type Finding =
+  | { kind: 'match'; entry: MediatedCommand; simple: boolean }
+  | { kind: 'hidden' };
+
+export type Inspection =
+  | { analysed: false; findings: Finding[] } // did not parse, or nested past the limit
+  | { analysed: true; findings: Finding[] };
+
+/** The one walk both decideCommand and analyseScript read. Never called with an empty list. */
+export function inspect(source: string, mediate: readonly MediatedCommand[]): Inspection;
+export function decideCommand(command: string, mediate: readonly MediatedCommand[]): HookDecision;</code></pre>
+      </li>
+    </ul>
+    <h3>Rules</h3>
+    <ul>
+      <li><code>inspect</code> walks the source and takes each simple command in order through <code>findProgram</code>.
+        <ul>
+          <li><code>hidden</code> adds a <code>hidden</code> finding.</li>
+          <li><code>shell</code> inspects the script as a command of its own, walked with <code>depth</code> one more than the <code>depth</code> of the command that holds it, and adds its findings in place. Every match found that way has <code>simple</code> false. If that script does not parse or is too deep, the whole inspection is not analysed.</li>
+          <li><code>found</code> is matched against the list. The program <code>chreode</code> matches nothing. Otherwise the first entry in list order matches when its <code>match</code> is one word equal to the program, or is <code>npm run X</code> with <code>X</code> equal to the script. An entry of any other shape matches nothing.</li>
+          <li>A match is <code>simple</code> when the walk's <code>sole</code> is true and the command has no leading assignment, no redirection, is not substituted, and its program's <code>shellWord</code> is false.</li>
+        </ul>
+      </li>
+      <li><code>analysed</code> is false when the walk did not parse or was too deep. Findings gathered before that are kept.</li>
+      <li><code>decideCommand</code>: an empty list allows without parsing. Not analysed denies with <code>REASON_UNANALYSED</code>. Otherwise the first finding decides: a match denies with <code>reasonMediated</code>, a hidden one with <code>REASON_HIDDEN</code>. No finding allows.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write the failing test table in <code>src/hook/decide.spec.ts</code>.
+        <pre><code data-lang="ts">const mediate = [
+  { match: 'tsc', use: 'npm run typecheck' },
+  { match: 'vitest', use: 'npm run test:unit -- &lt;files&gt;' },
+  { match: 'npm run build', use: 'npx chreode run -- npm run build' },
+  { match: 'npm run test', use: 'npx chreode check' }
+];
+const VITEST = '[chreode] `vitest` runs through the test queue here. Use: npm run test:unit -- &lt;files&gt;';
+const TSC = '[chreode] `tsc` runs through the test queue here. Use: npm run typecheck';
+const BUILD =
+  '[chreode] `npm run build` runs through the test queue here. Use: npx chreode run -- npm run build';
+const TEST = '[chreode] `npm run test` runs through the test queue here. Use: npx chreode check';
+const UNANALYSED = '[chreode] this command could not be analysed, so it is refused. Run it in simpler pieces.';
+const HIDDEN = '[chreode] this command hides what it runs, so it is refused. Name the program directly.';
+const ALLOW = null;
+
+it.each([
+  // direct, path-qualified, wrapped, runner-prefixed
+  ['vitest run src/a.spec.ts', VITEST],
+  ['./node_modules/.bin/vitest', VITEST],
+  ['timeout 60 tsc', TSC],
+  ['FOO=1 env BAR=2 vitest', VITEST],
+  ['npx vitest', VITEST],
+  ['pnpm exec vitest', VITEST],
+  ['time vitest', VITEST],
+  // quoted and escaped program words
+  ["'vitest' run", VITEST],
+  ['"vitest"', VITEST],
+  ['vi\\test', VITEST],
+  // compound forms
+  ['cd x; vitest', VITEST],
+  ['cd x &amp;&amp; vitest', VITEST],
+  ['false || vitest', VITEST],
+  ['vitest | tee out.txt', VITEST],
+  ['(cd x; vitest)', VITEST],
+  ['{ vitest; }', VITEST],
+  ['if true; then vitest; fi', VITEST],
+  ['if vitest; then echo ok; fi', VITEST],
+  ['for f in a b; do vitest $f; done', VITEST],
+  ['while true; do vitest; done', VITEST],
+  ['case $x in a) vitest ;; esac', VITEST],
+  ['echo $(vitest)', VITEST],
+  ['echo `vitest`', VITEST],
+  ['X=$(tsc) echo', TSC],
+  ['echo a\nvitest', VITEST],
+  ['vitest &amp;', VITEST],
+  ['! vitest', VITEST],
+  ['f() { vitest; }', VITEST],
+  // scripts
+  ['npm run build', BUILD],
+  ['npm run-script build', BUILD],
+  ['pnpm run build', BUILD],
+  ['yarn run build', BUILD],
+  ['bun run build', BUILD],
+  ['yarn build', BUILD],
+  ['npm test', TEST],
+  ['pnpm test', TEST],
+  ['yarn test', TEST],
+  ['pnpm vitest', VITEST],
+  ['pnpm install', ALLOW],
+  ['npm run lint', ALLOW],
+  ['npm run vitest', ALLOW],
+  // chreode itself
+  ['npx chreode run -- vitest', ALLOW],
+  ['chreode check', ALLOW],
+  ['npm run build &amp;&amp; npx chreode run -- vitest', BUILD],
+  // hidden
+  ['eval "vitest"', HIDDEN],
+  ['bash -c "$X"', HIDDEN],
+  ['$CMD run', HIDDEN],
+  ['"$CMD"', HIDDEN],
+  ["bash -c 'vitest'", VITEST],
+  ["sh -c 'cd x &amp;&amp; vitest run'", VITEST],
+  ["bash -c 'echo hi'", ALLOW],
+  ["bash -c 'eval x'", HIDDEN],
+  ["bash -c 'if true; then'", UNANALYSED],
+  // order: the first finding decides
+  ['tsc; eval x', TSC],
+  ['eval x; tsc', HIDDEN],
+  // not analysed
+  ['if true; then', UNANALYSED],
+  ['vitest; if true; then', UNANALYSED],
+  // mediated words that are only arguments
+  ['grep vitest package.json', ALLOW],
+  ['echo tsc', ALLOW],
+  ['cat &lt;&lt;EOF\nvitest\nEOF', ALLOW],
+  ['git commit -m "run vitest"', ALLOW],
+  ['ls', ALLOW],
+  ['', ALLOW]
+])('decideCommand(%j)', (command, reason) => {
+  expect(decideCommand(command, mediate)).toEqual(
+    reason === null ? { allow: true } : { allow: false, reason }
+  );
+});</code></pre>
+        (Where this block shows the entities <code>&amp;amp;</code>, <code>&amp;lt;</code> and <code>&amp;gt;</code>, the test file has the plain characters.) Further tests:
+        <ul>
+          <li>Nesting: with <code>nest = (n) => 'echo $('.repeat(n) + 'vitest' + ')'.repeat(n)</code>, <code>nest(5)</code> denies with <code>VITEST</code> and <code>nest(60)</code> denies with <code>UNANALYSED</code>.</li>
+          <li>An empty list allows <code>vitest</code>, <code>eval x</code> and <code>if true; then</code>.</li>
+          <li>The first entry in list order wins: with <code>[{ match: 'npm run vitest', use: 'A' }, { match: 'vitest', use: 'B' }]</code>, <code>pnpm vitest</code> denies naming <code>npm run vitest</code> and <code>A</code>.</li>
+          <li>Entries of another shape match nothing and do not throw: with <code>[{ match: 'npx vitest', use: 'x' }, { match: 'chreode', use: 'x' }]</code>, both <code>npx vitest</code> and <code>chreode check</code> are allowed.</li>
+          <li><code>inspect('tsc', mediate)</code> has one finding with <code>simple</code> true; <code>inspect("bash -c 'tsc'", mediate)</code> has one with <code>simple</code> false.</li>
+          <li><code>decideCommand</code> imported from <code>./index.js</code> is the same function as the one from <code>./decide.js</code>.</li>
+        </ul>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Run it and see it fail because <code>./decide.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/hook/decide.spec.ts</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Implement <code>src/hook/decide.ts</code> to the interface and rules above, and re-export <code>decideCommand</code> from <code>src/hook/index.ts</code> in place of its stub. Leave the other three stubs as they are.</li>
+      <li id="t3-s4"><input type="checkbox"> Run the task checks and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/hook && npx tsc -p tsconfig.json && npx eslint src/hook && npx prettier --check src/hook</code></pre>
+      </li>
+      <li id="t3-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/hook/decide.ts src/hook/decide.spec.ts src/hook/index.ts
+git commit -m "feat(hook): decide whether a command runs a mediated program"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Analysing a script</h2>
+    <p>Implements spec <code>sec-analyse</code>.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/hook/analyse.ts</code></li>
+      <li>Modify: <code>src/hook/index.ts</code> (the <code>analyseScript</code> stub becomes a re-export)</li>
+      <li>Test: <code>src/hook/analyse.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>inspect</code>, <code>Inspection</code>, <code>Finding</code> from <code>./decide.js</code> (Task 3); <code>ScriptAnalysis</code> (contracts).</li>
+      <li>Produces: <code>export function analyseScript(body: string, mediate: readonly MediatedCommand[]): ScriptAnalysis;</code></li>
+    </ul>
+    <h3>Rules</h3>
+    <ul>
+      <li>An empty list returns <code>clear</code> without parsing.</li>
+      <li>If the inspection has a match finding, return <code>mediated</code> with the first one's <code>entry.match</code> and <code>simple</code>. This holds whatever else the inspection says.</li>
+      <li>Otherwise, analysed with no finding returns <code>clear</code>; anything else returns <code>unanalysable</code>.</li>
+      <li><code>analyseScript</code> reads findings only. It never calls <code>decideCommand</code> and never reads a reason text.</li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write the failing test table in <code>src/hook/analyse.spec.ts</code>, with the list <code>[{ match: 'tsc', use: 'npm run typecheck' }, { match: 'vitest', use: 'npm run test:unit' }]</code>.
+        <pre><code data-lang="ts">const CLEAR = { kind: 'clear' };
+const UNANALYSABLE = { kind: 'unanalysable' };
+const med = (match: string, simple: boolean) => ({ kind: 'mediated', match, simple });
+
+it.each([
+  ['tsc -p tsconfig.json', med('tsc', true)],
+  ['vitest run', med('vitest', true)],
+  ['npx tsc', med('tsc', true)],
+  ['timeout 60 tsc', med('tsc', true)],
+  ['./node_modules/.bin/tsc', med('tsc', true)],
+  ['chreode run -- tsc', CLEAR],
+  ['npx chreode run -- vitest run', CLEAR],
+  ['npm run build', CLEAR],
+  ['prettier --check . &amp;&amp; eslint .', CLEAR],
+  ['tsc; vitest', med('tsc', false)],
+  ['tsc &amp;&amp; vitest run', med('tsc', false)],
+  ['eslint . &amp;&amp; vitest run', med('vitest', false)],
+  ['false || tsc', med('tsc', false)],
+  ['tsc | tee out.txt', med('tsc', false)],
+  ['(tsc)', med('tsc', false)],
+  ['{ tsc; }', med('tsc', false)],
+  ['if true; then tsc; fi', med('tsc', false)],
+  ['for f in a b; do tsc $f; done', med('tsc', false)],
+  ['while true; do tsc; done', med('tsc', false)],
+  ['case $x in a) tsc ;; esac', med('tsc', false)],
+  ['tsc &amp;', med('tsc', false)],
+  ['! tsc', med('tsc', false)],
+  ['NODE_ENV=test vitest run', med('vitest', false)],
+  ['tsc > out.txt', med('tsc', false)],
+  ['tsc 2>&amp;1', med('tsc', false)],
+  ['echo $(tsc)', med('tsc', false)],
+  ["bash -c 'tsc'", med('tsc', false)],
+  ['exec tsc', med('tsc', false)],
+  ['time tsc', med('tsc', false)],
+  ['command tsc', med('tsc', false)],
+  ['tsc; eval x', med('tsc', false)],
+  ['eval x; tsc', med('tsc', false)],
+  ['eval x', UNANALYSABLE],
+  ['$CMD', UNANALYSABLE],
+  ['bash -c "$X"', UNANALYSABLE],
+  ['if true; then', UNANALYSABLE],
+  ['', CLEAR]
+])('analyseScript(%j)', (body, expected) => {
+  expect(analyseScript(body, mediate)).toEqual(expected);
+});</code></pre>
+        (Where this block shows the entities <code>&amp;amp;</code>, <code>&amp;lt;</code> and <code>&amp;gt;</code>, the test file has the plain characters.) Further tests:
+        <ul>
+          <li>An empty list returns <code>clear</code> for <code>tsc</code>, <code>eval x</code> and <code>if true; then</code>.</li>
+          <li>A script that calls a listed script: with <code>[{ match: 'npm run build', use: 'x' }]</code>, <code>npm run build</code> returns <code>med('npm run build', true)</code>.</li>
+          <li>Agreement with <code>decideCommand</code>, over every body in the table: <code>clear</code> exactly when <code>decideCommand</code> allows.</li>
+          <li><code>analyseScript</code> imported from <code>./index.js</code> is the one from <code>./analyse.js</code>.</li>
+        </ul>
+      </li>
+      <li id="t4-s2"><input type="checkbox"> Run it and see it fail because <code>./analyse.js</code> does not exist.
+        <pre><code data-lang="sh">npx vitest run src/hook/analyse.spec.ts</code></pre>
+      </li>
+      <li id="t4-s3"><input type="checkbox"> Implement <code>src/hook/analyse.ts</code> and re-export it from <code>src/hook/index.ts</code> in place of its stub.</li>
+      <li id="t4-s4"><input type="checkbox"> Run the task checks and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/hook && npx tsc -p tsconfig.json && npx eslint src/hook && npx prettier --check src/hook</code></pre>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/hook/analyse.ts src/hook/analyse.spec.ts src/hook/index.ts
+git commit -m "feat(hook): classify a package script for wrap-scripts"</code></pre>
+      </li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Session context and the hook command</h2>
+    <p>Implements spec <code>sec-context</code> and <code>sec-io</code>. Delivers row real-S12: after this task all four S12 functions are real.</p>
+    <h3>Files</h3>
+    <ul>
+      <li>Create: <code>src/hook/context.ts</code>, <code>src/hook/command.ts</code></li>
+      <li>Modify: <code>src/hook/index.ts</code> (the last two stubs become re-exports; it also exports the type <code>HookDeps</code>)</li>
+      <li>Test: <code>src/hook/context.spec.ts</code>, <code>src/hook/command.spec.ts</code></li>
+    </ul>
+    <h3>Interfaces</h3>
+    <ul>
+      <li>Consumes: <code>decideCommand</code> from <code>./decide.js</code> (Task 3); <code>CommandFn</code>, <code>ENV</code>, <code>MediatedCommand</code>, <code>repoConfigLoader</code> (contracts).</li>
+      <li>Produces:
+        <pre><code data-lang="ts">// context.ts
+export function sessionContext(mediate: readonly MediatedCommand[]): string | null;
+
+// command.ts
+export interface HookDeps {
+  readStdin: () => Promise&lt;string&gt;;
+  loadMediate: () => Promise&lt;MediatedCommand[]&gt;;
+  env: NodeJS.ProcessEnv;
+  write: (text: string) => void;
+}
+export const hookCommand: CommandFn&lt;Record&lt;string, never&gt;, HookDeps&gt;;
+/** `[chreode] the hook failed, so this command is refused: &lt;message&gt;` */
+export function reasonFailed(error: unknown): string;</code></pre>
+        <code>HookDeps</code> has exactly the four members the spec gives; no test seam is added to it.
+      </li>
+    </ul>
+    <h3>Rules</h3>
+    <ul>
+      <li><code>sessionContext</code> returns null for an empty list. Otherwise it returns these lines joined by <code>\n</code>, with one "Instead of" line per entry in list order:
+        <pre><code data-lang="text">[chreode] Heavy commands in this repo run through chreode's test queue, so the machine is not overloaded.
+Instead of `&lt;match&gt;`, use: &lt;use&gt;
+For any other heavy command, use: npx chreode run -- &lt;command&gt;
+To run the steps your changes need without pushing, use: npx chreode check
+These behave like any command: the output is printed as it arrives, and the exit status is the result.
+Do not tee or redirect the output to keep it. chreode stores it, and `npx chreode wait &lt;job&gt;` prints it again.
+If a run says its result is pending, it names a `chreode wait &lt;job&gt;` command. Run that to get the result.</code></pre>
+      </li>
+      <li><code>hookCommand(flags, ctx, deps)</code> ignores <code>flags</code> and <code>ctx</code>, always resolves to 0 and never rejects. Each output is one <code>write</code> call of <code>JSON.stringify(object) + '\n'</code>.</li>
+      <li>Default dependencies: <code>readStdin</code> reads all of <code>process.stdin</code> as UTF-8; <code>write</code> writes to <code>process.stdout</code>; <code>env</code> is <code>process.env</code>; <code>loadMediate</code> is <code>async () => (await repoConfigLoader(undefined)()).mediate</code>, so a failure of <code>repoConfigLoader</code> itself is a rejected load.</li>
+      <li>Order of work:
+        <ol>
+          <li>Read stdin and parse it as JSON. If reading fails, the text is not JSON, or the value is not an object, write nothing.</li>
+          <li>The event is <code>hook_event_name</code> when it is a string, else <code>PreToolUse</code>.</li>
+          <li><code>SessionStart</code> or <code>SubagentStart</code>: load <code>mediate</code>, and write <code>{ hookSpecificOutput: { hookEventName: &lt;event&gt;, additionalContext: &lt;text&gt; } }</code>. Write nothing when the text is null, when the load fails, or when anything throws. <code>CHREODE_GRANT</code> is not read.</li>
+          <li>Any event other than those two and <code>PreToolUse</code>: write nothing.</li>
+          <li><code>PreToolUse</code>: allow (write nothing) when <code>tool_name</code> is not <code>Bash</code>, when <code>tool_input.command</code> is not a non-empty string, or when <code>env[ENV.grant]</code> is set and not empty. None of these loads the config.</li>
+          <li>Load <code>mediate</code>. If the load fails, allow.</li>
+          <li>Decide. On a denial write <code>{ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: &lt;reason&gt; } }</code>. On an allow write nothing.</li>
+          <li>If anything throws after the load succeeded, write the same denial object with <code>reasonFailed(error)</code>; if that write throws too, give up silently. The message is the error's <code>message</code>, or <code>String(error)</code> when it is not an <code>Error</code>.</li>
+        </ol>
+      </li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write the failing tests in <code>src/hook/context.spec.ts</code>:
+        <ul>
+          <li>An empty list returns null.</li>
+          <li>One entry, <code>{ match: 'tsc', use: 'npm run typecheck' }</code>: the result equals the seven lines above with the single middle line <code>Instead of `tsc`, use: npm run typecheck</code>, compared as one whole string.</li>
+          <li>The spec's two entries (<code>tsc</code>, then <code>vitest</code> with use <code>npm run test:unit -- &lt;files&gt;</code>): the result equals the spec's eight-line block exactly, compared as one whole string; reversing the list swaps lines 2 and 3.</li>
+        </ul>
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Write the failing tests in <code>src/hook/command.spec.ts</code>. A helper <code>run(input, opts)</code> builds deps with <code>readStdin</code> resolving to <code>input</code> (a string, or an object it stringifies), <code>loadMediate</code> resolving to <code>opts.mediate</code> (default: the <code>tsc</code> and <code>vitest</code> entries) or rejecting with <code>opts.loadError</code>, <code>env</code> from <code>opts.env</code> (default <code>{}</code>), and <code>write</code> pushing to an array. It calls <code>hookCommand({}, null, deps)</code> and returns <code>{ code, out, loads }</code>, where <code>loads</code> counts <code>loadMediate</code> calls. With <code>bash = (command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } })</code>:
+        <ul>
+          <li>Denial: <code>run(bash('vitest run'))</code> gives code 0 and one write; <code>JSON.parse(out[0])</code> equals
+            <pre><code data-lang="json">{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "[chreode] `vitest` runs through the test queue here. Use: npm run test:unit -- &lt;files&gt;"
+  }
+}</code></pre>
+            and <code>out[0]</code> ends with a newline.</li>
+          <li>No event name: the same input without <code>hook_event_name</code> gives the same denial.</li>
+          <li>Allow cases, each with code 0 and no write: <code>bash('ls')</code>; <code>bash('npx chreode run -- vitest')</code>; input text <code>not json</code>; an empty input; <code>null</code>; <code>[]</code>; <code>"x"</code>; <code>tool_name: 'Read'</code>; no <code>tool_input</code>; <code>tool_input: 'vitest'</code>; <code>command: 7</code>; <code>command: ''</code>; a <code>readStdin</code> that rejects.</li>
+          <li>Every allow case above except the first two has <code>loads</code> 0.</li>
+          <li><code>CHREODE_GRANT</code>: <code>run(bash('vitest'), { env: { CHREODE_GRANT: 'g1' } })</code> writes nothing and has <code>loads</code> 0; with <code>CHREODE_GRANT: ''</code> it denies.</li>
+          <li>Config fails to load: <code>run(bash('vitest'), { loadError: new Error('bad config') })</code> writes nothing, code 0.</li>
+          <li>Empty list: <code>run(bash('vitest'), { mediate: [] })</code> writes nothing.</li>
+          <li>Exception after loading: a <code>mediate</code> list whose first entry's <code>match</code> is a getter throwing <code>new Error('boom')</code>, with <code>bash('vitest')</code>: code 0, one write, a <code>PreToolUse</code> deny whose reason is <code>[chreode] the hook failed, so this command is refused: boom</code>.</li>
+          <li>A <code>write</code> that always throws, with <code>bash('vitest')</code>: resolves to 0.</li>
+          <li><code>SessionStart</code> and <code>SubagentStart</code> (one test each, via <code>it.each</code>): input <code>{ hook_event_name: event, source: 'compact' }</code> gives one write whose parsed value equals <code>{ hookSpecificOutput: { hookEventName: event, additionalContext: sessionContext(mediate) } }</code>.</li>
+          <li>For both events: an empty list writes nothing; a load error writes nothing; a throwing <code>match</code> getter writes nothing; <code>CHREODE_GRANT: 'g1'</code> still writes the context. Code 0 in each.</li>
+          <li>Other events: <code>{ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'vitest' } }</code> and <code>{ hook_event_name: 'Stop' }</code> write nothing, with <code>loads</code> 0.</li>
+          <li><code>hookCommand</code> and <code>sessionContext</code> imported from <code>./index.js</code> are the ones from <code>./command.js</code> and <code>./context.js</code>.</li>
+        </ul>
+      </li>
+      <li id="t5-s3"><input type="checkbox"> Run them and see them fail because the modules do not exist.
+        <pre><code data-lang="sh">npx vitest run src/hook/context.spec.ts src/hook/command.spec.ts</code></pre>
+      </li>
+      <li id="t5-s4"><input type="checkbox"> Implement <code>src/hook/context.ts</code> and <code>src/hook/command.ts</code> to the rules above, and replace the last two stubs in <code>src/hook/index.ts</code> with re-exports, adding <code>export type { HookDeps }</code>. After this step <code>src/hook/index.ts</code> contains no <code>not implemented</code>.</li>
+      <li id="t5-s5"><input type="checkbox"> Run the task checks, then the whole suite, and see them pass.
+        <pre><code data-lang="sh">npx vitest run src/hook && npx tsc -p tsconfig.json && npx eslint src/hook && npx prettier --check src/hook
+npx vitest run</code></pre>
+      </li>
+      <li id="t5-s6"><input type="checkbox"> Commit.
+        <pre><code data-lang="sh">git add src/hook
+git commit -m "feat(hook): answer the hook events with a decision or session context"</code></pre>
+      </li>
+    </ol>
+  </section>
+</article>
