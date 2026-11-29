@@ -116,7 +116,7 @@ export function buildProgram(
   program
     .command('check')
     .description('run the steps the changes need, without merging, pushing or posting a status')
-    .option('--base <ref>', 'diff from this ref instead of the last signoff')
+    .option('--base <ref>', 'diff from this ref instead of the last passing check')
     .option('--full', 'ignore the incremental base and run every step')
     .option('--skip <label>', 'skip a planned step; repeatable', collect, [])
     .option('--allow-stderr', 'downgrade policed stderr to a warning')
