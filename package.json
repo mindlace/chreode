@@ -67,7 +67,7 @@
     "jiti": "^2.7.0",
     "picomatch": "^4.0.7",
     "proper-lockfile": "^4.1.2",
-    "unbash": "^6.0.5"
+    "unbash": "^6.0.6"
   },
   "peerDependencies": {
     "playwright": ">=1.40",
