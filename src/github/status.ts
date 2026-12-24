@@ -11,16 +11,19 @@ export interface Disclosure {
   allowedStderr?: readonly string[];
   /** The --base ref, when the diff did not start from the last signoff. */
   base?: string | null;
+  /** The commit the steps ran on, when chreode's findings commit sits on top of it. */
+  tested?: string | null;
 }
 
 /** Honest about --skip, --allow-stderr and --base, so a partial run cannot wear the same
  *  green as a full one. */
 export function statusDescription(signer: string, disclosure: Disclosure): string {
-  const { skipped = [], allowedStderr = [], base = null } = disclosure;
+  const { skipped = [], allowedStderr = [], base = null, tested = null } = disclosure;
   const parts = [
     ...(skipped.length > 0 ? [`skipped: ${skipped.join(', ')}`] : []),
     ...(allowedStderr.length > 0 ? [`allowed stderr: ${allowedStderr.join(', ')}`] : []),
-    ...(base !== null ? [`base=${base}`] : [])
+    ...(base !== null ? [`base=${base}`] : []),
+    ...(tested !== null ? [`tested ${tested.slice(0, 7)}`] : [])
   ];
   const desc =
     parts.length === 0

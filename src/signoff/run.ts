@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ResolvedConfig } from '../config/types.js';
 import { ghLedgerDeps } from '../flakes/gh.js';
@@ -13,6 +14,8 @@ import {
 } from '../git/change-set.js';
 import { mergeBaseBranch } from '../git/merge.js';
 import { versionOnlyPaths } from '../git/version-only.js';
+import { commitFindings, findingsOnlyPaths, FindingsError } from '../packages/findings.js';
+import { startRecording, type NewFindings, type Recording } from '../packages/recording.js';
 import { repoInfo, type RepoInfo } from '../github/status.js';
 import { defaultExec, runShell, type Exec } from '../run/exec.js';
 import { withGrant } from '../run/granted.js';
@@ -57,6 +60,9 @@ export interface SignoffDeps {
   ledger: FlakeLedgerDeps;
   /** Absolute path of the flake log; steps see it as CHREODE_FLAKE_LOG. */
   flakeLog: string;
+  /** Starts recording the packages steps use; null when the repo does not record. */
+  startRecording: (cwd: string, warn: (m: string) => void) => Recording | null;
+  writeFile: (path: string, text: string) => void;
   log: (m: string) => void;
   warn: (m: string) => void;
   error: (m: string) => void;
@@ -96,6 +102,8 @@ function defaultDeps(
     ledger: ghLedgerDeps(defaultExec),
     // The CLI has already chdir'd to the repo root.
     flakeLog: resolve(FLAKE_LOG_FILE),
+    startRecording,
+    writeFile: (path, text) => writeFileSync(path, text),
     log: (m) => console.log(m),
     warn: (m) => console.warn(m),
     error: (m) => console.error(m)
@@ -127,12 +135,48 @@ export function printPlan(
   if (plan.versionOnly.length > 0) {
     log(`[chreode] version-only: ${plan.versionOnly.join(', ')}`);
   }
+  if (plan.findingsOnly.length > 0) {
+    log(`[chreode] recorded packages only: ${plan.findingsOnly.join(', ')}`);
+  }
   log(`[chreode] triggers: ${plan.triggers.length > 0 ? plan.triggers.join(', ') : '(none)'}`);
   log(
     `[chreode] plan: ${plan.steps.length > 0 ? plan.steps.map((s) => s.label).join(', ') : '(no steps: a no-op signoff)'}`
   );
   for (const { label, reason } of plan.skipped) {
     log(`[chreode] skipping ${label} (${describeSkip(reason)})`);
+  }
+}
+
+function passes(result: StepResult): boolean {
+  return (
+    result.outcome === 'passed' ||
+    result.outcome === 'allowed-stderr' ||
+    result.outcome === 'passed-on-rerun'
+  );
+}
+
+/** Run steps with the recorder loaded, except those whose packages the config declares. */
+function recorded(
+  runStep: ScheduledRunDeps['runStep'],
+  recording: Recording
+): ScheduledRunDeps['runStep'] {
+  return (step, env, onSpawn) =>
+    runStep(
+      step,
+      step.packages !== undefined
+        ? env
+        : { ...env, ...recording.env(step.label, env.NODE_OPTIONS ?? process.env.NODE_OPTIONS) },
+      onSpawn
+    );
+}
+
+function printFindings(findings: NewFindings, sha: string, log: (m: string) => void): void {
+  log(`\n[chreode] recorded newly used packages in ${sha}:`);
+  for (const [label, names] of Object.entries(findings.added)) {
+    log(`  ${label}: ${names.length > 0 ? names.join(', ') : '(none)'}`);
+  }
+  for (const [label, gaps] of Object.entries(findings.gaps)) {
+    log(`[chreode] ${label} may use packages recording cannot see (${gaps.join('; ')})`);
   }
 }
 
@@ -260,7 +304,8 @@ export async function runSignoffReport(
       base,
       head,
       isWorktree: isWorktree(d.exec),
-      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec)
+      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec),
+      findingsOnly: opts.full ? [] : findingsOnlyPaths(base, head, paths, d.exec)
     });
   } catch (err) {
     if (err instanceof PlanError) {
@@ -282,15 +327,29 @@ export async function runSignoffReport(
   };
   const results: StepResult[] = [];
   let stepsFailed = false;
+  let findings: NewFindings | null = null;
   if (plan.steps.length > 0) {
-    const session = await d.openSession({
-      origin: 'signoff',
-      units: unitsFor(plan.steps, d.repo(), d.cwd())
-    });
+    let recording: Recording | null;
+    try {
+      recording = d.startRecording(d.cwd(), d.warn);
+    } catch (err) {
+      d.error(`[chreode] ${message(err)}`);
+      return { exitCode: 1, steps: [] };
+    }
+    let session: Session;
+    try {
+      session = await d.openSession({
+        origin: 'signoff',
+        units: unitsFor(plan.steps, d.repo(), d.cwd())
+      });
+    } catch (err) {
+      recording?.close();
+      throw err;
+    }
     try {
       await runScheduledSteps(plan.steps, {
         session,
-        runStep: d.runStep,
+        runStep: recording === null ? d.runStep : recorded(d.runStep, recording),
         readTelemetry: d.readTelemetry,
         appendFlake: config.flakes !== null ? (event) => appendFlakeEvent(event, d.flakeLog) : null,
         sha: head,
@@ -301,22 +360,21 @@ export async function runSignoffReport(
           ctx?.onStep(result);
         }
       });
+      const passed = new Set(results.filter(passes).map((r) => r.label));
+      findings =
+        recording?.result(
+          plan.steps.filter((s) => s.packages === undefined && passed.has(s.label))
+        ) ?? null;
     } catch (err) {
       d.error(`[chreode] ${message(err)}`);
       stepsFailed = true;
     } finally {
+      recording?.close();
       await session.close();
     }
   }
   const last = results.at(-1);
-  if (
-    last !== undefined &&
-    last.outcome !== 'passed' &&
-    last.outcome !== 'allowed-stderr' &&
-    last.outcome !== 'passed-on-rerun'
-  ) {
-    stepsFailed = true;
-  }
+  if (last !== undefined && !passes(last)) stepsFailed = true;
   const allowedStderr = results.filter((r) => r.outcome === 'allowed-stderr').map((r) => r.label);
 
   // 6. Flakes: after the steps, passed or failed, so a flake is charged to the run that saw
@@ -349,15 +407,40 @@ export async function runSignoffReport(
     return { exitCode: 1, steps: results };
   }
 
-  // 7. Tail
   if (ctx?.signal.aborted) {
     d.error('[chreode] signoff was cancelled before the push; nothing was pushed or posted');
     return { exitCode: 1, steps: results };
   }
+
+  // 7. Record what the steps used. The commit differs from the tested one in the findings file
+  //    alone, so the pass holds for it. --no-push expects the commit to be on origin already.
+  let sha = head;
+  if (findings !== null && !opts.noPush) {
+    try {
+      sha = commitFindings(head, findings.text, d.exec, d.writeFile);
+      printFindings(findings, sha, d.log);
+    } catch (err) {
+      if (err instanceof FindingsError) {
+        d.error(`[chreode] ${err.message}. Nothing was pushed or posted.`);
+        return { exitCode: 1, steps: results };
+      }
+      d.warn(`[chreode] could not commit the packages steps use: ${message(err)}`);
+      const left = checkoutChange(head, d.exec);
+      if (left) {
+        d.error(
+          `[chreode] that left the checkout changed (${left}). Nothing was pushed or posted.`
+        );
+        return { exitCode: 1, steps: results };
+      }
+    }
+  }
+
+  // 8. Tail
   try {
     runTail(
       {
-        sha: head,
+        sha,
+        ...(sha !== head ? { testedSha: head } : {}),
         signer: pre.signer,
         noPush: opts.noPush,
         ranLabels: plan.steps.map((s) => s.label),

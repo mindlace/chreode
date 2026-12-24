@@ -108,7 +108,7 @@ npx chreode install
 
 ## What install does
 
-`install` runs three parts in order, and a part that fails does not stop the later ones. `--dry-run` goes to all three; `--no-protect` skips the last. None of them commits or stages a file, and none contacts the scheduler.
+`install` runs four parts in order, and a part that fails does not stop the later ones. `--dry-run` goes to all four; `--no-protect` skips the last. None of them commits or stages a file, and none contacts the scheduler.
 
 **`wrap-scripts`** rewrites the scripts of `package.json` so that a script running a mediated program goes through the queue. A wrapped script is `chreode run --label <script name> --` followed by the script's body, unchanged. Only a `match` of one word is wrapped; an entry such as `npm run build` is left to the hook. For a repo whose `mediate` lists only `tsc`:
 
@@ -144,6 +144,8 @@ To split a compound script, give the mediated program a script of its own, and c
   }
 }
 ```
+
+**`record`** creates `chreode.deps.json`, which turns on [recording the packages each step uses](../README.md#recorded-packages), and lists it in `.prettierignore` if the repo uses prettier. In a repo without an npm lockfile it can use, it writes nothing and reports `skipped`.
 
 **`protect`** is the existing `chreode protect` command, which changes settings on GitHub. `install` runs it last.
 

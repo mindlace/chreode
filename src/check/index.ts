@@ -4,6 +4,7 @@ import { FLAKE_LOG_FILE, appendFlakeEvent, type FlakeEvent } from '../flakes/log
 import { committedPaths, isWorktree, resolveRef } from '../git/change-set.js';
 import { resolveCheckBase, writeCheckNote } from '../git/check-note.js';
 import { versionOnlyPaths } from '../git/version-only.js';
+import { findingsOnlyPaths } from '../packages/findings.js';
 import { defaultExec, type Exec } from '../run/exec.js';
 import { runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
 import { openSession } from '../scheduler/client/index.js';
@@ -152,7 +153,8 @@ export async function runCheck(
       base,
       head,
       isWorktree: isWorktree(d.exec),
-      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec)
+      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec),
+      findingsOnly: opts.full ? [] : findingsOnlyPaths(base, head, paths, d.exec)
     });
   } catch (err) {
     if (err instanceof PlanError) {

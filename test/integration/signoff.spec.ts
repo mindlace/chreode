@@ -246,6 +246,47 @@ describe('chreode signoff, end to end', { timeout: 60_000 }, () => {
     expect(note(sb, head)).toBe('lint unit');
   });
 
+  it('records the packages steps use, signs off that commit, and then runs nothing for it', () => {
+    write(sb.work, 'node_modules/used/index.js', '');
+    write(sb.work, 'src/check.cjs', 'require("used");\n');
+    write(sb.work, '.gitignore', '.chreode/\nnode_modules/\n');
+    write(sb.work, 'chreode.deps.json', '{"version":1,"steps":{}}\n');
+    write(
+      sb.work,
+      'package-lock.json',
+      '{"packages":{"":{"dependencies":{"used":"1"}},"node_modules/used":{}}}\n'
+    );
+    const config = CONFIG.replace(
+      "run: step('unit')",
+      "run: step('unit') + ' && node src/check.cjs'"
+    );
+    const tested = commit(sb.work, 'chreode.config.ts', config, 'feat: use a package');
+    const r = signoff(sb);
+    expect(r.status, r.out).toBe(0);
+    const head = git(sb.work, 'rev-parse', 'HEAD');
+    expect(git(sb.work, 'rev-parse', 'HEAD^')).toBe(tested);
+    expect(git(sb.work, 'diff', '--name-only', tested, head)).toBe('chreode.deps.json');
+    expect(JSON.parse(readFileSync(join(sb.work, 'chreode.deps.json'), 'utf8'))).toEqual({
+      version: 1,
+      steps: { lint: [], unit: ['used'] }
+    });
+    expect(git(sb.work, 'status', '--porcelain')).toBe('');
+    expect(remoteFeature(sb)).toContain(head);
+    expect(note(sb, head)).toBe('lint unit');
+    expect(statusPosts(sb)).toHaveLength(1);
+    expect(statusPosts(sb)[0]).toContain(`statuses/${head} `);
+    expect(statusPosts(sb)[0]).toContain(`(tested ${tested.slice(0, 7)})`);
+
+    // Nothing new to record: no second commit. The findings in the diff fire nothing.
+    clearRan(sb);
+    const docs = commit(sb.work, 'docs/guide.md', '# Guide\n\nMore.\n', 'docs: more');
+    const again = signoff(sb, ['--base', tested]);
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toContain('recorded packages only: chreode.deps.json');
+    expect(ran(sb)).toEqual(['format']);
+    expect(git(sb.work, 'rev-parse', 'HEAD^')).toBe(docs);
+  });
+
   it('a failing step exits 1, posts nothing, notes nothing, pushes nothing', () => {
     const head = commit(sb.work, 'src/b.ts', 'export const b = 2;\n', 'feat: b');
     const r = signoff(sb, [], { FAIL_STEP: 'lint' });
