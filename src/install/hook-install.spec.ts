@@ -44,6 +44,19 @@ describe('hookInstallCommand', () => {
     expect(m.writes).toEqual([]);
   });
 
+  it('updates the hooks an earlier version wrote', async () => {
+    const old = JSON.stringify(INSTALLED).replaceAll(
+      JSON.stringify(HOOK_COMMAND),
+      JSON.stringify('npx --no-install chreode hook')
+    );
+    const m = withSettings(old);
+    expect(await hookInstallCommand({}, null, m.deps)).toBe(0);
+    expect(JSON.parse(m.files.get(SETTINGS)!)).toStrictEqual(INSTALLED);
+    expect(m.lines).toEqual([
+      '[chreode] .claude/settings.json: updated hooks for PreToolUse, SessionStart, SubagentStart'
+    ]);
+  });
+
   it.each([
     ['does not parse', '{ "hooks": '],
     ['is an array', '[]'],

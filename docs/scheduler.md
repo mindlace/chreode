@@ -130,20 +130,13 @@ It leaves a script alone, and prints why, in three cases:
 
 To split a compound script, give the mediated program a script of its own, and call that script with `npm run` from the longer one. The script that only calls other scripts is clear, and each script it calls is wrapped on its own. Running `wrap-scripts` twice changes nothing the second time. `--dry-run` prints the same and writes nothing, and `--check` writes nothing and exits 1 when a script would change, so a repo can make it a signoff step.
 
-**`hook install`** adds the chreode hooks to `.claude/settings.json`: one entry per event, each running `npx --no-install chreode hook`. An event that already has a chreode hook is left as it is, everything else in the file is kept, and a missing file is created.
+**`hook install`** adds the chreode hooks to `.claude/settings.json`: one entry for each of `PreToolUse` (on `Bash`), `SessionStart` and `SubagentStart`. An event that already has a chreode hook is left as it is, except that the command an earlier version wrote, `npx --no-install chreode hook`, is replaced. Everything else in the file is kept, and a missing file is created.
 
-<!-- prettier-ignore -->
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "npx --no-install chreode hook" }] }
-    ],
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx --no-install chreode hook" }] }],
-    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "npx --no-install chreode hook" }] }]
-  }
-}
-```
+The command is a short shell script that runs the nearest installed `chreode hook`. Claude Code keeps running a session's hooks after the session moves to another repo or worktree, so the script also covers the trees where the hook cannot run. In none of them is the Bash command blocked:
+
+- The tree does not use chreode: the hook does nothing and prints nothing.
+- `package.json` depends on chreode, but it is not installed: the hook says so. Run `npm install` in the directory it names.
+- The installed chreode is too old to have `chreode hook`, as in a worktree on a branch from before the update: the hook says so. Run `npm install -D @mindlace/chreode@latest` there, or merge a branch that has the update and run `npm install`.
 
 **`protect`** is the existing `chreode protect` command, which changes settings on GitHub. `install` runs it last.
 
