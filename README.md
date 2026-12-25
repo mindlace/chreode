@@ -36,7 +36,7 @@ names the later layers so the structure has room for them.
 npm install --save-dev @mindlace/chreode
 ```
 
-Requires Node ≥ 22.24, `git`, and an authenticated [`gh`](https://cli.github.com/).
+Requires Node ≥ 22.24 (not 24.1 or 24.2, whose module hooks crash npm), `git`, and an authenticated [`gh`](https://cli.github.com/).
 
 ## Usage
 
@@ -292,6 +292,7 @@ While the file exists, signoff loads a small recorder into every Node process a 
 a program. When every step has passed and something new was seen, signoff commits the file, pushes,
 and posts the status on that commit. The status names the commit that was tested, and signoff
 refuses to go on if the two differ in anything but this file. With `--no-push` nothing is committed.
+On Node 24.1 and 24.2 signoff works but does not record.
 
 ```json
 { "version": 1, "steps": { "format": ["prettier"], "lint:workflows": [] } }

@@ -219,6 +219,11 @@ describe('startRecording', () => {
     expect(warnings).toHaveLength(1);
   });
 
+  it.each(['v24.1.0', 'v24.2.0'])('is off on Node %s, whose module hooks crash npm', (version) => {
+    expect(startRecording(repo, (m) => warnings.push(m), version)).toBeNull();
+    expect(warnings).toEqual([expect.stringContaining(`Node ${version} can crash`)]);
+  });
+
   it('throws on a findings file it cannot read', () => {
     write('chreode.deps.json', '{}');
     expect(() => startRecording(repo, () => {})).toThrow('"version": 1');

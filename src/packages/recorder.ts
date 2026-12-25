@@ -11,6 +11,19 @@ import { fileURLToPath } from 'node:url';
 
 const DIR = '/node_modules/';
 
+/** Why a Node version cannot be recorded, or null when it can. */
+export function unrecordable(version: string): string | null {
+  if (typeof nodeModule.registerHooks !== 'function') {
+    return `Node ${version} has no module.registerHooks`;
+  }
+  // With any `load` hook registered, these two crash on programs such as npm
+  // (ERR_INTERNAL_ASSERTION, "Unexpected module status 3"). 24.0.2 and 24.3.0 do not.
+  if (version === 'v24.1.0' || version === 'v24.2.0') {
+    return `Node ${version} can crash while it is recorded; use 24.3.0 or later`;
+  }
+  return null;
+}
+
 function posix(path: string): string {
   return sep === '\\' ? path.replaceAll('\\', '/') : path;
 }
@@ -155,7 +168,8 @@ function install(self: string, root: string, out: string): void {
       ? [program, ...args.flatMap((a) => commandWords(String(a)))]
       : [program];
 
-  if (typeof nodeModule.registerHooks === 'function') {
+  const reason = unrecordable(process.version);
+  if (reason === null) {
     nodeModule.registerHooks({
       load(url, context, nextLoad) {
         try {
@@ -167,7 +181,7 @@ function install(self: string, root: string, out: string): void {
       }
     });
   } else {
-    write('gap', `Node ${process.version} has no module.registerHooks`);
+    write('gap', reason);
   }
 
   for (const name of READS) observe(fs, name, ([path]) => file(path));

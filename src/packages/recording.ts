@@ -11,7 +11,7 @@ import {
   type Findings
 } from './findings.js';
 import { LOCKFILE, LockfileError, parseLockfile, rootsOf, type LockPackages } from './lockfile.js';
-import { commandWords, programsIn } from './recorder.js';
+import { commandWords, programsIn, unrecordable } from './recorder.js';
 
 export interface RecordedStep {
   label: string;
@@ -55,13 +55,23 @@ function readIfPresent(path: string): string | null {
 
 /**
  * Start recording for the repo at `cwd`. Null when the repo has no findings file, or has no
- * lockfile recording can use (`warn` says which). Throws a FindingsError for a findings file
+ * lockfile recording can use, or this Node cannot be recorded (`warn` says which). Throws a FindingsError for a findings file
  * that cannot be read as one.
  */
-export function startRecording(cwd: string, warn: (m: string) => void): Recording | null {
+export function startRecording(
+  cwd: string,
+  warn: (m: string) => void,
+  nodeVersion: string = process.version
+): Recording | null {
   const text = readIfPresent(join(cwd, FINDINGS_FILE));
   if (text === null) return null;
   const before = parseFindings(text);
+  // Not recorded as a gap: that would mark every step for everyone, for one machine's Node.
+  const reason = unrecordable(nodeVersion);
+  if (reason !== null) {
+    warn(`[chreode] not recording the packages steps use: ${reason}`);
+    return null;
+  }
   let packages: LockPackages;
   try {
     const lock = readIfPresent(join(cwd, LOCKFILE));
