@@ -47,13 +47,16 @@ export const hookInstallCommand: CommandFn<HookInstallFlags, InstallDeps> = asyn
   }
 
   const plan = planHookInstall(settings as Record<string, unknown>);
-  if (plan.added.length === 0) {
+  if (plan.added.length === 0 && plan.updated.length === 0) {
     d.log('[chreode] .claude/settings.json: hooks already installed');
     return 0;
   }
   if (!flags.dryRun) await d.writeFile(file, JSON.stringify(plan.settings, null, 2) + '\n');
-  d.log(
-    `[chreode] .claude/settings.json: ${flags.dryRun ? 'would add' : 'added'} hooks for ${plan.added.join(', ')}`
-  );
+  const report = (verb: string, events: readonly string[]) => {
+    if (events.length === 0) return;
+    d.log(`[chreode] .claude/settings.json: ${verb} hooks for ${events.join(', ')}`);
+  };
+  report(flags.dryRun ? 'would add' : 'added', plan.added);
+  report(flags.dryRun ? 'would update' : 'updated', plan.updated);
   return 0;
 };

@@ -45,6 +45,19 @@ describe('planHookInstall', () => {
     expect(plan.settings).toStrictEqual(INSTALLED);
   });
 
+  it('gives a hook an earlier version wrote the current command, in place', () => {
+    const old = { type: 'command', command: 'npx --no-install chreode hook', statusMessage: 'x' };
+    const other = { type: 'command', command: 'say hi' };
+    const plan = planHookInstall({
+      hooks: { ...INSTALLED.hooks, PreToolUse: [{ matcher: 'Bash', hooks: [other, old] }] }
+    });
+    expect(plan.added).toEqual([]);
+    expect(plan.updated).toEqual(['PreToolUse']);
+    expect(hooksOf(plan.settings).PreToolUse).toStrictEqual([
+      { matcher: 'Bash', hooks: [other, { ...old, command: HOOK_COMMAND }] }
+    ]);
+  });
+
   it('recognises the hook behind another runner', () => {
     const mine = [{ hooks: [{ type: 'command', command: 'bunx chreode hook' }] }];
     const plan = planHookInstall({ hooks: { SessionStart: mine } });

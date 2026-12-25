@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JobRecord, RunReport } from '../../src/index.js';
+import { HOOK_COMMAND } from '../../src/scheduler/contract/index.js';
 import type { LogRecord, SchedulerStatus } from '../../src/scheduler/contract/index.js';
 
 // ---------------------------------------------------------------------------
@@ -66,7 +67,7 @@ const PACKAGE = `{
 }
 `;
 
-const HOOK = { type: 'command', command: 'npx --no-install chreode hook' };
+const HOOK = { type: 'command', command: HOOK_COMMAND };
 const HOOK_SETTINGS = {
   hooks: {
     PreToolUse: [{ matcher: 'Bash', hooks: [HOOK] }],

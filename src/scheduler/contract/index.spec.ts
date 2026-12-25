@@ -18,7 +18,8 @@ describe('contract constants', () => {
     expect(contract.STALL_MS).toBe(30_000);
     expect(contract.EXIT_PENDING).toBe(75);
     expect(contract.JOB_RETENTION_MS).toBe(604_800_000);
-    expect(contract.HOOK_COMMAND).toBe('npx --no-install chreode hook');
+    expect(contract.HOOK_COMMAND).toContain('chreode hook');
+    expect(contract.OLD_HOOK_COMMANDS).toEqual(['npx --no-install chreode hook']);
     expect(contract.HOOK_EVENTS).toEqual(['PreToolUse', 'SessionStart', 'SubagentStart']);
     expect(contract.LIFECYCLE_SCRIPTS).toEqual([
       'preinstall',
