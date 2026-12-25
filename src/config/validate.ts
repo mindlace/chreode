@@ -54,7 +54,8 @@ const STEP_KEYS = new Set([
   'supersededBy',
   'policeStderr',
   'timeoutMs',
-  'holds'
+  'holds',
+  'packages'
 ]);
 const MEDIATE_KEYS = new Set(['match', 'use']);
 const ALLOW_KEYS = new Set(['pattern', 'reason']);
@@ -188,6 +189,9 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
       problems.push(
         `${where}.holds: must be an array of resource names (non-empty, no whitespace)`
       );
+    }
+    if (step.packages !== undefined && !isStringArray(step.packages)) {
+      problems.push(`${where}.packages: must be an array of package names ([] means none)`);
     }
     const t = step.timeoutMs;
     if (t !== undefined && (typeof t !== 'number' || !Number.isFinite(t) || t <= 0)) {

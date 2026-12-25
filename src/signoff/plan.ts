@@ -23,6 +23,8 @@ export interface PlanInput {
   isWorktree: boolean;
   /** Changed package.json / package-lock.json paths whose only change is the version. */
   versionOnly: readonly string[];
+  /** The findings file, when its only change is what recording adds (see findingsOnlyPaths). */
+  findingsOnly?: readonly string[];
 }
 
 export interface PlannedStep {
@@ -31,6 +33,8 @@ export interface PlannedStep {
   policeStderr: boolean;
   timeoutMs: number;
   holds: string[];
+  /** The packages the config declares for this step; absent when they are to be recorded. */
+  packages?: string[];
 }
 
 export type SkipReason =
@@ -46,6 +50,8 @@ export interface Plan {
   /** Changed paths no rule matched that were version-only bumps; each fired only the
    *  config's versionBumpTriggers. */
   versionOnly: string[];
+  /** The findings file, when no rule matched it and it only gained entries; it fired nothing. */
+  findingsOnly: string[];
   steps: PlannedStep[];
   skipped: { label: string; reason: SkipReason }[];
   /** Steps that would have run but for --skip: these go in the status description. */
@@ -120,9 +126,13 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
       `--skip names unknown step(s): ${unknownSkips.join(', ')} (known: ${known.join(', ')})`
     );
   }
+  const findingsOnly = input.full
+    ? []
+    : (input.findingsOnly ?? []).filter((path) => matchRule(path, config.rules) === null);
+  const paths = input.paths.filter((path) => !findingsOnly.includes(path));
   const { triggers, unmatched, versionOnly } = input.full
     ? { triggers: allTriggers(config.steps), unmatched: [], versionOnly: [] }
-    : fireTriggers(input.paths, config.rules, config.steps, {
+    : fireTriggers(paths, config.rules, config.steps, {
         versionOnly: input.versionOnly,
         versionBumpTriggers: config.versionBumpTriggers
       });
@@ -167,10 +177,11 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
       command,
       policeStderr: step.policeStderr,
       timeoutMs: step.timeoutMs,
-      holds: step.holds
+      holds: step.holds,
+      ...(step.packages !== undefined ? { packages: step.packages } : {})
     });
   }
-  return { triggers, unmatched, versionOnly, steps, skipped, skippedByFlag };
+  return { triggers, unmatched, versionOnly, findingsOnly, steps, skipped, skippedByFlag };
 }
 
 export function describeSkip(reason: SkipReason): string {

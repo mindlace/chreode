@@ -279,6 +279,104 @@ describe('runSignoff', () => {
     ]);
   });
 
+  describe('recording packages', () => {
+    const FILE = 'chreode.deps.json';
+    const COMMIT = `git -c core.hooksPath=/dev/null commit --quiet -m chore: record the packages signoff steps use -- ${FILE}`;
+    const COMMITTED: Record<string, Response> = {
+      [COMMIT]: '',
+      'git rev-list --parents -n 1 HEAD': 'n h\n',
+      'git diff --name-only --no-renames -z h..n': `${FILE}\0`
+    };
+    const FOUND = { text: 'new findings', added: { lint: ['eslint'] }, gaps: {} };
+
+    function recording(over: Record<string, Response> = COMMITTED, found = FOUND, fails = false) {
+      const h = harness(over, fails ? FAILS : []);
+      const seen: { envs: unknown[]; asked: string[][]; written: string[][] } = {
+        envs: [],
+        asked: [],
+        written: []
+      };
+      const runStep = h.deps.runStep!;
+      h.deps.runStep = (step, env, onSpawn) => {
+        seen.envs.push(env.NODE_OPTIONS);
+        return runStep(step, env, onSpawn);
+      };
+      h.deps.writeFile = (...args) => void seen.written.push(args);
+      h.deps.startRecording = () => ({
+        env: (label) => ({ NODE_OPTIONS: `record ${label}` }),
+        result: (steps) => {
+          seen.asked.push(steps.map((s) => s.label));
+          return steps.length > 0 ? found : null;
+        },
+        close: () => void h.events.push('stop recording')
+      });
+      return { h, seen };
+    }
+
+    it('commits what was found, then signs off that commit and names the tested one', async () => {
+      const { h, seen } = recording();
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(0);
+      expect(seen.envs).toEqual(['record lint']);
+      expect(seen.written).toEqual([[FILE, 'new findings']]);
+      expect(h.events).toEqual([
+        'open',
+        'run lint',
+        'stop recording',
+        'close',
+        'push',
+        'status n signed off by me@example.com (tested h)',
+        'note n ["lint"]'
+      ]);
+    });
+
+    it('neither records nor asks about a step that declares its packages', async () => {
+      const { h, seen } = recording();
+      const declared = { ...CONFIG, steps: [{ ...CONFIG.steps[0]!, packages: [] }] };
+      expect(await runSignoff(load(declared), OPTS, h.deps)).toBe(0);
+      expect(seen.envs).toEqual([undefined]);
+      expect(seen.asked).toEqual([[]]);
+      expect(h.events).toContain('status h signed off by me@example.com');
+    });
+
+    it('commits nothing with --no-push, or when a step fails', async () => {
+      const kept = recording();
+      expect(await runSignoff(load(CONFIG), { ...OPTS, noPush: true }, kept.h.deps)).toBe(0);
+      expect(kept.h.events).toContain('status h signed off by me@example.com');
+      const failed = recording(COMMITTED, FOUND, true);
+      expect(await runSignoff(load(CONFIG), OPTS, failed.h.deps)).toBe(1);
+      expect(failed.seen.asked).toEqual([[]]);
+      expect([...kept.seen.written, ...failed.seen.written]).toEqual([]);
+    });
+
+    it('pushes nothing when the commit holds more than the findings', async () => {
+      const { h } = recording({
+        ...COMMITTED,
+        'git diff --name-only --no-renames -z h..n': `${FILE}\0src/x.ts\0`
+      });
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(1);
+      expect(h.events).not.toContain('push');
+      expect(h.errors.join()).toContain('Nothing was pushed or posted');
+    });
+
+    it('signs off the tested commit when the findings cannot be committed', async () => {
+      const { h } = recording({
+        [COMMIT]: new Error('no signing key'),
+        [`git checkout --quiet h -- ${FILE}`]: ''
+      });
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(0);
+      expect(h.events).toContain('status h signed off by me@example.com');
+    });
+
+    it('stops before running anything when the findings file is unreadable', async () => {
+      const { h } = recording();
+      h.deps.startRecording = () => {
+        throw new Error('chreode.deps.json is not valid JSON');
+      };
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(1);
+      expect(h.events).toEqual([]);
+    });
+  });
+
   it('an empty plan opens no session and still signs off as a no-op', async () => {
     const h = harness({ 'git diff --name-only --no-renames -z b..h': 'docs/a.md\0' });
     expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(0);

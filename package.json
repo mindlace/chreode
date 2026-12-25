@@ -22,7 +22,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.24.0 <24.1.0 || >=24.3.0"
   },
   "publishConfig": {
     "access": "public"

@@ -798,7 +798,7 @@ describe('chreode scheduler, end to end: hook and install', { timeout: 60_000 },
       '[chreode] .claude/settings.json: added hooks for PreToolUse, SessionStart, SubagentStart'
     );
     expect(first.out).toContain(
-      '[chreode] install: wrap-scripts ok, hook install ok, protect skipped'
+      '[chreode] install: wrap-scripts ok, hook install ok, record skipped, protect skipped'
     );
     expect(first.out).toContain('[chreode] review and commit: package.json, .claude/settings.json');
 

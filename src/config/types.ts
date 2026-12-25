@@ -32,6 +32,8 @@ export interface StepConfig {
   timeoutMs?: number;
   /** Resources this step holds while it runs, e.g. `port:4173`. No whitespace. */
   holds?: string[];
+  /** The npm packages this step uses, by name, in place of recording them. `[]` means none. */
+  packages?: string[];
 }
 
 export interface AllowlistEntry {
