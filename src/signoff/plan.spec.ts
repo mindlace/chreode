@@ -6,6 +6,7 @@ import {
   type RuleConfig,
   type StepContext
 } from '../config/types.js';
+import type { DependencyChange } from '../packages/change.js';
 import { PlanError, fireTriggers, matchRule, planSignoff, type PlanInput } from './plan.js';
 
 type StepSpec = Partial<ResolvedStep> & { label: string; when: string[] };
@@ -89,7 +90,8 @@ describe('fireTriggers', () => {
     expect(fireTriggers(['Makefile', 'docs/a.md'], cfg.rules, cfg.steps)).toEqual({
       triggers: ['format', 'lint', 'unit', 'workflows'],
       unmatched: ['Makefile'],
-      versionOnly: []
+      versionOnly: [],
+      dependencies: []
     });
   });
 
@@ -98,7 +100,8 @@ describe('fireTriggers', () => {
     expect(fireTriggers(['generated/x.json'], cfg.rules, cfg.steps)).toEqual({
       triggers: [],
       unmatched: [],
-      versionOnly: []
+      versionOnly: [],
+      dependencies: []
     });
   });
 
@@ -109,7 +112,7 @@ describe('fireTriggers', () => {
         versionOnly: ['package.json'],
         versionBumpTriggers: cfg.versionBumpTriggers
       })
-    ).toEqual({ triggers: [], unmatched: [], versionOnly: ['package.json'] });
+    ).toEqual({ triggers: [], unmatched: [], versionOnly: ['package.json'], dependencies: [] });
     expect(
       fireTriggers(['package.json', 'Makefile'], cfg.rules, cfg.steps, {
         versionOnly: ['package.json'],
@@ -118,7 +121,8 @@ describe('fireTriggers', () => {
     ).toEqual({
       triggers: ['format', 'lint', 'unit', 'workflows'],
       unmatched: ['Makefile'],
-      versionOnly: ['package.json']
+      versionOnly: ['package.json'],
+      dependencies: []
     });
   });
 
@@ -130,7 +134,24 @@ describe('fireTriggers', () => {
         versionOnly: ['package.json'],
         versionBumpTriggers: ['format']
       })
-    ).toEqual({ triggers: ['unit'], unmatched: [], versionOnly: [] });
+    ).toEqual({ triggers: ['unit'], unmatched: [], versionOnly: [], dependencies: [] });
+  });
+
+  it('a dependency change fires versionBumpTriggers, unless a rule matches it', () => {
+    const paths = ['package.json', 'package-lock.json'];
+    const rules = [{ match: 'package.json', triggers: ['lint'] }];
+    expect(
+      fireTriggers(paths, rules, config(RULES, STEPS).steps, {
+        versionOnly: [],
+        dependencies: paths,
+        versionBumpTriggers: ['format']
+      })
+    ).toEqual({
+      triggers: ['format', 'lint'],
+      unmatched: [],
+      versionOnly: [],
+      dependencies: ['package-lock.json']
+    });
   });
 });
 
@@ -285,5 +306,65 @@ describe('planSignoff', () => {
 
   it('no changed paths plans nothing', () => {
     expect(labels(cfg, input())).toEqual([]);
+  });
+
+  describe('a dependency change', () => {
+    const before = {
+      '': { devDependencies: { eslint: '1', vitest: '1' } },
+      'node_modules/eslint': {},
+      'node_modules/vitest': {}
+    };
+    const dependencies: DependencyChange = {
+      paths: ['package-lock.json'],
+      before,
+      after: { ...before, 'node_modules/vitest': { dependencies: {} } },
+      changed: ['node_modules/vitest'],
+      moved: [],
+      recorded: { format: [], lint: ['eslint'], unit: ['vitest'], workflows: [] },
+      extra: {}
+    };
+    const lockfile = input({ paths: ['package-lock.json'], dependencies });
+
+    it('runs the steps that use what changed, and says why', () => {
+      const plan = planSignoff(cfg, lockfile);
+      expect(plan.steps.map((s) => s.label)).toEqual(['unit']);
+      expect(plan).toMatchObject({
+        unmatched: [],
+        packages: { changed: ['vitest'], steps: { unit: { kind: 'uses', names: ['vitest'] } } }
+      });
+    });
+
+    it('adds them to the steps the other paths fire, then applies supersededBy', () => {
+      const both = { ...lockfile, paths: ['package-lock.json', 'docs/a.md'] };
+      expect(labels(cfg, both)).toEqual(['format', 'unit']);
+      const formatted = {
+        ...dependencies,
+        recorded: { ...dependencies.recorded, lint: ['vitest'], format: ['vitest'] }
+      };
+      expect(labels(cfg, { ...lockfile, dependencies: formatted })).toEqual(['lint', 'unit']);
+    });
+
+    it('a chosen step sees its own triggers as fired', () => {
+      const seen: string[][] = [];
+      const gated = config(RULES, [
+        { label: 'unit', when: ['unit'], if: (ctx) => seen.push(ctx.triggers as string[]) > 0 }
+      ]);
+      planSignoff(gated, lockfile);
+      expect(seen).toEqual([['unit']]);
+    });
+
+    it('is left to a rule that matches the file, and to --full', () => {
+      const ruled = config([{ match: 'package-lock.json', triggers: ['lint'] }], STEPS);
+      expect(labels(ruled, lockfile)).toEqual(['lint']);
+      expect(labels(cfg, { ...lockfile, full: true })).toEqual(['lint', 'unit', 'workflows']);
+    });
+
+    it('that cannot be read fires every trigger', () => {
+      expect(labels(cfg, { ...lockfile, dependencies: null })).toEqual([
+        'lint',
+        'unit',
+        'workflows'
+      ]);
+    });
   });
 });

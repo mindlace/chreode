@@ -1,10 +1,8 @@
 import { resolve } from 'node:path';
 import type { ResolvedConfig } from '../config/types.js';
 import { FLAKE_LOG_FILE, appendFlakeEvent, type FlakeEvent } from '../flakes/log.js';
-import { committedPaths, isWorktree, resolveRef } from '../git/change-set.js';
+import { resolveRef } from '../git/change-set.js';
 import { resolveCheckBase, writeCheckNote } from '../git/check-note.js';
-import { versionOnlyPaths } from '../git/version-only.js';
-import { findingsOnlyPaths } from '../packages/findings.js';
 import { defaultExec, type Exec } from '../run/exec.js';
 import { runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
 import { openSession } from '../scheduler/client/index.js';
@@ -18,6 +16,7 @@ import {
   type StepResult,
   type TelemetryRecord
 } from '../scheduler/contract/index.js';
+import { planInput } from '../signoff/changes.js';
 import { commandDeps, runsInline, submitAndWatch, type CommandDeps } from '../signoff/command.js';
 import { PlanError, planSignoff, type Plan } from '../signoff/plan.js';
 import { printPlan } from '../signoff/run.js';
@@ -143,19 +142,10 @@ export async function runCheck(
   }
 
   // 4. Plan
-  const paths = committedPaths(base, head, d.exec);
+  const input = planInput(base, head, { full: opts.full, skip: opts.skip }, d.exec);
   let plan: Plan;
   try {
-    plan = planSignoff(config, {
-      paths,
-      full: opts.full,
-      skip: opts.skip,
-      base,
-      head,
-      isWorktree: isWorktree(d.exec),
-      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec),
-      findingsOnly: opts.full ? [] : findingsOnlyPaths(base, head, paths, d.exec)
-    });
+    plan = planSignoff(config, input);
   } catch (err) {
     if (err instanceof PlanError) {
       d.error(`[chreode] ${err.message}`);
@@ -163,7 +153,7 @@ export async function runCheck(
     }
     throw err;
   }
-  printPlan(plan, { base, head, paths, full: opts.full }, d.log);
+  printPlan(plan, { base, head, paths: input.paths, full: opts.full }, d.log);
 
   // 5. Run
   let results: StepResult[] = [];

@@ -21,7 +21,9 @@ const config: ChreodeConfig = {
     // chreode is not installed in its own node_modules; `npm run signoff` builds dist/ first.
     {
       ...timingStep({ when: ['test'] }),
-      run: ({ head }) => `node dist/cli.js timing-check --head ${head}`
+      run: ({ head }) => `node dist/cli.js timing-check --head ${head}`,
+      // Declared, not recorded: TypeScript builds what it runs, before signoff starts.
+      packages: ['commander', 'jiti', 'picomatch', 'proper-lockfile', 'typescript', 'unbash']
     },
     { label: 'lint:workflows', run: 'actionlint', when: ['workflows'] }
   ],

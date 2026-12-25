@@ -80,8 +80,9 @@ command is killed.
    note (the last successful signoff), else the merge-base with `origin/<baseBranch>`.
 4. **Plan**: changed paths (both sides of renames, deletions included) → triggers (first
    matching rule; a path no rule matches fires every trigger, unless it is a version-only
-   `package.json` / `package-lock.json` bump, which fires `versionBumpTriggers`) → steps
-   (`when`, `if`, `--skip`, `supersededBy`). The plan and every skipped step's reason are printed.
+   `package.json` / `package-lock.json` bump, which fires `versionBumpTriggers`, or a dependency
+   change, which runs the steps that [use what changed](#recorded-packages)) → steps (`when`,
+   `if`, `--skip`, `supersededBy`). The plan and every skipped step's reason are printed.
 5. **Run** the steps in order. Each step waits for a grant from the machine's scheduler,
    which runs work from every chreode repo side by side when the machine can carry it. A
    step that fails alongside other work is rerun once alone. Each step runs in its own
@@ -278,9 +279,8 @@ reviewed change. Every `allow` entry used is printed with its reason, pass or fa
 
 ## Recorded packages
 
-Signoff can record which npm packages each step uses. The list is there so that a lockfile change
-can later run only the steps it affects. **For now it is only recorded: a lockfile change still
-runs every step.**
+Signoff can record which npm packages each step uses, so that a lockfile change runs only the steps
+it affects.
 
 `chreode install` turns this on by creating `chreode.deps.json`, and adds that file to
 `.prettierignore` if the repo uses prettier. It needs an npm `package-lock.json` at the repo root
@@ -308,6 +308,40 @@ On Node 24.1 and 24.2 signoff works but does not record.
 - Signoff only adds names, and a change that only adds them runs nothing. Removing one is an
   ordinary change, which runs everything. A merge conflict in this file alone is settled by keeping
   both sides.
+
+### Choosing steps
+
+A change to `package.json` or `package-lock.json` that no rule matches, and that touches nothing but
+dependencies, runs:
+
+- each step with a package that changed, or that depends on one that changed, however deep;
+- each step marked `"*"` or not recorded yet;
+- the steps that `versionBumpTriggers` fires, since they check the files themselves;
+- the steps other changed paths fire, as always.
+
+The plan prints the packages that changed and why each step runs. When a direct dependency is added,
+removed or moved between sections, or a package changed that no step is known to use, every step
+runs except those that use no packages. Any other change to these files (a script, an override, a
+version along with dependencies) fires every trigger, and so does a repo or branch point without
+`chreode.deps.json`. What the base commit recorded decides which steps may be skipped, so a branch
+cannot excuse itself by editing the file. `--full` runs everything.
+
+### When a skip was wrong
+
+Recording can miss a package. When a step fails, signoff looks for dependency changes it was skipped
+for since it last ran. If there are any, it reruns the step on the base branch in a temporary
+worktree with its own `npm ci`, and if it fails there too, once more with the packages from before
+those changes. If it then passes, the skip was wrong: the packages are added to the step's list and
+named in the output. For changes already signed off on the same branch, only the older packages are
+tried, on the branch's own code.
+
+The signoff still fails, because the code is still broken. The correction is kept in the git
+directory, applies to signoffs in every worktree at once, and is committed by the next one that
+passes. For a step that declares `packages`, signoff prints what to add instead. A step that needs
+something `npm ci` does not make, such as a build made before signoff, cannot be checked this way
+and its list is left alone.
+
+So a bad update can land, and stay unnoticed until the step next runs.
 
 No step's result should depend on this file: a check that reads every file in the repo needs to skip
 it.
@@ -354,13 +388,14 @@ glob, dotfiles included, or a RegExp, or an array of them) matches a changed pat
 triggers. A path no rule matches fires every trigger: rules can only make runs smaller, so a
 forgotten rule costs time, never coverage. Triggers are free-form strings.
 
-**Version bumps** are the one exception. A `package.json` or `package-lock.json` (at any depth)
+**Version bumps** are one exception, and dependency changes (see
+[Recorded packages](#recorded-packages)) the other. A `package.json` or `package-lock.json` (at any depth)
 that matches no rule, exists on both sides, and whose only change is its version (for the
 lockfile, the top-level `version` and `packages[""].version`; key order and formatting are
 ignored) fires `versionBumpTriggers` instead of every trigger. The default is `[]`, so a
 release commit that only bumps the version runs nothing. The plan prints such paths as
 `version-only: package.json`. A rule that matches the file still wins, any other change to
-it (or an added, deleted or unparseable file) fires everything as before, and `--full`
+it but a dependency change (or an added, deleted or unparseable file) fires everything, and `--full`
 ignores the distinction.
 
 **Steps** run in config order.

@@ -143,6 +143,11 @@ function harness(
     repo: () => 'o/r',
     cwd: () => '/r',
     now: () => clock.t,
+    corrections: { read: () => ({}), add: () => void events.push('correct') },
+    findWrongSkip: async (label) => {
+      events.push(`reconsider ${label}`);
+      return null;
+    },
     log: () => {},
     warn: () => {},
     error: (m) => void errors.push(m)
@@ -222,7 +227,7 @@ describe('runSignoff', () => {
     it('still reports a flake when a step fails', async () => {
       const h = flaky({}, FAILS);
       expect(await runSignoff(load(FLAKY_CONFIG), OPTS, h.deps)).toBe(1);
-      expect(h.events).toEqual(['open', 'run lint', 'close', `file ${TITLE}`]);
+      expect(h.events).toEqual(['open', 'run lint', 'close', `file ${TITLE}`, 'reconsider lint']);
     });
 
     it('fails an otherwise passing run on escalation, names the issue, posts nothing', async () => {
@@ -377,6 +382,77 @@ describe('runSignoff', () => {
     });
   });
 
+  describe('wrong skips', () => {
+    const FILE = 'chreode.deps.json';
+    const CURRENT = { version: 1, steps: { lint: ['eslint'] } };
+    const COMMIT = `git -c core.hooksPath=/dev/null commit --quiet -m chore: record the packages signoff steps use -- ${FILE}`;
+
+    it('a failed step whose skip was wrong is corrected, and signoff still fails', async () => {
+      const h = harness({}, FAILS);
+      const added: unknown[] = [];
+      const logs: string[] = [];
+      h.deps.findWrongSkip = async () => ['globals'];
+      h.deps.corrections = { read: () => ({}), add: (f) => void added.push(f) };
+      h.deps.log = (m) => void logs.push(m);
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(1);
+      expect(added).toEqual([{ lint: ['globals'] }]);
+      expect(logs.at(-1)).toContain('from now on lint runs when these change: globals');
+      expect(h.events).toEqual(['open', 'run lint', 'close']);
+    });
+
+    it('a step that declares its packages is left for its author to correct', async () => {
+      const h = harness({}, FAILS);
+      const logs: string[] = [];
+      h.deps.findWrongSkip = async () => ['globals'];
+      h.deps.log = (m) => void logs.push(m);
+      const steps = CONFIG.steps.map((s) => ({ ...s, packages: ['eslint'] }));
+      expect(await runSignoff(load({ ...CONFIG, steps }), OPTS, h.deps)).toBe(1);
+      expect(h.events).not.toContain('correct');
+      expect(logs.at(-1)).toContain('`packages` of lint in the config: globals');
+    });
+
+    it('is only looked for after a failure, and a check that breaks only warns', async () => {
+      const passed = harness();
+      await runSignoff(load(CONFIG), OPTS, passed.deps);
+      expect(passed.events).not.toContain('reconsider lint');
+      const h = harness({}, [{ outcome: 'interrupted', exitCode: null }]);
+      await runSignoff(load(CONFIG), OPTS, h.deps);
+      expect(h.events).not.toContain('reconsider lint');
+      const broken = harness({}, FAILS);
+      const warnings: string[] = [];
+      broken.deps.warn = (m) => void warnings.push(m);
+      broken.deps.findWrongSkip = async () => {
+        throw new Error('no space');
+      };
+      expect(await runSignoff(load(CONFIG), OPTS, broken.deps)).toBe(1);
+      expect(warnings).toEqual([expect.stringContaining('no space')]);
+    });
+
+    it('the next pass commits a correction, even with nothing else to record', async () => {
+      const h = harness({
+        [`git show h:${FILE}`]: JSON.stringify(CURRENT),
+        [COMMIT]: '',
+        'git rev-list --parents -n 1 HEAD': 'n h\n',
+        'git diff --name-only --no-renames -z h..n': `${FILE}\0`
+      });
+      const written: string[] = [];
+      h.deps.corrections = { read: () => ({ lint: ['globals'], gone: ['x'] }), add: () => {} };
+      h.deps.writeFile = (_path, text) => void written.push(text);
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(0);
+      expect(written.map((text) => JSON.parse(text) as unknown)).toEqual([
+        { version: 1, steps: { lint: ['eslint', 'globals'] } }
+      ]);
+      expect(h.events.at(-1)).toBe('note n ["lint"]');
+    });
+
+    it('commits nothing when the branch has the correction already', async () => {
+      const h = harness({ [`git show h:${FILE}`]: JSON.stringify(CURRENT) });
+      h.deps.corrections = { read: () => ({ lint: ['eslint'] }), add: () => {} };
+      expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(0);
+      expect(h.events.at(-1)).toBe('note h ["lint"]');
+    });
+  });
+
   it('an empty plan opens no session and still signs off as a no-op', async () => {
     const h = harness({ 'git diff --name-only --no-renames -z b..h': 'docs/a.md\0' });
     expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(0);
@@ -409,7 +485,7 @@ describe('runSignoff', () => {
   it('a failing step exits 1, closes the session, and posts nothing', async () => {
     const h = harness({}, FAILS);
     expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(1);
-    expect(h.events).toEqual(['open', 'run lint', 'close']);
+    expect(h.events).toEqual(['open', 'run lint', 'close', 'reconsider lint']);
   });
 
   it('--dry-run plans and stops: no session, no tail', async () => {
@@ -714,7 +790,7 @@ describe('runSignoffReport', () => {
     const report = await runSignoffReport(load(CONFIG), OPTS, h.deps);
     expect(report.exitCode).toBe(1);
     expect(report.steps.map((s) => s.outcome)).toEqual(['failed']);
-    expect(h.events).toEqual(['open', 'run lint', 'close']);
+    expect(h.events).toEqual(['open', 'run lint', 'close', 'reconsider lint']);
   });
 
   it('a runStep that throws closes the session, exits 1 with one error line', async () => {
