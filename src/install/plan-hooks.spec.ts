@@ -46,7 +46,7 @@ describe('planHookInstall', () => {
   });
 
   it('gives a hook an earlier version wrote the current command, in place', () => {
-    const old = { type: 'command', command: 'npx --no-install chreode hook', timeout: 9 };
+    const old = { type: 'command', command: 'npx --no-install chreode hook', statusMessage: 'x' };
     const other = { type: 'command', command: 'say hi' };
     const plan = planHookInstall({
       hooks: { ...INSTALLED.hooks, PreToolUse: [{ matcher: 'Bash', hooks: [other, old] }] }
