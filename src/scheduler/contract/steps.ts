@@ -38,6 +38,8 @@ export interface StepRunnerOptions {
   allowStderr: boolean;
   allowlist: readonly AllowlistEntry[];
   env: NodeJS.ProcessEnv;
+  /** Where steps run; the current directory when absent. */
+  cwd?: string;
 }
 
 export const RERUN_DRAIN_MS = 10 * 60_000;

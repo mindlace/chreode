@@ -1,21 +1,26 @@
 import { writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { ResolvedConfig } from '../config/types.js';
 import { ghLedgerDeps } from '../flakes/gh.js';
 import type { FlakeLedgerDeps } from '../flakes/ledger.js';
 import { FLAKE_LOG_FILE, appendFlakeEvent } from '../flakes/log.js';
 import { escalationFailure, runFlakePhase } from '../flakes/phase.js';
-import {
-  committedPaths,
-  isWorktree,
-  resolveBase,
-  resolveRef,
-  type BaseInfo
-} from '../git/change-set.js';
+import { resolveBase, resolveRef, type BaseInfo } from '../git/change-set.js';
 import { mergeBaseBranch } from '../git/merge.js';
-import { versionOnlyPaths } from '../git/version-only.js';
-import { commitFindings, findingsOnlyPaths, FindingsError } from '../packages/findings.js';
-import { startRecording, type NewFindings, type Recording } from '../packages/recording.js';
+import { localCorrections, type Corrections } from '../packages/corrections.js';
+import {
+  commitFindings,
+  FINDINGS_FILE,
+  FindingsError,
+  parseFindings,
+  type Findings
+} from '../packages/findings.js';
+import {
+  addFindings,
+  startRecording,
+  type NewFindings,
+  type Recording
+} from '../packages/recording.js';
 import { repoInfo, type RepoInfo } from '../github/status.js';
 import { defaultExec, runShell, type Exec } from '../run/exec.js';
 import { withGrant } from '../run/granted.js';
@@ -31,9 +36,11 @@ import {
   type StepResult
 } from '../scheduler/contract/index.js';
 import { readTelemetry } from '../telemetry/index.js';
-import { PlanError, describeSkip, planSignoff, type Plan } from './plan.js';
+import { planInput } from './changes.js';
+import { PlanError, describeSelection, describeSkip, planSignoff, type Plan } from './plan.js';
 import { PreconditionError, checkPreconditions, type Preconditions } from './preconditions.js';
 import { defaultTailEffects, runTail, type TailEffects } from './tail.js';
+import { findWrongSkip, type WrongSkipDeps } from './wrong-skip.js';
 
 export interface SignoffOptions {
   full: boolean;
@@ -62,6 +69,10 @@ export interface SignoffDeps {
   flakeLog: string;
   /** Starts recording the packages steps use; null when the repo does not record. */
   startRecording: (cwd: string, warn: (m: string) => void) => Recording | null;
+  /** Findings from wrong skips, kept outside the branch until they can be committed. */
+  corrections: Corrections;
+  /** After a step failed: the packages of the skips that hid it, or null (see findWrongSkip). */
+  findWrongSkip: (label: string) => Promise<string[] | null>;
   writeFile: (path: string, text: string) => void;
   log: (m: string) => void;
   warn: (m: string) => void;
@@ -83,11 +94,12 @@ function defaultDeps(
   const env = signoffEnv(stepEnv);
   let repo: RepoInfo | null = null;
   const getRepo = () => (repo ??= repoInfo(defaultExec));
+  const open: SignoffDeps['openSession'] = (request) =>
+    ctx ? openSession(request, { onWait: ctx.onWait, signal: ctx.signal }) : openSession(request);
   return {
     exec: defaultExec,
     runShell,
-    openSession: (request) =>
-      ctx ? openSession(request, { onWait: ctx.onWait, signal: ctx.signal }) : openSession(request),
+    openSession: open,
     runStep: stepRunner({
       allowStderr: opts.allowStderr,
       allowlist: config.stderrAllowlist,
@@ -103,10 +115,70 @@ function defaultDeps(
     // The CLI has already chdir'd to the repo root.
     flakeLog: resolve(FLAKE_LOG_FILE),
     startRecording,
+    corrections: localCorrections(config.baseBranch, defaultExec),
+    findWrongSkip: (label) =>
+      findWrongSkip(config, label, trialDeps(config, opts, env, open, ctx?.signal)),
     writeFile: (path, text) => writeFileSync(path, text),
     log: (m) => console.log(m),
     warn: (m) => console.warn(m),
     error: (m) => console.error(m)
+  };
+}
+
+/** Runs a step in another checkout, scheduled like any other. Its flakes are not kept. */
+function trialDeps(
+  config: ResolvedConfig,
+  opts: SignoffOptions,
+  env: NodeJS.ProcessEnv,
+  open: SignoffDeps['openSession'],
+  signal: AbortSignal | undefined
+): WrongSkipDeps {
+  const log = (m: string) => console.log(m);
+  return {
+    exec: defaultExec,
+    log,
+    install: async (cwd) => {
+      if (signal?.aborted) return false;
+      const command = `cd '${cwd.replaceAll("'", `'\\''`)}' && npm ci`;
+      const key = { repo: repoId(defaultExec), label: 'npm ci', variant: '' };
+      const ran = await withGrant(
+        { origin: 'signoff', unit: { key, cwd, command, holds: [] } },
+        env,
+        (run) => run(command),
+        { openSession: open, runShell, now: Date.now }
+      );
+      if (ran.kind !== 'resolved') log(`[chreode] ${message(ran.error)}`);
+      return ran.kind === 'resolved';
+    },
+    runStep: async (step, command, { cwd, sha }) => {
+      if (signal?.aborted) return null;
+      const planned = { ...step, command };
+      const session = await open({
+        origin: 'signoff',
+        units: unitsFor([planned], repoId(defaultExec), cwd)
+      });
+      try {
+        const [result] = await runScheduledSteps([planned], {
+          session,
+          runStep: stepRunner({
+            allowStderr: opts.allowStderr,
+            allowlist: config.stderrAllowlist,
+            env: { ...env, CHREODE_HEAD: sha, CHREODE_FLAKE_LOG: join(cwd, FLAKE_LOG_FILE) },
+            cwd
+          }),
+          readTelemetry,
+          appendFlake: null,
+          sha,
+          now: Date.now,
+          log,
+          onStep: () => {}
+        });
+        if (result === undefined || result.outcome === 'interrupted') return null;
+        return passes(result);
+      } finally {
+        await session.close();
+      }
+    }
   };
 }
 
@@ -137,6 +209,13 @@ export function printPlan(
   }
   if (plan.findingsOnly.length > 0) {
     log(`[chreode] recorded packages only: ${plan.findingsOnly.join(', ')}`);
+  }
+  if (plan.packages !== null) {
+    log(`[chreode] changed packages: ${plan.packages.changed.join(', ') || '(none)'}`);
+    for (const { label } of plan.steps) {
+      const by = plan.packages.steps[label];
+      if (by !== undefined) log(`[chreode] running ${label} (${describeSelection(by)})`);
+    }
   }
   log(`[chreode] triggers: ${plan.triggers.length > 0 ? plan.triggers.join(', ') : '(none)'}`);
   log(
@@ -178,6 +257,50 @@ function printFindings(findings: NewFindings, sha: string, log: (m: string) => v
   for (const [label, gaps] of Object.entries(findings.gaps)) {
     log(`[chreode] ${label} may use packages recording cannot see (${gaps.join('; ')})`);
   }
+}
+
+/** After `label` failed: if skipping it hid the problem, keep its map entry corrected. */
+async function reconsiderSkips(
+  config: ResolvedConfig,
+  label: string,
+  d: SignoffDeps
+): Promise<void> {
+  try {
+    const names = await d.findWrongSkip(label);
+    if (names === null) return;
+    if (config.steps.find((s) => s.label === label)?.packages !== undefined) {
+      d.log(`[chreode] add to the \`packages\` of ${label} in the config: ${names.join(', ')}`);
+      return;
+    }
+    d.corrections.add({ [label]: names });
+    d.log(
+      `[chreode] from now on ${label} runs when these change: ${names.join(', ')}. ` +
+        `The next signoff that passes commits this to ${FINDINGS_FILE}.`
+    );
+  } catch (err) {
+    d.warn(`[chreode] could not check whether an earlier skip was wrong: ${message(err)}`);
+  }
+}
+
+/** `findings` plus the corrections HEAD's findings file does not have yet. */
+function withCorrections(
+  findings: NewFindings | null,
+  corrections: Findings,
+  config: ResolvedConfig,
+  head: string,
+  exec: Exec
+): NewFindings | null {
+  const mine = Object.fromEntries(
+    Object.entries(corrections).filter(([label]) => config.steps.some((s) => s.label === label))
+  );
+  if (Object.keys(mine).length === 0) return findings;
+  let current: Findings;
+  try {
+    current = parseFindings(exec('git', ['show', `${head}:${FINDINGS_FILE}`]));
+  } catch {
+    return findings; // This branch does not record.
+  }
+  return addFindings(findings, current, mine);
 }
 
 /**
@@ -294,19 +417,11 @@ export async function runSignoffReport(
   }
 
   // 4. Plan
-  const paths = committedPaths(base, head, d.exec);
+  const corrections = d.corrections.read();
+  const input = planInput(base, head, { full: opts.full, skip: opts.skip, corrections }, d.exec);
   let plan: Plan;
   try {
-    plan = planSignoff(config, {
-      paths,
-      full: opts.full,
-      skip: opts.skip,
-      base,
-      head,
-      isWorktree: isWorktree(d.exec),
-      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec),
-      findingsOnly: opts.full ? [] : findingsOnlyPaths(base, head, paths, d.exec)
-    });
+    plan = planSignoff(config, input);
   } catch (err) {
     if (err instanceof PlanError) {
       d.error(`[chreode] ${err.message}`);
@@ -314,7 +429,7 @@ export async function runSignoffReport(
     }
     throw err;
   }
-  printPlan(plan, { base, head, paths, full: opts.full }, d.log);
+  printPlan(plan, { base, head, paths: input.paths, full: opts.full }, d.log);
   if (opts.dryRun) {
     d.log('[chreode] --dry-run: stopping before the run');
     return { exitCode: 0, steps: [] };
@@ -395,7 +510,15 @@ export async function runSignoffReport(
       escalated = true;
     }
   }
+  if (
+    (last?.outcome === 'failed' || last?.outcome === 'timed-out') &&
+    ctx?.signal.aborted !== true
+  ) {
+    await reconsiderSkips(config, last.label, d);
+  }
   if (stepsFailed || escalated) return { exitCode: 1, steps: results };
+
+  findings = withCorrections(findings, corrections, config, head, d.exec);
 
   // What was tested must be exactly HEAD.
   const changed = checkoutChange(head, d.exec);

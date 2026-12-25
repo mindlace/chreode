@@ -114,6 +114,7 @@ export interface StepRunOptions {
   allowStderr: boolean;
   allowlist: readonly AllowlistEntry[];
   env?: NodeJS.ProcessEnv;
+  cwd?: string;
   log?: (m: string) => void;
   error?: (m: string) => void;
   writeStderr?: (s: string) => void;
@@ -140,6 +141,7 @@ export async function runStepAttempt(
   const r = await runImpl(step.command, step.timeoutMs, {
     captureStderr: step.policeStderr,
     env: { ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1', ...env },
+    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     onSpawn
   });
   const durationMs = now() - startedAt;

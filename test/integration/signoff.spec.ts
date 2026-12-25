@@ -287,6 +287,93 @@ describe('chreode signoff, end to end', { timeout: 60_000 }, () => {
     expect(git(sb.work, 'rev-parse', 'HEAD^')).toBe(docs);
   });
 
+  describe('a dependency change', () => {
+    /** Two packages. `unit` fails with version 2 of `hidden`, which its findings lack. */
+    const packages = (cwd: string, versions: Record<string, number>, message: string): string => {
+      const names = Object.entries(versions);
+      const dependencies = Object.fromEntries(names.map(([name, v]) => [name, `^${v}`]));
+      const lock = {
+        lockfileVersion: 3,
+        packages: {
+          '': { dependencies },
+          ...Object.fromEntries(names.map(([name, v]) => [`node_modules/${name}`, { version: v }]))
+        }
+      };
+      write(cwd, 'package.json', JSON.stringify({ dependencies }));
+      return commit(cwd, 'package-lock.json', JSON.stringify(lock), message);
+    };
+    /** Stands in for npm: installs what the lockfile here says. */
+    const NPM = `#!/bin/sh
+exec node -e '
+  const fs = require("node:fs");
+  const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8")).packages;
+  for (const [key, { version }] of Object.entries(lock)) {
+    if (key === "") continue;
+    fs.mkdirSync(key, { recursive: true });
+    fs.writeFileSync(key + "/index.js", "module.exports = " + version + ";");
+  }
+'
+`;
+
+    beforeEach(() => {
+      const npm = join(sb.dir, 'bin', 'npm');
+      writeFileSync(npm, NPM);
+      chmodSync(npm, 0o755);
+      git(sb.work, 'checkout', '-q', 'main');
+      write(sb.work, '.gitignore', '.chreode/\nnode_modules/\n');
+      write(
+        sb.work,
+        'chreode.config.ts',
+        CONFIG.replace("run: step('unit')", "run: step('unit') + ' && node src/check.cjs'")
+      );
+      write(sb.work, 'src/check.cjs', 'if (require("hidden") > 1) process.exit(3);\n');
+      const steps = { format: [], lint: ['hidden'], unit: ['used'] };
+      write(sb.work, 'chreode.deps.json', JSON.stringify({ version: 1, steps }));
+      packages(sb.work, { hidden: 1, used: 1 }, 'build: packages');
+      git(sb.work, 'push', '-q', 'origin', 'main');
+      git(sb.work, 'checkout', '-q', '-B', 'feature');
+      execFileSync(npm, ['ci'], { cwd: sb.work });
+    });
+
+    it('runs only the steps that use what changed', () => {
+      packages(sb.work, { hidden: 1, used: 2 }, 'build: update used');
+      const r = signoff(sb);
+      expect(r.status, r.out).toBe(0);
+      expect(r.out).toContain('changed packages: used');
+      expect(r.out).toContain('running unit (uses used)');
+      expect(ran(sb)).toEqual(['unit']);
+    });
+
+    it('corrects a wrong skip when the step later fails, and commits that with the fix', () => {
+      const merged = packages(sb.work, { hidden: 2, used: 1 }, 'build: update hidden');
+      const skipped = signoff(sb);
+      expect(skipped.status, skipped.out).toBe(0);
+      expect(ran(sb)).toEqual(['lint']);
+      git(sb.work, 'push', '-q', 'origin', 'feature:main');
+      git(sb.work, 'checkout', '-q', '-b', 'later');
+      execFileSync(join(sb.dir, 'bin', 'npm'), ['ci'], { cwd: sb.work });
+
+      const head = commit(sb.work, 'src/b.ts', 'export const b = 2;\n', 'feat: b');
+      const failed = signoff(sb);
+      expect(failed.status).toBe(1);
+      expect(failed.out).toContain('FAILED at: unit');
+      expect(failed.out).toContain(`${merged.slice(0, 7)}: hidden`);
+      expect(failed.out).toContain('from now on unit runs when these change: hidden');
+      expect(git(sb.work, 'rev-parse', 'HEAD')).toBe(head);
+      expect(git(sb.work, 'status', '--porcelain')).toBe('');
+      expect(git(sb.work, 'worktree', 'list').split('\n')).toHaveLength(1);
+
+      const fix = commit(sb.work, 'src/check.cjs', 'require("hidden");\n', 'fix: hidden 2');
+      const passed = signoff(sb);
+      expect(passed.status, passed.out).toBe(0);
+      expect(git(sb.work, 'rev-parse', 'HEAD^')).toBe(fix);
+      const found = JSON.parse(readFileSync(join(sb.work, 'chreode.deps.json'), 'utf8')) as {
+        steps: Record<string, string[]>;
+      };
+      expect(found.steps.unit).toEqual(['hidden', 'used']);
+    });
+  });
+
   it('a failing step exits 1, posts nothing, notes nothing, pushes nothing', () => {
     const head = commit(sb.work, 'src/b.ts', 'export const b = 2;\n', 'feat: b');
     const r = signoff(sb, [], { FAIL_STEP: 'lint' });

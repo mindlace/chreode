@@ -37,6 +37,29 @@ export interface Recording {
   close(): void;
 }
 
+/** What `before` lacks of `now`; a step it lacks is included even if it uses nothing. */
+function gained(before: Findings, now: Findings): Findings {
+  const added: Findings = {};
+  for (const [label, names] of Object.entries(now)) {
+    const known = before[label];
+    const fresh = names.filter((name) => !known?.includes(name));
+    if (known === undefined || fresh.length > 0) added[label] = fresh;
+  }
+  return added;
+}
+
+/** `recorded` (what one signoff adds to the file's `current` findings) plus `more`; null when
+ *  the file already has it all. */
+export function addFindings(
+  recorded: NewFindings | null,
+  current: Findings,
+  more: Findings
+): NewFindings | null {
+  const all = unionFindings(recorded !== null ? parseFindings(recorded.text) : current, more);
+  if (onlyAdds(all, current)) return null;
+  return { text: formatFindings(all), added: gained(current, all), gaps: recorded?.gaps ?? {} };
+}
+
 function recorderUrl(root: string, out: string): string {
   // Beside this module: .ts when chreode runs from source, .js when built.
   const url = new URL(import.meta.url.replace(/recording\.(ts|js)(\?.*)?$/, 'recorder.$1'));
@@ -121,13 +144,11 @@ export function startRecording(
         if (seen.gaps.length > 0) gaps[step.label] = seen.gaps;
       }
       if (onlyAdds(now, before)) return null;
-      const added: Findings = {};
-      for (const [label, names] of Object.entries(now)) {
-        const known = before[label];
-        const fresh = names.filter((name) => !known?.includes(name));
-        if (known === undefined || fresh.length > 0) added[label] = fresh;
-      }
-      return { text: formatFindings(unionFindings(before, now)), added, gaps };
+      return {
+        text: formatFindings(unionFindings(before, now)),
+        added: gained(before, now),
+        gaps
+      };
     },
     close: () => rmSync(dir, { recursive: true, force: true })
   };
