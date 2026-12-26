@@ -85,6 +85,18 @@ function countBusyWait({ state, deps }: CoreCtx): void {
   }
 }
 
+/**
+ * The candidates of an empty machine, given in arrival order: those that wanted a unit before it
+ * emptied come first. Nothing starts until it has been measured, and in that time the request whose
+ * unit ended asks again; being older, it would take every turn. A want made as it emptied is late.
+ */
+function inTurn({ state }: CoreCtx, candidates: Candidate[]): Candidate[] {
+  const { emptiedAt } = state;
+  if (emptiedAt === null) return candidates;
+  const waited = (c: Candidate): boolean => (c.request.want?.wantedAt ?? emptiedAt) < emptiedAt;
+  return [...candidates.filter(waited), ...candidates.filter((c) => !waited(c))];
+}
+
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   const history = state.history;
@@ -107,6 +119,7 @@ export function admissionStep(ctx: CoreCtx): void {
   }
 
   const held = state.grants.size;
+  if (held === 0) candidates = inTurn(ctx, candidates);
   const others: WaitReason = { kind: 'exclusive', role: 'other', running: held };
 
   // Step 3: a shared holds entry with a held grant.

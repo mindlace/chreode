@@ -60,6 +60,7 @@ export function endGrant(
     // A process that ended unseen left its CPU in these readings as outside work.
     state.outside = [];
     state.emptied = true;
+    state.emptiedAt = deps.now();
   }
   grant.request.grantId = null;
   if (grant.unitIndex === grant.request.spec.units.length - 1) {

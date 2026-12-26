@@ -724,9 +724,9 @@ describe('outside work on an empty machine', () => {
       policy: fitFifo,
       params,
       estimates: Object.fromEntries(
-        ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].map((l) => [
+        ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'light'].map((l) => [
           keyOf({ repo: 'r', label: l, variant: '' }),
-          est(6)
+          est(l === 'light' ? 1 : 6)
         ])
       )
     });
@@ -899,6 +899,66 @@ describe('outside work on an empty machine', () => {
     expect(m.c.grants()).toHaveLength(1);
     expect(await m.granted()).toBe(500);
     expect(m.c.grants()[1]?.cores).toBe(5);
+  });
+
+  describe('the order of turns', () => {
+    const heavy = { key: { repo: 'r', label: 'u1', variant: '' } };
+    const light = { key: { repo: 'r', label: 'light', variant: '' } };
+
+    /**
+     * Runs each named request to its end, one client each, with a unit 1 s long and the next want
+     * right after it. The answer is the units in the order they were granted.
+     */
+    async function turns(requests: Record<string, (typeof heavy)[]>): Promise<string[]> {
+      const { h } = loaded();
+      const clients = Object.entries(requests).map(([name, units]) => {
+        const c = h.client();
+        c.hello();
+        const id = c.enqueue(units, { requestId: name });
+        c.want(id, 0);
+        return { c, id, count: units.length };
+      });
+      const total = clients.reduce((sum, { count }) => sum + count, 0);
+      for (let ended = 0; ended < total; ended += 1) {
+        for (let i = 0; i < 20 && h.records('grant').length === ended; i += 1) await h.advance(500);
+        const grant = h.records('grant')[ended];
+        const owner = clients.find(({ id }) => id === grant?.requestId);
+        if (grant === undefined || owner === undefined) break;
+        await h.advance(1000);
+        owner.c.send({
+          type: 'release',
+          grantId: grant.grantId,
+          outcome: { state: 'passed', exitCode: 0, durationMs: 1000 }
+        });
+        const next = grant.unitIndex + 1;
+        if (next < owner.count) owner.c.want(owner.id, next);
+      }
+      return h.records('grant').map((g) => `${g.requestId}${g.unitIndex + 1}`);
+    }
+
+    it('alternates two requests whose units each need the whole budget', async () => {
+      expect(await turns({ A: [heavy, heavy, heavy], B: [heavy, heavy, heavy] })).toEqual([
+        'A1',
+        'B1',
+        'A2',
+        'B2',
+        'A3',
+        'B3'
+      ]);
+    });
+
+    it('runs the steps of a request alone in order', async () => {
+      expect(await turns({ A: [heavy, heavy, heavy] })).toEqual(['A1', 'A2', 'A3']);
+    });
+
+    it('runs a short unit when the step it waits behind ends', async () => {
+      expect(await turns({ A: [heavy, heavy, heavy], B: [light] })).toEqual([
+        'A1',
+        'B1',
+        'A2',
+        'A3'
+      ]);
+    });
   });
 
   it('ticks once after the last unit, then rests', async () => {

@@ -91,6 +91,7 @@ export interface CoreState {
   outside: OutsideReading[]; // the newest few, oldest first; none from before the machine emptied
   grantsEnded: number; // grants ended, for the life of the core
   baseline: MachineBaseline;
+  emptiedAt: number | null; // when the last held grant last ended
   emptied: boolean; // the last held grant ended, and the tick that follows is not set yet
   braked: string[];
   lastAdmissionAt: number | null;

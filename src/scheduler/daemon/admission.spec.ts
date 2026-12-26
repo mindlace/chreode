@@ -539,6 +539,85 @@ describe('admission step', () => {
     expect(waited()).toEqual([300]);
   });
 
+  describe('the order of the queue', () => {
+    /** The older request A runs beside or before a wait of B; `ids` is the queue the policy saw. */
+    function twoRequests() {
+      let ids: string[] = [];
+      let open = true;
+      const h = harness({
+        policy: fakePolicy((i) => {
+          ids = i.waiting.map((w) => w.id);
+          return { admit: open ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 100 };
+        })
+      });
+      const [a, b, c] = [h.client(), h.client(), h.client()];
+      for (const client of [a, b, c]) client.hello();
+      a.enqueue([{}, {}], { requestId: 'A' });
+      b.enqueue([{}, {}], { requestId: 'B' });
+      c.enqueue([{}, {}], { requestId: 'C' });
+      a.want('A', 0);
+      open = false;
+      const release = (grantId: string): void =>
+        a.send({
+          type: 'release',
+          grantId,
+          outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+        });
+      return { h, a, b, c, release, ids: () => ids };
+    }
+
+    it('puts wants from before the machine emptied first, each group in arrival order', async () => {
+      const { h, a, b, c, release, ids } = twoRequests();
+      c.want('C', 0);
+      await h.advance(5);
+      b.want('B', 0);
+      await h.advance(5);
+      release('g1');
+      a.want('A', 1);
+      expect(ids()).toEqual(['B:0:1', 'C:0:1', 'A:1:1']);
+      await h.advance(300);
+      expect(ids()).toEqual(['B:0:1', 'C:0:1', 'A:1:1']);
+    });
+
+    it('counts a want made at the time of the release as made after it', async () => {
+      const { h, a, b, c, release, ids } = twoRequests();
+      c.want('C', 0);
+      await h.advance(5);
+      b.want('B', 0);
+      release('g1');
+      a.want('A', 1);
+      expect(ids()).toEqual(['C:0:1', 'A:1:1', 'B:0:1']);
+    });
+
+    it('is arrival order beside a running unit, whatever came before', async () => {
+      let ids: string[] = [];
+      const h = harness({
+        policy: fakePolicy((i) => {
+          ids = i.waiting.map((w) => w.id);
+          return { admit: i.running.length === 0 ? (i.waiting[0]?.id ?? null) : null };
+        })
+      });
+      const [a, b, c] = [h.client(), h.client(), h.client()];
+      for (const client of [a, b, c]) client.hello();
+      a.enqueue([{}, {}], { requestId: 'A' });
+      b.enqueue([{}], { requestId: 'B' });
+      c.enqueue([{}], { requestId: 'C' });
+      a.want('A', 0);
+      b.want('B', 0);
+      c.want('C', 0);
+      await h.advance(5);
+      a.send({
+        type: 'release',
+        grantId: 'g1',
+        outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+      });
+      expect(b.grants()).toHaveLength(1);
+      a.want('A', 1);
+      // C has waited since before the machine emptied, but B runs now.
+      expect(ids).toEqual(['A:1:1', 'C:0:1']);
+    });
+  });
+
   it('treats an admit id returned for an empty waiting as not a candidate', () => {
     const h = harness({ policy: fakePolicy(() => ({ admit: 'r1:0:1' })) });
     const a = h.client();
