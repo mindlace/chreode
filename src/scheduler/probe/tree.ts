@@ -1,3 +1,4 @@
+import type { CoresState } from './cores.js';
 import type { PsRow, TopRow } from './parse.js';
 import type { TreeRoot, TreeSample } from '../contract/index.js';
 
@@ -30,16 +31,19 @@ function collect(
 }
 
 /** One TreeSample per root, in the order of `roots`.
- *  ps null: processes 0, rssBytes 0, footprintBytes null, cpuMs null.
+ *  ps null: processes 0, rssBytes 0, footprintBytes null, cpuMs null, cores null.
  *  top null: footprintBytes null.
  *  A tree pid with no top row, or with a null memBytes, counts as 0 bytes.
- *  A tree that has processes, none with a non-null memBytes in top: footprintBytes null. */
+ *  A tree that has processes, none with a non-null memBytes in top: footprintBytes null.
+ *  `cores` takes each tree's rows, and forgets a grant that has no root here. */
 export function treeSamples(
   roots: readonly TreeRoot[],
   at: number,
   ps: readonly PsRow[] | null,
-  top: readonly TopRow[] | null
+  top: readonly TopRow[] | null,
+  cores: CoresState
 ): TreeSample[] {
+  cores.keep(roots.map((r) => r.grantId));
   const byPid = ps ? indexByPid(ps) : null;
   const memByPid = top ? new Map(top.map((t) => [t.pid, t.memBytes])) : null;
   return roots.map((root) => {
@@ -50,7 +54,8 @@ export function treeSamples(
         processes: 0,
         rssBytes: 0,
         footprintBytes: null,
-        cpuMs: null
+        cpuMs: null,
+        cores: cores.read(root.grantId, at, null)
       };
     }
     const members = collect(byPid, ps, root);
@@ -73,7 +78,8 @@ export function treeSamples(
       processes: members.length,
       rssBytes: members.reduce((n, m) => n + m.rssKb, 0) * 1024,
       footprintBytes,
-      cpuMs: members.reduce((n, m) => n + m.cpuMs, 0)
+      cpuMs: members.reduce((n, m) => n + m.cpuMs, 0),
+      cores: cores.read(root.grantId, at, members)
     };
   });
 }

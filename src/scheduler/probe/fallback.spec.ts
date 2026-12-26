@@ -29,7 +29,8 @@ const SAMPLE = {
   processes: 3,
   rssBytes: 51_101_696,
   footprintBytes: null,
-  cpuMs: 338_930
+  cpuMs: 338_930,
+  cores: null
 };
 
 function setup(answer: string | Error = PS) {
@@ -101,7 +102,15 @@ describe('fallbackProbe', () => {
   it('reports an empty tree when ps rejects', async () => {
     const { probe } = setup(new Error('boom'));
     expect(await probe.trees([root], { footprint: false })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
   });
 
@@ -129,7 +138,30 @@ describe('fallbackProbe', () => {
     };
     const probe = fallbackProbe({ run, now: () => 1_000, os: OS });
     expect(await probe.trees([root], { footprint: false })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
+  });
+});
+
+describe('fallbackProbe tree cores', () => {
+  it('remembers each process between samples', async () => {
+    let t = 1_000;
+    let time = '0:01.76';
+    const run: ProbeDeps['run'] = async () => PS.replace('0:01.76', time);
+    const probe = fallbackProbe({ run, now: () => t, os: OS });
+    const cores = async (): Promise<unknown> =>
+      (await probe.trees([root], { footprint: false }))[0]?.cores;
+    expect(await cores()).toBeNull();
+    t = 3_000;
+    time = '0:04.76';
+    expect(await cores()).toBe(1.5);
   });
 });

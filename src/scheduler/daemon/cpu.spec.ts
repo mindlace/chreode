@@ -1,25 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coreRate, nearPeak, OUTSIDE_SAMPLES, OUTSIDE_WINDOW_MS, outsideCores } from './cpu.js';
-
-describe('coreRate', () => {
-  it('is the cpu time over the time passed', () => {
-    expect(coreRate({ at: 0, cpuMs: 1000 }, { at: 2000, cpuMs: 7000 })).toBe(3);
-  });
-
-  it('is 0 when the cpu time fell', () => {
-    expect(coreRate({ at: 0, cpuMs: 7000 }, { at: 2000, cpuMs: 1000 })).toBe(0);
-  });
-
-  it('is null when no time passed or the clock went back', () => {
-    expect(coreRate({ at: 5, cpuMs: 1 }, { at: 5, cpuMs: 2 })).toBeNull();
-    expect(coreRate({ at: 5, cpuMs: 1 }, { at: 4, cpuMs: 2 })).toBeNull();
-  });
-
-  it('is null when either cpu time is', () => {
-    expect(coreRate({ at: 0, cpuMs: null }, { at: 2000, cpuMs: 7000 })).toBeNull();
-    expect(coreRate({ at: 0, cpuMs: 1000 }, { at: 2000, cpuMs: null })).toBeNull();
-  });
-});
+import { nearPeak, OUTSIDE_SAMPLES, OUTSIDE_WINDOW_MS, outsideCores } from './cpu.js';
 
 describe('nearPeak', () => {
   it('is the value at rank ceil(0.9 n), whatever the order', () => {

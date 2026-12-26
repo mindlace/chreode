@@ -250,7 +250,7 @@ describe('the stall rule', () => {
   });
 
   describe('the recheck after a forced grant', () => {
-    // After the first, ticks are 2000 ms apart; a 700 ms recheck mostly does not.
+    // After the first, ticks are 2000 ms apart; a 700 ms recheck mostly falls between them.
     function offTick(times: number[], after: number): number[] {
       return times.filter((t) => t > after && (t - T0 - FIRST_TICK_MS) % 2000 !== 0);
     }

@@ -81,7 +81,8 @@ const BASE = {
   processes: 3,
   rssBytes: 51_101_696,
   footprintBytes: null,
-  cpuMs: 338_930
+  cpuMs: 338_930,
+  cores: null
 };
 
 type Answer = string | Error;
@@ -148,7 +149,15 @@ describe('darwinProbe trees', () => {
   it('reports an empty tree when ps rejects, and still records kernel_task', async () => {
     const { probe } = setup({ ps: new Error('boom') });
     expect(await probe.trees([root], { footprint: true })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
     expect((await probe.machine()).kernelCpuMs).toBe(45_842_000);
   });
@@ -194,7 +203,15 @@ describe('darwinProbe trees', () => {
     const boom = new Error('boom');
     const { probe } = setup({ ps: boom, top: boom, sysctl: boom, vm_stat: boom });
     expect(await probe.trees([root], { footprint: true })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
     expect(await probe.trees([root], { footprint: false })).toHaveLength(1);
     expect(await probe.trees([], { footprint: true })).toEqual([]);
@@ -287,7 +304,15 @@ describe('darwinProbe sharing', () => {
     };
     const probe = darwinProbe({ run, now: () => 1_000, os: OS });
     expect(await probe.trees([root], { footprint: true })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
     expect((await probe.machine()).loadAvg1).toBe(9.5);
   });
@@ -303,5 +328,20 @@ describe('darwinProbe busy cores', () => {
     expect((await probe.machine()).busyCores).toBe(0.5);
     expect((await probe.machine()).busyCores).toBe(0.5);
     expect(cpus).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('darwinProbe tree cores', () => {
+  it('remembers each process between samples', async () => {
+    let t = 1_000;
+    let time = '0:01.76';
+    const run: ProbeDeps['run'] = async () => PS.replace('0:01.76', time);
+    const probe = darwinProbe({ run, now: () => t, os: OS });
+    const cores = async (): Promise<unknown> =>
+      (await probe.trees([root], { footprint: false }))[0]?.cores;
+    expect(await cores()).toBeNull();
+    t = 3_000;
+    time = '0:04.76';
+    expect(await cores()).toBe(1.5);
   });
 });

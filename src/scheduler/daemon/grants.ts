@@ -105,7 +105,6 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     peakFootprintBytes: null,
     peakRssBytes: null,
     cpuMs: null,
-    lastCpu: { at: now, cpuMs: 0 },
     coreRates: [],
     liveCores: null,
     overlapped: new Map(),

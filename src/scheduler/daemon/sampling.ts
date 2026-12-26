@@ -1,5 +1,5 @@
 import { HOLDER_CHECK_MS, type MachineSample, type TreeSample } from '../contract/index.js';
-import { coreRate, OUTSIDE_SAMPLES, OUTSIDE_WINDOW_MS } from './cpu.js';
+import { OUTSIDE_SAMPLES, OUTSIDE_WINDOW_MS } from './cpu.js';
 import { endGrant } from './grants.js';
 import type { CoreCtx } from './state.js';
 
@@ -24,14 +24,11 @@ function applyTree(ctx: CoreCtx, sample: TreeSample): void {
     grant.peakFootprintBytes = Math.max(grant.peakFootprintBytes ?? 0, sample.footprintBytes);
   }
   grant.peakRssBytes = Math.max(grant.peakRssBytes ?? 0, sample.rssBytes);
-  if (sample.cpuMs !== null) {
-    grant.cpuMs = sample.cpuMs;
-    const rate = coreRate(grant.lastCpu, sample);
-    grant.lastCpu = { at: sample.at, cpuMs: sample.cpuMs };
-    if (rate !== null) {
-      grant.coreRates.push(rate);
-      grant.liveCores = rate;
-    }
+  if (sample.cpuMs !== null) grant.cpuMs = sample.cpuMs;
+  const cores = sample.cores ?? null;
+  if (cores !== null) {
+    grant.coreRates.push(cores);
+    grant.liveCores = cores;
   }
 }
 

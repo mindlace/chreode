@@ -25,6 +25,8 @@ export interface TreeSample {
   rssBytes: number;
   footprintBytes: number | null;
   cpuMs: number | null;
+  /** Cores its processes used since the grant's sample before; null for the first. */
+  cores?: number | null;
 }
 
 export interface Probe {
