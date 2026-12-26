@@ -57,7 +57,7 @@
       <li>Outside work that never ends: the head still starts once <code>busyWaitMs</code> has passed, and the 30 s stall rule does not start it earlier (Tasks 2 and 3).</li>
       <li>A log written by 0.4.x, with none of the new fields: history loads and <code>replay</code> does not throw (Tasks 2 and 3).</li>
       <li>A unit that has just ended must not count as outside work and hold back the next step of the same signoff (Task 2).</li>
-      <li>A child process that dies between samples makes a tree's CPU time fall: the rate is 0, never negative (Task 2).</li>
+      <li>A worker process that ends between samples makes a tree's summed CPU time fall: the unit's cores still count the processes that remain, and its CPU is not taken for outside work (Task 2).</li>
       <li><code>CHREODE_CORES</code> set to nonsense, or absent under an old scheduler: <code>workers(max)</code> still gives a whole number from 1 to <code>max</code> (Task 4).</li>
     </ul>
   </section>
@@ -103,20 +103,16 @@ expect(state.read()).toBe(1);
     <p><code>outsideCores</code> has three meanings the policy relies on: a number is measured (0 when the machine sample is fresh but has no <code>busyCores</code>); <code>null</code> is not known yet; absent is an old log.</p>
     <ol>
       <li id="t2-s1"><input type="checkbox"> Write failing tests, then implement in <code>cpu.ts</code>:
-        <pre><code data-lang="ts">/** Cores between two tree samples; never negative; null when no time passed or a cpuMs is null. */
-export function coreRate(from: { at: number; cpuMs: number | null }, to: { at: number; cpuMs: number | null }): number | null;
-/** The value at rank ceil(0.9 n) of the sorted rates; null for none. */
+        <pre><code data-lang="ts">/** The value at rank ceil(0.9 n) of the sorted rates; null for none. */
 export function nearPeak(rates: readonly number[]): number | null;
 export const OUTSIDE_WINDOW_MS = 20_000;
 export const OUTSIDE_SAMPLES = 5;
 /** Mean of the newest OUTSIDE_SAMPLES readings no older than OUTSIDE_WINDOW_MS; null for none. */
 export function outsideCores(readings: readonly { at: number; cores: number }[], now: number): number | null;
 
-expect(coreRate({ at: 0, cpuMs: 1000 }, { at: 2000, cpuMs: 7000 })).toBe(3);
-expect(coreRate({ at: 0, cpuMs: 7000 }, { at: 2000, cpuMs: 1000 })).toBe(0);
 expect(nearPeak([1, 2, 3, 4, 5, 6, 7, 8, 9, 100])).toBe(9);</code></pre>
       </li>
-      <li id="t2-s2"><input type="checkbox"> In <code>sampling.spec.ts</code>, write failing tests, then implement: each tree sample of a grant adds a rate (the first is measured from <code>{ at: grantedAt, cpuMs: 0 }</code>) and sets its live cores. The <code>release</code> record carries <code>peakCores: nearPeak(rates)</code>.</li>
+      <li id="t2-s2"><input type="checkbox"> In <code>sampling.spec.ts</code>, write failing tests, then implement: the probe works out <code>TreeSample.cores?: number | null</code> per process: the sum, over the processes now in the tree, of each one's CPU time since the last sample (all of it for a process not seen then), divided by the time between. A tree's first sample gives null. Summed live CPU time is not used, because it falls whenever a worker process ends. Each non-null <code>cores</code> is a rate of its grant and becomes its live cores. The <code>release</code> record carries <code>peakCores: nearPeak(rates)</code>.</li>
       <li id="t2-s3"><input type="checkbox"> Write failing tests, then implement the outside readings. A tick stores <code>max(0, busyCores − sum of live cores)</code> with its time. It stores nothing when a grant ended since the last tick, or when a held grant has no live cores yet. When <code>busyCores</code> is null or absent it stores 0. Keep only the newest five.
         <pre><code data-lang="ts">// one unit at 3 cores, machine busy 10: the policy sees outsideCores 7 and liveCores 3
 // the unit ends; the next tick reports busy 10: outsideCores is still 7, from before
