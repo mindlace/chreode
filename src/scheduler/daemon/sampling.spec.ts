@@ -9,7 +9,9 @@ import {
   type TreeRoot,
   type TreeSample
 } from '../contract/index.js';
-import { harness } from './testing.js';
+import { OUTSIDE_WINDOW_MS } from './cpu.js';
+import { FIRST_TICK_MS } from './sampling.js';
+import { harness, type Harness } from './testing.js';
 
 const machine = (at: number): MachineSample => ({
   at,
@@ -106,7 +108,7 @@ describe('sampling', () => {
     expect(h.records('release')[0]?.outcome).toEqual({
       state: 'exited',
       exitCode: null,
-      durationMs: 4000
+      durationMs: 2500
     });
   });
 
@@ -344,7 +346,7 @@ describe('sampling', () => {
     a.hello();
     a.want(a.enqueue(), 0);
     expect(a.grants()).toEqual([]);
-    await h.advance(STALL_MS);
+    await h.advance(FIRST_TICK_MS + STALL_MS);
     expect(a.grants()).toHaveLength(1);
     expect(h.records('forced')).toHaveLength(1);
     expect(h.records('forced')[0]?.unitId).toBe('r1:0:1');
@@ -401,5 +403,238 @@ describe('sampling', () => {
     expect(b.sent.at(-1)).toMatchObject({ type: 'error', code: 'unknown-grant' });
     await h.advance(2000);
     expect(rec.calls[0]?.roots).toEqual([{ grantId: 'g1', rootPid: 500, pgid: 500 }]);
+  });
+});
+
+describe('cpu', () => {
+  /** What the next tick finds: the machine's busy cores, and each unit's cpu time so far. */
+  interface World {
+    busy: number | null | undefined;
+    cpuMs: Record<string, number | null>;
+  }
+
+  /** A harness whose probe reads `world` with the harness's clock, and that keeps the inputs. */
+  function measured(busy: World['busy'] = null): {
+    h: Harness;
+    world: World;
+    inputs: PolicyInput[];
+  } {
+    const world: World = { busy, cpuMs: {} };
+    const inputs: PolicyInput[] = [];
+    const probe: Probe = {
+      machine: () => {
+        const { busy } = world;
+        const base = machine(h.now());
+        return Promise.resolve(busy === undefined ? base : { ...base, busyCores: busy });
+      },
+      trees: (roots) =>
+        Promise.resolve(
+          roots.map((r) => ({
+            ...tree(1, null, world.cpuMs[r.grantId] ?? null),
+            grantId: r.grantId,
+            at: h.now()
+          }))
+        )
+    };
+    const policy = fakePolicy((i) => {
+      inputs.push(i);
+      return { admit: i.waiting[0]?.id ?? null };
+    });
+    const h: Harness = harness({ probe, policy });
+    return { h, world, inputs };
+  }
+
+  /** One client with one granted unit; `end` releases it. */
+  function unit(h: Harness, grantId: string, started = true): { end(): void } {
+    const c = h.client();
+    c.hello();
+    c.want(c.enqueue(), 0);
+    if (started) c.send({ type: 'started', grantId, rootPid: 500, pgid: null });
+    return {
+      end: () => {
+        c.send({
+          type: 'release',
+          grantId,
+          outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+        });
+      }
+    };
+  }
+
+  it("measures a unit's first rate from its grant, and each later one from the sample before", async () => {
+    const { h, world, inputs } = measured();
+    unit(h, 'g1');
+    expect(inputs.at(-1)?.running[0]?.liveCores).toBeNull();
+    world.cpuMs = { g1: 1000 };
+    await h.advance(FIRST_TICK_MS);
+    expect(inputs.at(-1)?.running[0]?.liveCores).toBe(2);
+    world.cpuMs = { g1: 9000 };
+    await h.advance(2000);
+    expect(inputs.at(-1)?.running[0]?.liveCores).toBe(4);
+  });
+
+  it('measures across a sample with no cpu time, and keeps the live cores through it', async () => {
+    const { h, world, inputs } = measured();
+    const a = unit(h, 'g1');
+    world.cpuMs = { g1: 1000 };
+    await h.advance(FIRST_TICK_MS);
+    world.cpuMs = { g1: null };
+    await h.advance(2000);
+    expect(inputs.at(-1)?.running[0]?.liveCores).toBe(2);
+    world.cpuMs = { g1: 13_000 };
+    await h.advance(2000);
+    expect(inputs.at(-1)?.running[0]?.liveCores).toBe(3);
+    a.end();
+    expect(h.records('release')[0]?.peakCores).toBe(3);
+  });
+
+  it('logs the near-peak cores on release', async () => {
+    const { h, world } = measured();
+    const a = unit(h, 'g1');
+    let cpuMs = 0;
+    await h.advance(FIRST_TICK_MS);
+    // Ten rates: 1 to 9 cores, then a spike of 100 that near-peak leaves out.
+    world.cpuMs = { g1: 0 };
+    for (const cores of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      cpuMs += cores * (cores === 1 ? 2500 : 2000);
+      world.cpuMs = { g1: cpuMs };
+      await h.advance(2000);
+    }
+    world.cpuMs = { g1: cpuMs + 200_000 };
+    await h.advance(2000);
+    a.end();
+    expect(h.records('release')[0]?.peakCores).toBe(9);
+  });
+
+  it('logs null near-peak cores for a unit that was never sampled', () => {
+    const { h } = measured();
+    unit(h, 'g1').end();
+    expect(h.records('release')[0]?.peakCores).toBeNull();
+  });
+
+  it('gives the policy the cores used outside its units, and null before the first tick', async () => {
+    const { h, world, inputs } = measured(10);
+    unit(h, 'g1');
+    expect(inputs.at(-1)?.outsideCores).toBeNull();
+    world.cpuMs = { g1: 1500 };
+    await h.advance(FIRST_TICK_MS);
+    expect(inputs.at(-1)?.outsideCores).toBe(7);
+    expect(inputs.at(-1)?.running[0]?.liveCores).toBe(3);
+  });
+
+  it('never goes below 0', async () => {
+    const { h, world, inputs } = measured(2);
+    unit(h, 'g1');
+    world.cpuMs = { g1: 1500 };
+    await h.advance(FIRST_TICK_MS);
+    expect(inputs.at(-1)?.outsideCores).toBe(0);
+  });
+
+  it('does not take a unit that has just ended for outside work', async () => {
+    const { h, world, inputs } = measured(10);
+    const a = unit(h, 'g1');
+    world.cpuMs = { g1: 1500 };
+    await h.advance(FIRST_TICK_MS);
+    a.end();
+    unit(h, 'g2');
+    world.cpuMs = { g2: 0 };
+    await h.advance(2000);
+    expect(inputs.at(-1)?.outsideCores).toBe(7);
+    await h.advance(2000);
+    expect(inputs.at(-1)?.outsideCores).toBe(8.5);
+  });
+
+  it('skips the readings on both sides of a unit that ends while the probe answers', async () => {
+    const { h, world, inputs } = measured(10);
+    const a = unit(h, 'g1');
+    world.cpuMs = { g1: 1500 };
+    await h.advance(FIRST_TICK_MS);
+    unit(h, 'g2');
+    world.cpuMs = { g1: 7500, g2: 0 };
+    const ticking = h.core.tick();
+    a.end();
+    await ticking;
+    expect(inputs.at(-1)?.outsideCores).toBe(7);
+    await h.advance(2000);
+    expect(inputs.at(-1)?.outsideCores).toBe(7);
+    await h.advance(2000);
+    expect(inputs.at(-1)?.outsideCores).toBe(8.5);
+  });
+
+  it('stores no reading while a held unit has no live cores yet', async () => {
+    const { h, world, inputs } = measured(10);
+    unit(h, 'g1', false);
+    await h.advance(FIRST_TICK_MS);
+    expect(inputs.at(-1)?.outsideCores).toBeNull();
+    unit(h, 'g2');
+    world.cpuMs = { g2: 1000 };
+    await h.advance(2000);
+    expect(inputs.at(-1)?.outsideCores).toBeNull();
+  });
+
+  for (const busy of [null, undefined]) {
+    it(`counts outside work as 0 when the machine's cpu use is ${busy}`, async () => {
+      const { h, world, inputs } = measured(busy);
+      unit(h, 'g1');
+      world.cpuMs = { g1: 1500 };
+      await h.advance(FIRST_TICK_MS);
+      expect(inputs.at(-1)?.outsideCores).toBe(0);
+    });
+  }
+
+  it('averages the newest five readings', async () => {
+    const { h, world, inputs } = measured(100);
+    unit(h, 'g1');
+    world.cpuMs = { g1: 0 };
+    await h.advance(FIRST_TICK_MS);
+    for (const busy of [1, 2, 3, 4, 5]) {
+      world.busy = busy;
+      await h.advance(2000);
+    }
+    expect(inputs.at(-1)?.outsideCores).toBe(3);
+  });
+
+  it('forgets readings older than the window', async () => {
+    const { h, world, inputs } = measured(10);
+    const a = unit(h, 'g1');
+    world.cpuMs = { g1: 0 };
+    await h.advance(FIRST_TICK_MS);
+    expect(inputs.at(-1)?.outsideCores).toBe(10);
+    a.end();
+    await h.advance(OUTSIDE_WINDOW_MS + 1);
+    unit(h, 'g2');
+    expect(inputs.at(-1)?.outsideCores).toBeNull();
+  });
+
+  it('ticks soon after the first want, then every two seconds', async () => {
+    const { h } = measured();
+    unit(h, 'g1');
+    await h.advance(FIRST_TICK_MS - 1);
+    expect(h.records('sample')).toHaveLength(0);
+    await h.advance(1);
+    expect(h.records('sample')).toHaveLength(1);
+    await h.advance(1999);
+    expect(h.records('sample')).toHaveLength(1);
+    await h.advance(1);
+    expect(h.records('sample')).toHaveLength(2);
+  });
+
+  it('ticks soon after a want that finds the last sample old, and not after a fresh one', async () => {
+    const { h } = measured();
+    const a = unit(h, 'g1');
+    await h.advance(FIRST_TICK_MS);
+    a.end();
+    // The timer set by the first tick runs out with nothing to do.
+    await h.advance(2000);
+    const b = unit(h, 'g2');
+    await h.advance(1999);
+    expect(h.records('sample')).toHaveLength(1);
+    await h.advance(1);
+    expect(h.records('sample')).toHaveLength(2);
+    b.end();
+    await h.advance(OUTSIDE_WINDOW_MS + 1);
+    unit(h, 'g3');
+    await h.advance(FIRST_TICK_MS);
+    expect(h.records('sample')).toHaveLength(3);
   });
 });

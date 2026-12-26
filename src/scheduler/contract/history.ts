@@ -7,6 +7,8 @@ export interface UnitEstimate {
   durationMs: number;
   soloDurationMs: number | null;
   cpuCores: number | null;
+  /** The median of the runs' near-peak cores. */
+  peakCores?: number | null;
 }
 
 export interface History {

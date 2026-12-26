@@ -55,7 +55,8 @@ describe('ending a grant on release', () => {
         coRanWith: [],
         peakFootprintBytes: null,
         peakRssBytes: null,
-        cpuMs: null
+        cpuMs: null,
+        peakCores: null
       }
     ]);
     expect(h.removed).toEqual([grant.telemetryPath]);

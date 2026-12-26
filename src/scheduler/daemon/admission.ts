@@ -7,6 +7,7 @@ import {
   type WaitingUnit,
   type WaitReason
 } from '../contract/index.js';
+import { outsideCores } from './cpu.js';
 import { makeGrant } from './grants.js';
 import { waitingId, type CoreCtx, type RequestEntry } from './state.js';
 
@@ -124,7 +125,8 @@ export function admissionStep(ctx: CoreCtx): void {
     grantedAt: g.grantedAt,
     exclusive: g.exclusive,
     estimate: history.estimate(g.unit.key),
-    tree: g.tree
+    tree: g.tree,
+    liveCores: g.liveCores
   }));
   const waiting: WaitingUnit[] = candidates.map((c) => {
     const want = c.request.want as NonNullable<RequestEntry['want']>;
@@ -138,14 +140,16 @@ export function admissionStep(ctx: CoreCtx): void {
       estimate: history.estimate(unit.key)
     };
   });
+  const now = deps.now();
   const input: PolicyInput = {
-    now: deps.now(),
+    now,
     machine: deps.machine,
     sample: state.sample,
     previousSample: state.previousSample,
     running,
     waiting,
     lastAdmissionAt: state.lastAdmissionAt,
+    outsideCores: outsideCores(state.outside, now),
     params: deps.params
   };
 
@@ -163,6 +167,8 @@ export function admissionStep(ctx: CoreCtx): void {
 
   if (decision !== null) {
     state.braked = [...decision.braked];
+    // A wait on purpose is no stall: the clock starts again at the next step.
+    if (decision.deliberate === true) state.stallSince = null;
     const ids = candidates.map((c) => c.id);
     // Nothing logged yet counts as no admission, no brake and no candidate.
     const previous = state.lastDecision ?? { admit: null, braked: [], ids: [] };

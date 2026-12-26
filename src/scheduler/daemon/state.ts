@@ -11,6 +11,7 @@ import type {
   UnitSpec,
   WaitReason
 } from '../contract/index.js';
+import type { CpuReading, OutsideReading } from './cpu.js';
 import type { Connection, DaemonDeps } from './types.js';
 
 export type CoreDeps = Omit<DaemonDeps, 'loadHistory'>;
@@ -55,6 +56,9 @@ export interface GrantEntry {
   peakFootprintBytes: number | null;
   peakRssBytes: number | null;
   cpuMs: number | null;
+  lastCpu: CpuReading; // the last reading with a cpu time; none used at the grant
+  coreRates: number[]; // one for each pair of readings
+  liveCores: number | null; // the latest rate
   overlapped: Map<string, UnitKey>; // grant id to that grant's unit key
   record: Extract<LogRecord, { type: 'grant' }>;
 }
@@ -75,6 +79,9 @@ export interface CoreState {
   stopped: boolean;
   sample: MachineSample | null;
   previousSample: MachineSample | null;
+  outside: OutsideReading[]; // the newest few, oldest first
+  grantsEnded: number; // grants ended, for the life of the core
+  grantsEndedAtSample: number; // grantsEnded when the last machine sample was asked for
   braked: string[];
   lastAdmissionAt: number | null;
   idleSince: number | null;

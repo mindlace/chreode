@@ -7,6 +7,7 @@ import {
   type UnitEstimate,
   type WaitReason
 } from '../contract/index.js';
+import { FIRST_TICK_MS } from './sampling.js';
 import { harness } from './testing.js';
 
 type Queued = Extract<SchedulerMessage, { type: 'queued' }>;
@@ -85,7 +86,7 @@ describe('admission step', () => {
     await h.advance(5000);
     expect(h.records('grant').map((g) => [g.grantId, g.waitMs, g.alongside, g.exclusive])).toEqual([
       ['g1', 3000, [], false],
-      ['g2', 1000, ['g1'], false]
+      ['g2', 1500, ['g1'], false]
     ]);
   });
 
@@ -342,6 +343,7 @@ describe('admission step', () => {
       running: [],
       waiting: [expect.objectContaining({ id: 'r1:0:1', wantedAt: 1_000_000 })],
       lastAdmissionAt: null,
+      outsideCores: null,
       params: {}
     });
     await h.advance(5000);
@@ -368,13 +370,13 @@ describe('admission step', () => {
     const h = harness({
       policy: fakePolicy((i) => {
         if (i.waiting.length > 0) calls += 1;
-        return { admit: calls >= 2 ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 700 };
+        return { admit: calls >= 2 ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 400 };
       })
     });
     const a = h.client();
     a.hello();
     a.want(a.enqueue(), 0);
-    await h.advance(699);
+    await h.advance(399);
     expect(a.grants()).toEqual([]);
     await h.advance(1);
     expect(a.grants()).toHaveLength(1);
@@ -418,6 +420,30 @@ describe('admission step', () => {
     expect(h.records('forced')).toEqual([]);
   });
 
+  it('forces nothing while the policy waits on purpose, and starts the stall clock after', async () => {
+    let deliberate = true;
+    const h = harness({
+      policy: fakePolicy(() => ({
+        admit: null,
+        recheckInMs: 1000,
+        ...(deliberate ? { deliberate } : {})
+      }))
+    });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0);
+    await h.advance(STALL_MS * 3);
+    expect(h.records('forced')).toEqual([]);
+    expect(a.grants()).toEqual([]);
+    deliberate = false;
+    // The first step that is not deliberate starts the clock, at most a recheck from now.
+    await h.advance(STALL_MS - 1);
+    expect(h.records('forced')).toEqual([]);
+    await h.advance(1001);
+    expect(h.records('forced')).toHaveLength(1);
+    expect(a.grants()).toHaveLength(1);
+  });
+
   it('treats an admit id returned for an empty waiting as not a candidate', () => {
     const h = harness({ policy: fakePolicy(() => ({ admit: 'r1:0:1' })) });
     const a = h.client();
@@ -454,7 +480,7 @@ describe('admission step', () => {
         b.want(rb, 0);
         expect(statusOf(a).braked).toEqual(['x']);
         // A tick has just run, so the next one is 2000 ms away.
-        await h.advance(2000);
+        await h.advance(FIRST_TICK_MS);
         const logged = h.records('decision').length;
         const before = calls.length;
         if (how === 'cancelled') b.send({ type: 'cancel', requestId: rb });

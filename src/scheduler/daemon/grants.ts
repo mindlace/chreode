@@ -1,4 +1,5 @@
 import type { LogRecord, UnitOutcome } from '../contract/index.js';
+import { nearPeak } from './cpu.js';
 import { telemetryPath, type CoreCtx, type GrantEntry, type RequestEntry } from './state.js';
 
 /**
@@ -38,7 +39,8 @@ export function endGrant(
     coRanWith: [...grant.overlapped.values()],
     peakFootprintBytes: grant.peakFootprintBytes,
     peakRssBytes: grant.peakRssBytes,
-    cpuMs: grant.cpuMs
+    cpuMs: grant.cpuMs,
+    peakCores: nearPeak(grant.coreRates)
   };
   try {
     deps.log.append(release);
@@ -53,6 +55,7 @@ export function endGrant(
   }
 
   state.grants.delete(grant.grantId);
+  state.grantsEnded += 1;
   grant.request.grantId = null;
   if (grant.unitIndex === grant.request.spec.units.length - 1) {
     grant.request.lastUnitReleased = true;
@@ -102,6 +105,9 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     peakFootprintBytes: null,
     peakRssBytes: null,
     cpuMs: null,
+    lastCpu: { at: now, cpuMs: 0 },
+    coreRates: [],
+    liveCores: null,
     overlapped: new Map(),
     record
   };
