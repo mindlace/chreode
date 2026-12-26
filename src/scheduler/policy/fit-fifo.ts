@@ -80,7 +80,8 @@ function decide(input: PolicyInput): PolicyDecision {
     // Counted over the whole request, so a signoff of many steps waits this long once.
     const waitedMs = head.busyWaitedMs ?? now - head.wantedAt;
     if (coresFit(least, free) || waitedMs >= params.busyWaitMs) {
-      return admission(head.id, free);
+      // A suite told to use the little that is free could run into its step timeout.
+      return admission(head.id, Math.max(free, least));
     }
     reasons[head.id] = { kind: 'no-cores', neededCores: least, freeCores: Math.max(0, free) };
     return { ...decision(null, BUSY_RECHECK_MS), deliberate: true };

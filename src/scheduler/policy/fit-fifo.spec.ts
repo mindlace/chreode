@@ -589,16 +589,21 @@ describe('fitFifo', () => {
         return { ...i, waiting: [{ ...a, busyWaitedMs }, ...rest] };
       };
       expect(decide(waited(299_999)).admit).toBeNull();
-      expect(decide(waited(300_000))).toEqual(admitted(5));
+      expect(decide(waited(300_000))).toEqual(admitted(6));
     });
 
     it('counts from when it was wanted for an old log', () => {
       expect(decide(emptyInput(7, 12, 299_999)).admit).toBeNull();
-      expect(decide(emptyInput(7, 12, 300_000))).toEqual(admitted(5));
+      expect(decide(emptyInput(7, 12, 300_000))).toEqual(admitted(6));
+    });
+
+    it('gives a unit that waited in vain what it waited for, not the little that is free', () => {
+      expect(decide(emptyInput(15, 12, 300_000))).toEqual(admitted(6));
+      expect(decide(emptyInput(15, 3, 300_000))).toEqual(admitted(3));
     });
 
     it('gives at least one core', () => {
-      expect(decide(emptyInput(15, 12, 300_000))).toEqual(admitted(1));
+      expect(decide(emptyInput(15, 0.4, 300_000))).toEqual(admitted(1));
     });
 
     it('never gives free cores below 0 in a reason', () => {
