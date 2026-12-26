@@ -17,12 +17,15 @@ export interface Report {
   forced: number;
   abandoned: number;
   brakedMs: Record<string, number>;
+  /** Whole-machine busy cores over every sample that measured them; null with none. */
+  busyCores: { median: number; p95: number; overShare: number } | null;
   byLabel: {
     repo: string;
     label: string;
     runs: number;
     medianDurationMs: number;
     peakBytes: number | null;
+    peakCores: number | null;
   }[];
 }
 
@@ -31,6 +34,8 @@ type Release = Extract<LogRecord, { type: 'release' }>;
 
 const HOUR_MS = 3_600_000;
 const MIB = 1024 * 1024;
+/** The share of the machine's cores above which a sample counts in `overShare`. */
+const BUSY_SHARE = 0.8;
 
 /** Total length of the union of the intervals, in ms. */
 function unionMs(intervals: [number, number][]): number {
@@ -46,6 +51,17 @@ function unionMs(intervals: [number, number][]): number {
     }
   }
   return current === null ? total : total + current[1] - current[0];
+}
+
+/** Null for no values. `over` counts the values above the line. */
+function summariseBusy(values: readonly number[], over: number): Report['busyCores'] {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    median: median(sorted)!,
+    p95: sorted[Math.ceil((95 * sorted.length) / 100) - 1]!,
+    overShare: over / sorted.length
+  };
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -72,6 +88,10 @@ export function buildReport(records: Iterable<LogRecord>): Report {
   let rerunsPassed = 0;
   let forced = 0;
   let abandoned = 0;
+  const busy: number[] = [];
+  let busyOver = 0;
+  // Named by the latest scheduler-start; null before the first one.
+  let cores: number | null = null;
   // The open braked interval: the decision that began it and the signals it names.
   let brakedOpen: { at: number; names: string[] } | null = null;
   // A decision, a scheduler-stop, a scheduler-start or the last record ends the open interval.
@@ -112,11 +132,19 @@ export function buildReport(records: Iterable<LogRecord>): Report {
       // counts the unit (above) but adds no interval.
       case 'scheduler-stop':
       case 'scheduler-start':
+        if (r.type === 'scheduler-start') cores = r.machine.cores;
         // A stop or start also ends a braked interval.
         closeBraked(r.at);
         for (const began of open.values()) intervals.push([began, r.at]);
         open.clear();
         break;
+      case 'sample': {
+        const value = r.sample.busyCores;
+        if (typeof value !== 'number') break;
+        busy.push(value);
+        if (cores !== null && value > BUSY_SHARE * cores) busyOver++;
+        break;
+      }
       case 'telemetry':
         for (const t of r.records) if (t.type === 'file') testFiles++;
         break;
@@ -157,12 +185,16 @@ export function buildReport(records: Iterable<LogRecord>): Report {
   const byLabel = [...groups.values()]
     .map((g) => {
       const peaks = g.releases.map(samplePeak).filter((p): p is number => p !== null);
+      const cores = g.releases
+        .map((r) => r.peakCores)
+        .filter((c): c is number => typeof c === 'number');
       return {
         repo: g.repo,
         label: g.label,
         runs: g.releases.length,
         medianDurationMs: median(g.releases.map((r) => r.outcome.durationMs))!,
-        peakBytes: peaks.length > 0 ? Math.max(...peaks) : null
+        peakBytes: peaks.length > 0 ? Math.max(...peaks) : null,
+        peakCores: median(cores)
       };
     })
     .sort((a, b) => b.runs - a.runs || byCodeUnit(a.repo, b.repo) || byCodeUnit(a.label, b.label));
@@ -183,6 +215,7 @@ export function buildReport(records: Iterable<LogRecord>): Report {
     forced,
     abandoned,
     brakedMs,
+    busyCores: summariseBusy(busy, busyOver),
     byLabel
   };
 }
@@ -192,6 +225,11 @@ const num = (value: number | null, digits: number): string =>
 const seconds = (ms: number | null): string => (ms === null ? 'n/a' : `${Math.round(ms / 1000)} s`);
 const mib = (bytes: number | null): string =>
   bytes === null ? 'n/a' : `${Math.round(bytes / MIB)} MiB`;
+
+const busyLine = (busy: Report['busyCores']): string =>
+  busy === null
+    ? 'machine cores n/a'
+    : `machine cores median ${busy.median.toFixed(1)}, p95 ${busy.p95.toFixed(1)}, over 80% in ${Math.round(busy.overShare * 100)}% of samples`;
 
 export function formatReport(report: Report): string {
   const lines = [
@@ -203,7 +241,8 @@ export function formatReport(report: Report): string {
     `median slowdown ${num(report.medianSlowdown, 2)}`,
     `reruns ${report.reruns} (${report.rerunsPassed} passed)`,
     `forced ${report.forced}`,
-    `abandoned ${report.abandoned}`
+    `abandoned ${report.abandoned}`,
+    busyLine(report.busyCores)
   ];
   for (const [name, ms] of Object.entries(report.brakedMs)) {
     lines.push(`braked ${name} ${seconds(ms)}`);
@@ -212,7 +251,7 @@ export function formatReport(report: Report): string {
     lines.push('by label');
     for (const g of report.byLabel) {
       lines.push(
-        `  ${g.repo} ${g.label}: ${g.runs} runs, median ${seconds(g.medianDurationMs)}, peak ${mib(g.peakBytes)}`
+        `  ${g.repo} ${g.label}: ${g.runs} runs, median ${seconds(g.medianDurationMs)}, peak ${mib(g.peakBytes)}, ${num(g.peakCores, 1)} cores`
       );
     }
   }
