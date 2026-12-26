@@ -46,7 +46,9 @@ export interface PolicyInput {
   /**
    * Cores used by work outside the running units: the mean of the newest five readings of the last
    * 20 s. A reading is 0 when the machine's CPU use is not measured. Null when there is no reading
-   * that new: before the first, and when none could be taken for 20 s. Absent is an old log.
+   * that new: before the first, and when none could be taken for 20 s. With no unit running, only
+   * readings since the last one ended count, and it is null too when the newest is over 5 s old.
+   * Absent is an old log.
    */
   outsideCores?: number | null;
   params: Record<string, number>;

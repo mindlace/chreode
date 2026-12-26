@@ -26,10 +26,11 @@
       <ul>
         <li><strong>Budget</strong> = <code>cpuFraction</code> × cores.</li>
         <li><strong>Outside cores</strong> = whole-machine busy cores less the live cores of our units, never below 0, averaged over the samples of the last 20 s (at most five).</li>
+        <li><strong>Outside cores on an empty machine</strong>: only readings taken while no unit was held count, and the newest must be at most 5 s old; otherwise the figure is not known yet. When the last held unit ends, the readings are dropped, the machine is read at once as a baseline, and a tick follows 500 ms later. A tick whose baseline is over 5 s old stores nothing and only sets the next one. While a unit waits and the figure is not known, ticks come every 500 ms. So a finished unit's CPU does not hold back the next step, and load that began in an idle gap is seen first.</li>
         <li><strong>A unit needs</strong> <code>min(estimate.peakCores ?? unknownCores, budget)</code>. A running unit is charged the larger of that and its live cores.</li>
         <li><strong>Room</strong> = budget − outside − the charges. Beside other units, a unit is admitted only when both memory and cores have room; the same holds for backfill.</li>
-        <li><strong>On an empty machine</strong> the head is admitted when room ≥ min(its need, half the budget). Otherwise it waits, up to <code>busyWaitMs</code> from when it was wanted, then starts anyway. Desktop apps always use some cores, so a unit that needs the whole budget must not wait for a perfectly quiet machine.</li>
-        <li><strong>Allowance</strong> = <code>max(1, floor(room))</code> at admission. It is advice: nothing throttles a unit.</li>
+        <li><strong>On an empty machine</strong> the head is admitted when room ≥ min(its need, half the budget). Otherwise it waits on purpose, then starts anyway once the units of its request have waited on purpose for <code>busyWaitMs</code> in all (<code>WaitingUnit.busyWaitedMs</code>; an old log has none, and then the time since it was wanted counts). Waiting behind other units does not count. Desktop apps always use some cores, so a unit that needs the whole budget must not wait for a perfectly quiet machine.</li>
+        <li><strong>Allowance</strong> = <code>max(1, floor(room))</code> at admission; on an empty machine room is taken as at least min(its need, half the budget), so a unit that starts after a wait in vain is not told to use one core. It is advice: nothing throttles a unit.</li>
         <li><strong>Load brake</strong>: used only when whole-machine CPU cannot be measured. The one-minute load average stays high after work has ended.</li>
       </ul>
     </section>
@@ -149,8 +150,8 @@ expect(nearPeak([1, 2, 3, 4, 5, 6, 7, 8, 9, 100])).toBe(9);</code></pre>
 // outside 7, peakCores 2       -> admitted, cores 5
 // outside 7, peakCores 12      -> admit null, deliberate true, recheckInMs 2000,
 //                                 reason { kind: 'no-cores', neededCores: 6, freeCores: 5 }
-// the same, wanted busyWaitMs ago -> admitted, cores 5
-// outside 15, wanted busyWaitMs ago -> admitted, cores 1
+// the same, its request waited busyWaitMs -> admitted, cores 6
+// outside 15, its request waited busyWaitMs -> admitted, cores 6
 // outsideCores absent (old log) -> admitted, cores 12
 // BESIDE ONE UNIT (peakCores 6, live 4, outside 1; room 5)
 // head peakCores 5             -> admitted, cores 5

@@ -2,13 +2,15 @@
 
 ## What it does
 
-chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: it admits one unit at a time, waits for the machine to settle, and holds work back while memory, swap or kernel CPU show pressure, or while there is not enough memory or CPU left for the unit. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
+chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: it admits one unit at a time, waits for the machine to settle, and holds work back while memory, swap or kernel CPU show pressure (or the load average, where whole-machine CPU use cannot be measured), or while there is not enough memory or CPU left for the unit. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
 **The CPU budget.** chreode units and outside work together aim to use at most 80% of the machine's cores. Each unit is taken to need the cores its earlier runs used, or 4 with no history, and never more than the whole budget. A running unit counts as that need or as what it is using now, whichever is more. Another unit starts beside it only when both memory and cores have room.
 
-**Outside work** is the CPU used by everything that is not a chreode unit: what the whole machine uses, less what the units use, averaged over the last few samples. It comes out of the budget like a unit does.
+A unit that fills its allowance (see [Setting up a repo](#setting-up-a-repo)) comes to need the whole budget, because the next estimate is what it used, and from then on it runs alone. To let heavy steps share the machine, give them a lower `workers(max)`.
 
-**An empty machine.** When nothing is running, the first unit in the queue starts as soon as the free part of the budget covers what it needs, or half the budget, whichever is less. Until then it waits, and `status` shows `waiting for CPU`. It waits at most 5 minutes from when it asked, then starts whatever the machine shows, so load from outside chreode can delay the queue but not stall it. A rerun alone does not wait for CPU, and the pressure brakes do not apply to an empty machine.
+**Outside work** is the CPU used by everything that is not a chreode unit: what the whole machine uses, less what the units use, averaged over the last few samples. It comes out of the budget like a unit does. With no unit running, only samples taken since the last unit ended count, and the newest must be at most 5 seconds old, so CPU that a finished unit used does not hold back the next one. That costs the next step about half a second, and about a second after an idle gap.
+
+**An empty machine.** When nothing is running, the first unit in the queue starts as soon as the free part of the budget covers what it needs, or half the budget, whichever is less. Until then it waits, and `status` shows `waiting for CPU`. The units of one request, such as all the steps of a signoff, wait like this for at most 5 minutes in all; time spent behind other units does not count. After that each starts whatever the machine shows, so load from outside chreode can delay the queue but not stall it. A unit that starts this way may use the cores it waited for, not only the few that are free. A rerun alone does not wait for CPU, and the pressure brakes do not apply to an empty machine.
 
 The budget decides only when a unit starts. Nothing throttles a unit, so work that uses more cores than expected, or that starts outside the queue afterwards, can pass the budget for a time.
 
@@ -106,6 +108,8 @@ export default defineConfig({
 and in Playwright's `workers`:
 
 ```ts
+import { gate, workers } from '@mindlace/chreode/gate';
+
 gate({ label: 'e2e', holds: ['port:4173'] });
 
 export default defineConfig({
@@ -115,7 +119,7 @@ export default defineConfig({
 
 `workers(max)` is the smaller of `max` and the unit's allowance, and never below 1. With no allowance it takes 80% of the machine's cores as the allowance.
 
-The allowance is in `CHREODE_CORES`. When the scheduler admits a unit, it sets the variable to the free part of the CPU budget at that moment, rounded down and at least 1. When chreode runs units one at a time without a scheduler, it sets 80% of the machine's cores. A unit that was forced, and a rerun alone, get no allowance, and the variable is removed. The allowance is advice: nothing enforces it. With no grant, as when a runner is started directly with no scheduler, a value you set by hand is kept.
+The allowance is in `CHREODE_CORES`. When the scheduler admits a unit, it sets the variable to the free part of the CPU budget at that moment, rounded down and at least 1. A unit that starts on an empty machine gets no less than what it needs or half the budget, whichever is less. When chreode runs units one at a time without a scheduler, it sets 80% of the machine's cores. A unit that was forced, and a rerun alone, get no allowance, and the variable is removed. The allowance is advice: nothing enforces it. With no grant, as when a runner is started directly with no scheduler, a value you set by hand is kept.
 
 In `chreode.config.ts`, a step that uses a fixed port says so with `holds`, and `mediate` lists the commands agents must not run directly, with the command to use instead:
 
@@ -233,7 +237,7 @@ Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the
 | `brakeLoadPerCore`        | 1.5                                      | Brake when the one-minute load average per core exceeds this, and whole-machine CPU use cannot be measured. |
 | `cpuFraction`             | 0.8                                      | Share of the cores that units and outside work together may use.                                            |
 | `unknownCores`            | 4                                        | Assumed cores of a unit with no history.                                                                    |
-| `busyWaitMs`              | 300000                                   | Longest wait for free CPU on an empty machine, from when the unit asked.                                    |
+| `busyWaitMs`              | 300000                                   | Longest wait for free CPU on an empty machine, over all the units of a request.                             |
 
 These defaults are starting guesses for a 24 GB machine. Change them from evidence:
 
@@ -249,7 +253,9 @@ machine cores median 5.2, p95 11.8, over 80% in 3% of samples
   repo label: 4 runs, median 12 s, peak 300 MiB, 6.1 cores
 ```
 
-A figure with nothing measured, as from a log written by chreode 0.4.x, prints as `n/a`. The 80% here is fixed and does not follow `cpuFraction`. The report takes the machine's core count from the latest record before a sample that names it (a scheduler start or a decision), or else from the first one after it; when no record in the period names it, the share prints as `n/a`. `scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
+A figure with nothing measured, as from a log written by chreode 0.4.x, prints as `n/a`. The 80% here is fixed and does not follow `cpuFraction`. The report takes the machine's core count from the latest record before a sample that names it (a scheduler start or a decision), or else from the first one after it; when no record in the period names it, the share prints as `n/a`.
+
+`scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
 
 ## Where things live
 
@@ -266,7 +272,7 @@ Everything is under `~/.chreode/scheduler`, or, for test isolation only, the dir
 
 The leadership lock is `$TMPDIR/chreode-signoff.lock`, or `leader.lock` in the scheduler directory when `CHREODE_SCHEDULER_DIR` is set.
 
-Only the scheduler writes the log, one file per UTC day. While any unit is running or waiting, the log gains a sample record every two seconds, with an entry for each running unit's process tree; an idle machine adds nothing. It also gains a record for each request, grant, release and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest record. chreode never deletes or rewrites a log file. The scheduler's estimates read the last 30 days, so you may delete older day files without changing how work is scheduled; `scheduler report` and `scheduler replay` can then look back only as far as the days that remain. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
+Only the scheduler writes the log, one file per UTC day. While any unit is running or waiting, the log gains a sample record every two seconds, with an entry for each running unit's process tree; one more follows half a second after the last unit ends, and an idle machine adds nothing. It also gains a record for each request, grant, release and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest record. chreode never deletes or rewrites a log file. The scheduler's estimates read the last 30 days, so you may delete older day files without changing how work is scheduled; `scheduler report` and `scheduler replay` can then look back only as far as the days that remain. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
 
 ## When it goes wrong
 
@@ -274,4 +280,4 @@ Only the scheduler writes the log, one file per UTC day. While any unit is runni
 - **Bypass it.** `CHREODE_NO_SCHEDULER=1` sends every session straight to serial running and makes the gate return at once.
 - **Restart it.** `npx chreode scheduler stop` sends SIGTERM to a running scheduler, or prints `[chreode] no scheduler is running`. Running units are not touched; their sessions carry on without it. The next command starts a fresh one, which reads `policy.json` again.
 - **A lost job.** When a job's runner is gone and left no final state, watching it prints `[chreode] job <id> was lost: its runner is gone. Its output so far is above.` and exits 1. Submit the work again.
-- **A stuck queue.** When nothing has been running and work has waited 30 seconds without an admission, the scheduler admits the first waiting unit itself and logs it as forced. A unit waiting for CPU on an empty machine is not stuck: it waits up to `busyWaitMs` (5 minutes) and then starts, and the 30 seconds do not count during that wait.
+- **A stuck queue.** When nothing has been running and work has waited 30 seconds without an admission, the scheduler admits the first waiting unit itself and logs it as forced. A unit waiting for CPU on an empty machine is not stuck: it waits until its request has waited `busyWaitMs` (5 minutes) in all and then starts, and the 30 seconds do not count during that wait.
