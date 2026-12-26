@@ -11,6 +11,16 @@ import { ceilingOf, DEFAULTS, resolveParams } from './params.js';
 
 const RECHECK_MS = 5000;
 const BRAKE_RECHECK_MS = 2000;
+const BUSY_RECHECK_MS = 2000;
+const UNMEASURED_RECHECK_MS = 500;
+/** Rounding error in a sum of cores must not cost a unit its place, or a whole core. */
+const CORE_EPSILON = 1e-6;
+
+const coresFit = (needed: number, room: number): boolean => needed <= room + CORE_EPSILON;
+
+function allowance(room: number, cores: number): number {
+  return Math.max(1, Math.min(Math.floor(room + CORE_EPSILON), cores));
+}
 
 function liveBytes(unit: RunningUnit): number {
   return unit.tree?.footprintBytes ?? unit.tree?.rssBytes ?? 0;
@@ -30,12 +40,19 @@ function decide(input: PolicyInput): PolicyDecision {
   const params = resolveParams(input.params);
   const { now, running, waiting } = input;
   const needed = (unit: WaitingUnit): number => unit.estimate?.peakBytes ?? params.unknownBytes;
+  const cpuBudget = params.cpuFraction * input.machine.cores;
+  const neededCores = (unit: WaitingUnit | RunningUnit): number =>
+    Math.min(unit.estimate?.peakCores ?? params.unknownCores, cpuBudget);
   const reasons: Record<string, WaitReason> = {};
   const decision = (
     admit: string | null,
     recheckInMs: number,
     braked: string[] = []
   ): PolicyDecision => ({ admit, braked, reasons, recheckInMs });
+  const admission = (id: string, coreRoom: number): PolicyDecision => ({
+    ...decision(id, RECHECK_MS),
+    cores: allowance(coreRoom, input.machine.cores)
+  });
   // Every waiting unit other than the head and the admitted one is "ahead".
   const markAhead = (admitted: string | null): void => {
     waiting.forEach((unit, index) => {
@@ -53,7 +70,21 @@ function decide(input: PolicyInput): PolicyDecision {
   // 2. empty machine
   if (running.length === 0) {
     markAhead(head.id);
-    return decision(head.id, RECHECK_MS);
+    if (input.outsideCores === null) {
+      // Not on purpose: the stall rule covers a probe that never answers.
+      reasons[head.id] = { kind: 'settling', ms: UNMEASURED_RECHECK_MS };
+      return decision(null, UNMEASURED_RECHECK_MS);
+    }
+    const free = cpuBudget - (input.outsideCores ?? 0);
+    const least = Math.min(neededCores(head), cpuBudget / 2);
+    // Counted over the whole request, so a signoff of many steps waits this long once.
+    const waitedMs = head.busyWaitedMs ?? now - head.wantedAt;
+    if (coresFit(least, free) || waitedMs >= params.busyWaitMs) {
+      // A suite told to use the little that is free could run into its step timeout.
+      return admission(head.id, Math.max(free, least));
+    }
+    reasons[head.id] = { kind: 'no-cores', neededCores: least, freeCores: Math.max(0, free) };
+    return { ...decision(null, BUSY_RECHECK_MS), deliberate: true };
   }
 
   // 3. settling
@@ -79,34 +110,42 @@ function decide(input: PolicyInput): PolicyDecision {
 
   // 6. head fits
   let used = 0;
+  let usedCores = input.outsideCores ?? 0;
   for (const unit of running) {
     used += Math.max(unit.estimate?.peakBytes ?? params.unknownBytes, liveBytes(unit));
+    usedCores += Math.max(neededCores(unit), unit.liveCores ?? 0);
   }
   const room = input.machine.totalMemBytes * params.memFraction - used;
-  if (needed(head) <= room) {
+  const coreRoom = cpuBudget - usedCores;
+  const fits = (unit: WaitingUnit): boolean =>
+    needed(unit) <= room && coresFit(neededCores(unit), coreRoom);
+  if (fits(head)) {
     markAhead(head.id);
-    return decision(head.id, RECHECK_MS);
+    return admission(head.id, coreRoom);
   }
-  reasons[head.id] = { kind: 'no-room', neededBytes: needed(head), freeBytes: Math.max(0, room) };
+  reasons[head.id] =
+    needed(head) > room
+      ? { kind: 'no-room', neededBytes: needed(head), freeBytes: Math.max(0, room) }
+      : { kind: 'no-cores', neededCores: neededCores(head), freeCores: Math.max(0, coreRoom) };
 
   // 7-9. backfill behind the head
   const end = earliestEnd(running);
   let admit: string | null = null;
   if (end !== null) {
     for (const unit of waiting.slice(1)) {
-      if (unit.estimate !== null && needed(unit) <= room && now + unit.estimate.durationMs <= end) {
+      if (unit.estimate !== null && fits(unit) && now + unit.estimate.durationMs <= end) {
         admit = unit.id;
         break;
       }
     }
   }
   markAhead(admit);
-  return decision(admit, RECHECK_MS);
+  return admit === null ? decision(null, RECHECK_MS) : admission(admit, coreRoom);
 }
 
 export const fitFifo: Policy = {
   name: 'fit-fifo',
-  version: 1,
+  version: 2,
   defaults: { ...DEFAULTS },
   decide
 };

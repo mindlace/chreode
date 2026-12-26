@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ProbeDeps } from './deps.js';
 import { fallbackProbe } from './fallback.js';
 
@@ -11,7 +11,21 @@ const PS = `    1     0     1   7824  88:05.00
 `;
 
 const root = { grantId: 'g1', rootPid: 58939, pgid: 58939 };
-const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456 };
+const OS = {
+  loadavg: () => [9.5, 0, 0],
+  freemem: () => 123_456,
+  cpus: () => [],
+  availableParallelism: () => 1
+};
+
+/** One core, busy 500 ms more and idle 500 ms more at each reading than at the one before. */
+function halfBusyCpus() {
+  let n = 0;
+  return () => {
+    n += 1;
+    return [{ times: { user: n * 500, nice: 0, sys: 0, idle: n * 500, irq: 0 } }];
+  };
+}
 const PS_ARGS = ['-eo', 'pid=,ppid=,pgid=,rss=,time='];
 
 const SAMPLE = {
@@ -20,7 +34,8 @@ const SAMPLE = {
   processes: 3,
   rssBytes: 51_101_696,
   footprintBytes: null,
-  cpuMs: 338_930
+  cpuMs: 338_930,
+  cores: null
 };
 
 function setup(answer: string | Error = PS) {
@@ -61,9 +76,20 @@ describe('fallbackProbe', () => {
       compressorBytes: null,
       freeBytes: 123_456,
       kernelCpuMs: null,
-      kernelCores: null
+      kernelCores: null,
+      busyCores: null
     });
     expect(calls).toEqual([]);
+  });
+
+  it('reads the CPUs when created, then once for each machine sample', async () => {
+    const cpus = vi.fn(halfBusyCpus());
+    const run: ProbeDeps['run'] = async () => '';
+    const probe = fallbackProbe({ run, now: () => 1_000, os: { ...OS, cpus } });
+    expect(cpus).toHaveBeenCalledTimes(1);
+    expect((await probe.machine()).busyCores).toBe(0.5);
+    expect((await probe.machine()).busyCores).toBe(0.5);
+    expect(cpus).toHaveBeenCalledTimes(3);
   });
 
   it('runs ps once, without footprint', async () => {
@@ -81,7 +107,15 @@ describe('fallbackProbe', () => {
   it('reports an empty tree when ps rejects', async () => {
     const { probe } = setup(new Error('boom'));
     expect(await probe.trees([root], { footprint: false })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
   });
 
@@ -109,7 +143,30 @@ describe('fallbackProbe', () => {
     };
     const probe = fallbackProbe({ run, now: () => 1_000, os: OS });
     expect(await probe.trees([root], { footprint: false })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
+  });
+});
+
+describe('fallbackProbe tree cores', () => {
+  it('remembers each process between samples', async () => {
+    let t = 1_000;
+    let time = '0:01.76';
+    const run: ProbeDeps['run'] = async () => PS.replace('0:01.76', time);
+    const probe = fallbackProbe({ run, now: () => t, os: OS });
+    const cores = async (): Promise<unknown> =>
+      (await probe.trees([root], { footprint: false }))[0]?.cores;
+    expect(await cores()).toBeNull();
+    t = 3_000;
+    time = '0:04.76';
+    expect(await cores()).toBe(1.5);
   });
 });

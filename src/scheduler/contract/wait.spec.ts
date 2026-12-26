@@ -12,6 +12,12 @@ describe('describeWait', () => {
     ).toBe('waiting for memory: needs 6.0 GB, 2.3 GB free');
   });
 
+  it('no-cores, with one decimal place', () => {
+    expect(describeWait({ kind: 'no-cores', neededCores: 8, freeCores: 3.24 })).toBe(
+      'waiting for CPU: needs 8.0 cores, 3.2 free'
+    );
+  });
+
   it('ceiling', () => {
     expect(describeWait({ kind: 'ceiling', running: 5, max: 5 })).toBe(
       'waiting: 5 units already running (limit 5)'

@@ -35,7 +35,7 @@ describe('idleSince', () => {
     expect(h.core.idleSince()).toBeNull();
     h.alive.delete(777);
     await h.advance(2000);
-    expect(h.core.idleSince()).toBe(1_004_000);
+    expect(h.core.idleSince()).toBe(1_002_500);
   });
 
   it('is not idle while a request is present', () => {

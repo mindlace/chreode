@@ -1,5 +1,6 @@
+import { availableParallelism } from 'node:os';
 import type { Release } from '../../lock/machine-lock.js';
-import { ENV } from '../contract/env.js';
+import { defaultCores, ENV } from '../contract/env.js';
 import { schedulerPaths } from '../contract/paths.js';
 import { SchedulerCancelled, type Grant, type Session } from '../contract/session.js';
 import type { ClientDeps } from './deps.js';
@@ -16,7 +17,10 @@ function cancelIfAborted(deps: ClientDeps): void {
 }
 
 export function serialSession(deps: ClientDeps): Session {
-  const grant = grantFor('serial', { [ENV.grant]: 'serial' });
+  const grant = grantFor('serial', {
+    [ENV.grant]: 'serial',
+    [ENV.cores]: String(defaultCores(availableParallelism()))
+  });
   let taking: Promise<void> | null = null;
   let held: Release | null = null;
   let closed = false;

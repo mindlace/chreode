@@ -5,6 +5,7 @@ import { readLogLines } from './reader.js';
 export const WINDOW = 10;
 export const SHORT_UNIT_MS = 4000;
 export const SHORT_UNIT_PEAK_BYTES = 256 * 1024 * 1024;
+export const SHORT_UNIT_PEAK_CORES = 1;
 
 type Release = Extract<LogRecord, { type: 'release' }>;
 
@@ -14,6 +15,7 @@ interface Sample {
   durationMs: number;
   coRan: boolean;
   cpuCores: number | null;
+  peakCores: number | null;
 }
 
 export function median(values: readonly number[]): number | null {
@@ -38,6 +40,11 @@ export function samplePeak(release: Release): number | null {
   return release.outcome.durationMs < SHORT_UNIT_MS ? SHORT_UNIT_PEAK_BYTES : null;
 }
 
+function samplePeakCores(release: Release): number | null {
+  if (typeof release.peakCores === 'number') return release.peakCores;
+  return release.outcome.durationMs < SHORT_UNIT_MS ? SHORT_UNIT_PEAK_CORES : null;
+}
+
 function medianDuration(samples: readonly Sample[]): number | null {
   const done = samples.filter((s) => s.state === 'passed' || s.state === 'exited');
   return median((done.length > 0 ? done : samples).map((s) => s.durationMs));
@@ -47,12 +54,14 @@ function compute(samples: readonly Sample[]): UnitEstimate | null {
   const peaks = samples.map((s) => s.peak).filter((p): p is number => p !== null);
   if (peaks.length === 0) return null;
   const cores = samples.map((s) => s.cpuCores).filter((c): c is number => c !== null);
+  const peakCores = samples.map((s) => s.peakCores).filter((c): c is number => c !== null);
   return {
     samples: samples.length,
     peakBytes: Math.max(...peaks),
     durationMs: medianDuration(samples)!,
     soloDurationMs: medianDuration(samples.filter((s) => !s.coRan)),
-    cpuCores: median(cores)
+    cpuCores: median(cores),
+    peakCores: median(peakCores)
   };
 }
 
@@ -84,7 +93,8 @@ function isCompleteRelease(r: Release): boolean {
     typeof r.coRan === 'boolean' &&
     isNumberOrNull(r.peakFootprintBytes) &&
     isNumberOrNull(r.peakRssBytes) &&
-    isNumberOrNull(r.cpuMs)
+    isNumberOrNull(r.cpuMs) &&
+    (r.peakCores === undefined || isNumberOrNull(r.peakCores))
   );
 }
 
@@ -112,7 +122,8 @@ export function createHistory(): History {
         state: record.outcome.state,
         durationMs,
         coRan: record.coRan,
-        cpuCores: record.cpuMs !== null && durationMs > 0 ? record.cpuMs / durationMs : null
+        cpuCores: record.cpuMs !== null && durationMs > 0 ? record.cpuMs / durationMs : null,
+        peakCores: samplePeakCores(record)
       };
       const id = keyString(key);
       const w = windows.get(id) ?? { key, samples: [] };

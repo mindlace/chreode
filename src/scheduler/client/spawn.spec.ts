@@ -40,7 +40,13 @@ function fakeIo(over: Partial<SpawnIo> = {}): {
 
 describe('startScheduler', () => {
   it('makes the directory, opens the log, starts the scheduler detached and lets go', () => {
-    const env = { PATH: '/bin', CHREODE_GRANT: 'g1', CHREODE_TELEMETRY: '/t', CHREODE_JOB: 'j1' };
+    const env = {
+      PATH: '/bin',
+      CHREODE_GRANT: 'g1',
+      CHREODE_TELEMETRY: '/t',
+      CHREODE_JOB: 'j1',
+      CHREODE_CORES: '5'
+    };
     const { io, calls } = fakeIo();
     startScheduler(paths, env, io);
     expect(calls).toEqual([

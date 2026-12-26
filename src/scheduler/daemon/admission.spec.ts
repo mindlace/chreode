@@ -7,6 +7,7 @@ import {
   type UnitEstimate,
   type WaitReason
 } from '../contract/index.js';
+import { FIRST_TICK_MS } from './sampling.js';
 import { harness } from './testing.js';
 
 type Queued = Extract<SchedulerMessage, { type: 'queued' }>;
@@ -85,7 +86,7 @@ describe('admission step', () => {
     await h.advance(5000);
     expect(h.records('grant').map((g) => [g.grantId, g.waitMs, g.alongside, g.exclusive])).toEqual([
       ['g1', 3000, [], false],
-      ['g2', 1000, ['g1'], false]
+      ['g2', 1500, ['g1'], false]
     ]);
   });
 
@@ -250,6 +251,70 @@ describe('admission step', () => {
     ]);
   });
 
+  describe('a wait for CPU', () => {
+    const noCores = (neededCores: number, freeCores: number): WaitReason => ({
+      kind: 'no-cores',
+      neededCores,
+      freeCores
+    });
+    const cpuBrake: WaitReason = { kind: 'brake', signals: ['cpu'] };
+
+    /** One client with one want, held back for `reason`, which each step reads again. */
+    function waitingFor(first: WaitReason, knows?: unknown) {
+      const world = { reason: first };
+      const h = harness({
+        policy: fakePolicy((i) => ({
+          recheckInMs: 1000,
+          reasons: Object.fromEntries(i.waiting.map((w) => [w.id, world.reason]))
+        }))
+      });
+      const c = h.client();
+      c.hello(100, knows);
+      c.want(c.enqueue(), 0);
+      const next = async (reason: WaitReason): Promise<void> => {
+        world.reason = reason;
+        await h.advance(1000);
+      };
+      return { h, c, next, told: () => queued(c.sent).map((q) => q.reason) };
+    }
+
+    it('is told again only when a whole core changes, and status has the latest figures', async () => {
+      const { c, next, told } = waitingFor(noCores(4.2, 1.1));
+      await next(noCores(4.8, 1.9));
+      expect(told()).toEqual([noCores(4.2, 1.1)]);
+      expect(statusOf(c).waiting[0]?.reason).toEqual(noCores(4.8, 1.9));
+      await next(noCores(4.8, 2));
+      await next(noCores(5, 2.5));
+      await next(ceiling);
+      await next(noCores(5, 2.5));
+      expect(told()).toEqual([
+        noCores(4.2, 1.1),
+        noCores(4.8, 2),
+        noCores(5, 2.5),
+        ceiling,
+        noCores(5, 2.5)
+      ]);
+    });
+
+    it.each([
+      ['says nothing of what it knows', null],
+      ['knows other things', ['new-thing']],
+      ['says it wrongly', 'no-cores']
+    ])('is a brake, told once, to a client that %s', async (_name, knows) => {
+      const { c, next, told } = waitingFor(noCores(4, 1), knows);
+      await next(noCores(5, 3));
+      expect(told()).toEqual([cpuBrake]);
+      expect(statusOf(c).waiting[0]?.reason).toEqual(cpuBrake);
+    });
+
+    it('shows in status as the client that asks knows it, whoever waits', () => {
+      const { h } = waitingFor(noCores(4, 1), null);
+      const other = h.client();
+      other.hello();
+      expect(statusOf(other).waiting[0]?.reason).toEqual(noCores(4, 1));
+    });
+  });
+
   describe('a want with no reason', () => {
     const cases: [string, ReturnType<typeof fakePolicy>][] = [
       [
@@ -342,6 +407,7 @@ describe('admission step', () => {
       running: [],
       waiting: [expect.objectContaining({ id: 'r1:0:1', wantedAt: 1_000_000 })],
       lastAdmissionAt: null,
+      outsideCores: null,
       params: {}
     });
     await h.advance(5000);
@@ -368,13 +434,13 @@ describe('admission step', () => {
     const h = harness({
       policy: fakePolicy((i) => {
         if (i.waiting.length > 0) calls += 1;
-        return { admit: calls >= 2 ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 700 };
+        return { admit: calls >= 2 ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 400 };
       })
     });
     const a = h.client();
     a.hello();
     a.want(a.enqueue(), 0);
-    await h.advance(699);
+    await h.advance(399);
     expect(a.grants()).toEqual([]);
     await h.advance(1);
     expect(a.grants()).toHaveLength(1);
@@ -418,6 +484,140 @@ describe('admission step', () => {
     expect(h.records('forced')).toEqual([]);
   });
 
+  it('forces nothing while the policy waits on purpose, and starts the stall clock after', async () => {
+    let deliberate = true;
+    const h = harness({
+      policy: fakePolicy(() => ({
+        admit: null,
+        recheckInMs: 1000,
+        ...(deliberate ? { deliberate } : {})
+      }))
+    });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0);
+    await h.advance(STALL_MS * 3);
+    expect(h.records('forced')).toEqual([]);
+    expect(a.grants()).toEqual([]);
+    deliberate = false;
+    // The first step that is not deliberate starts the clock, at most a recheck from now.
+    await h.advance(STALL_MS - 1);
+    expect(h.records('forced')).toEqual([]);
+    await h.advance(1001);
+    expect(h.records('forced')).toHaveLength(1);
+    expect(a.grants()).toHaveLength(1);
+  });
+
+  it('counts the time the first in the queue waits on purpose, and no other time', async () => {
+    let deliberate = true;
+    let last: PolicyInput | null = null;
+    const h = harness({
+      policy: fakePolicy((i) => {
+        if (i.waiting.length > 0) last = i;
+        return { admit: null, recheckInMs: 100, ...(deliberate ? { deliberate } : {}) };
+      })
+    });
+    const waited = (): unknown => last?.waiting.map((w) => w.busyWaitedMs);
+    const a = h.client();
+    a.hello();
+    const b = h.client();
+    b.hello();
+    const ra = a.enqueue();
+    a.want(ra, 0);
+    b.want(b.enqueue(), 0);
+    expect(waited()).toEqual([0, 0]);
+    await h.advance(1000);
+    expect(waited()).toEqual([1000, 0]);
+    deliberate = false;
+    await h.advance(100);
+    expect(waited()).toEqual([1100, 0]);
+    await h.advance(1000);
+    expect(waited()).toEqual([1100, 0]);
+    deliberate = true;
+    a.send({ type: 'cancel', requestId: ra });
+    await h.advance(300);
+    expect(waited()).toEqual([300]);
+  });
+
+  describe('the order of the queue', () => {
+    /** The older request A runs beside or before a wait of B; `ids` is the queue the policy saw. */
+    function twoRequests() {
+      let ids: string[] = [];
+      let open = true;
+      const h = harness({
+        policy: fakePolicy((i) => {
+          ids = i.waiting.map((w) => w.id);
+          return { admit: open ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 100 };
+        })
+      });
+      const [a, b, c] = [h.client(), h.client(), h.client()];
+      for (const client of [a, b, c]) client.hello();
+      a.enqueue([{}, {}], { requestId: 'A' });
+      b.enqueue([{}, {}], { requestId: 'B' });
+      c.enqueue([{}, {}], { requestId: 'C' });
+      a.want('A', 0);
+      open = false;
+      const release = (grantId: string): void =>
+        a.send({
+          type: 'release',
+          grantId,
+          outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+        });
+      return { h, a, b, c, release, ids: () => ids };
+    }
+
+    it('puts wants from before the machine emptied first, each group in arrival order', async () => {
+      const { h, a, b, c, release, ids } = twoRequests();
+      c.want('C', 0);
+      await h.advance(5);
+      b.want('B', 0);
+      await h.advance(5);
+      release('g1');
+      a.want('A', 1);
+      expect(ids()).toEqual(['B:0:1', 'C:0:1', 'A:1:1']);
+      await h.advance(300);
+      expect(ids()).toEqual(['B:0:1', 'C:0:1', 'A:1:1']);
+    });
+
+    it('counts a want made at the time of the release as made after it', async () => {
+      const { h, a, b, c, release, ids } = twoRequests();
+      c.want('C', 0);
+      await h.advance(5);
+      b.want('B', 0);
+      release('g1');
+      a.want('A', 1);
+      expect(ids()).toEqual(['C:0:1', 'A:1:1', 'B:0:1']);
+    });
+
+    it('is arrival order beside a running unit, whatever came before', async () => {
+      let ids: string[] = [];
+      const h = harness({
+        policy: fakePolicy((i) => {
+          ids = i.waiting.map((w) => w.id);
+          return { admit: i.running.length === 0 ? (i.waiting[0]?.id ?? null) : null };
+        })
+      });
+      const [a, b, c] = [h.client(), h.client(), h.client()];
+      for (const client of [a, b, c]) client.hello();
+      a.enqueue([{}, {}], { requestId: 'A' });
+      b.enqueue([{}], { requestId: 'B' });
+      c.enqueue([{}], { requestId: 'C' });
+      a.want('A', 0);
+      b.want('B', 0);
+      c.want('C', 0);
+      await h.advance(5);
+      a.send({
+        type: 'release',
+        grantId: 'g1',
+        outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+      });
+      expect(b.grants()).toHaveLength(1);
+      a.want('A', 1);
+      // C has waited since before the machine emptied, but B runs now.
+      expect(ids).toEqual(['A:1:1', 'C:0:1']);
+    });
+  });
+
   it('treats an admit id returned for an empty waiting as not a candidate', () => {
     const h = harness({ policy: fakePolicy(() => ({ admit: 'r1:0:1' })) });
     const a = h.client();
@@ -454,7 +654,7 @@ describe('admission step', () => {
         b.want(rb, 0);
         expect(statusOf(a).braked).toEqual(['x']);
         // A tick has just run, so the next one is 2000 ms away.
-        await h.advance(2000);
+        await h.advance(FIRST_TICK_MS);
         const logged = h.records('decision').length;
         const before = calls.length;
         if (how === 'cancelled') b.send({ type: 'cancel', requestId: rb });
@@ -510,5 +710,46 @@ describe('admission step', () => {
     a.hello();
     a.want(a.enqueue(), 0, { exclusive: true });
     expect(h.records('grant').map((g) => g.exclusive)).toEqual([true]);
+  });
+});
+
+describe('the allowance', () => {
+  const grantOne = (cores: number | undefined, attempt = 1) => {
+    const h = harness({
+      policy: fakePolicy((i) => ({
+        admit: i.waiting[0]?.id ?? null,
+        ...(cores === undefined ? {} : { cores })
+      }))
+    });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0, { attempt });
+    return { message: a.grants()[0], record: h.records('grant')[0] };
+  };
+
+  it("carries the decision's cores in the grant message and the log record", () => {
+    const { message, record } = grantOne(5);
+    expect(message?.cores).toBe(5);
+    expect(record?.cores).toBe(5);
+  });
+
+  it.each([
+    ['the decision has none', undefined, 1],
+    ['the grant is a rerun', 5, 2]
+  ])('leaves cores out when %s', (_name, cores, attempt) => {
+    const { message, record } = grantOne(cores, attempt);
+    expect(message).not.toHaveProperty('cores');
+    expect(record).not.toHaveProperty('cores');
+  });
+
+  it('leaves cores out of a forced grant', async () => {
+    const h = harness({ policy: fakePolicy(() => ({ admit: null, cores: 5, recheckInMs: 500 })) });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0);
+    await h.advance(STALL_MS);
+    expect(h.records('forced')).toHaveLength(1);
+    expect(a.grants()[0]).not.toHaveProperty('cores');
+    expect(h.records('grant')[0]).not.toHaveProperty('cores');
   });
 });

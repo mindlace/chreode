@@ -106,6 +106,17 @@ describe('brakeSignals', () => {
     expect(brakeSignals(sample({ loadAvg1: 15 }), prev, 10, DEFAULTS)).toEqual([]);
   });
 
+  it('does not raise load when the CPU use is measured', () => {
+    expect(brakeSignals(sample({ loadAvg1: 100, busyCores: 3 }), prev, 10, DEFAULTS)).toEqual([]);
+    expect(brakeSignals(sample({ loadAvg1: 100, busyCores: 0 }), prev, 10, DEFAULTS)).toEqual([]);
+  });
+
+  it('raises load when the CPU use is null', () => {
+    expect(brakeSignals(sample({ loadAvg1: 100, busyCores: null }), prev, 10, DEFAULTS)).toEqual([
+      'load'
+    ]);
+  });
+
   it('lists all four in table order', () => {
     const s = sample({ pressureLevel: 4, swapOutPages: 9_000_000, kernelCores: 3, loadAvg1: 40 });
     expect(brakeSignals(s, prev, 10, DEFAULTS)).toEqual(['pressure', 'swap', 'kernel', 'load']);

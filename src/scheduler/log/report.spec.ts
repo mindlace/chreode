@@ -41,6 +41,7 @@ function release(
     coRan?: boolean;
     footprint?: number | null;
     rss?: number | null;
+    peakCores?: number | null;
   } = {}
 ): Release {
   return {
@@ -53,7 +54,8 @@ function release(
     coRanWith: [],
     peakFootprintBytes: o.footprint === undefined ? 100 * MIB : o.footprint,
     peakRssBytes: o.rss === undefined ? null : o.rss,
-    cpuMs: null
+    cpuMs: null,
+    ...(o.peakCores === undefined ? {} : { peakCores: o.peakCores })
   };
 }
 
@@ -88,7 +90,7 @@ function telemetry(at: number, id: string, files: number, failures = 0): LogReco
 }
 
 const stop = (at: number): LogRecord => ({ v: 1, at, type: 'scheduler-stop', reason: 'idle' });
-const start = (at: number): LogRecord => ({
+const start = (at: number, cores = 10): LogRecord => ({
   v: 1,
   at,
   type: 'scheduler-start',
@@ -97,7 +99,15 @@ const start = (at: number): LogRecord => ({
   policy: 'p',
   policyVersion: 1,
   params: {},
-  machine: {} as never
+  machine: { platform: 'darwin', cores, totalMemBytes: 0 }
+});
+/** A sample record; without `busyCores` it is what 0.4.x wrote. */
+const sample = (at: number, busyCores?: number | null): LogRecord => ({
+  v: 1,
+  at,
+  type: 'sample',
+  sample: (busyCores === undefined ? {} : { busyCores }) as never,
+  trees: []
 });
 const forced = (at: number, unitId: string): LogRecord => ({
   v: 1,
@@ -308,8 +318,22 @@ describe('buildReport', () => {
         })
       ]);
       expect(buildReport(records).byLabel).toEqual([
-        { repo: 'o/r', label: 'run', runs: 3, medianDurationMs: 2000, peakBytes: 30 * MIB },
-        { repo: 'o/r', label: 'unit', runs: 1, medianDurationMs: 5000, peakBytes: null }
+        {
+          repo: 'o/r',
+          label: 'run',
+          runs: 3,
+          medianDurationMs: 2000,
+          peakBytes: 30 * MIB,
+          peakCores: null
+        },
+        {
+          repo: 'o/r',
+          label: 'unit',
+          runs: 1,
+          medianDurationMs: 5000,
+          peakBytes: null,
+          peakCores: null
+        }
       ]);
     });
 
@@ -350,6 +374,74 @@ describe('buildReport', () => {
     });
   });
 
+  describe('busyCores', () => {
+    it('gives the median and the nearest-rank p95 of every measured sample', () => {
+      // 1 to 20 in no order: the median is 10.5 and the value at rank 19 is 19.
+      const values = Array.from({ length: 20 }, (_, i) => ((i * 7) % 20) + 1);
+      const r = buildReport([start(0, 100), ...values.map((v, i) => sample(i + 1, v))]);
+      expect(r.busyCores).toEqual({ median: 10.5, p95: 19, overShare: 0 });
+    });
+
+    it('counts the samples above 80% of the cores of the latest start before each', () => {
+      const r = buildReport([
+        start(0, 10),
+        sample(1, 8),
+        sample(2, 9),
+        start(3, 20),
+        sample(4, 9),
+        sample(5, 17)
+      ]);
+      expect(r.busyCores?.overShare).toBe(0.5);
+    });
+
+    const decisionOn = (at: number, cores: number): LogRecord => ({
+      v: 1,
+      at,
+      type: 'decision',
+      input: { machine: { platform: 'darwin', cores, totalMemBytes: 0 } } as never,
+      decision: { admit: null, braked: [], reasons: {}, recheckInMs: 0 }
+    });
+
+    it('takes the cores of a later decision for a period that starts mid-scheduler', () => {
+      const r = buildReport([sample(0, 9), sample(1, 8), decisionOn(2, 10), sample(3, 7)]);
+      expect(r.busyCores?.overShare).toBe(1 / 3);
+    });
+
+    it('takes the latest decision before a sample, not the first one after it', () => {
+      const r = buildReport([decisionOn(0, 10), sample(1, 9), decisionOn(2, 20)]);
+      expect(r.busyCores?.overShare).toBe(1);
+    });
+
+    it('has a null share when the period names no core count', () => {
+      const r = buildReport([sample(0, 50), sample(1, 9)]);
+      expect(r.busyCores).toEqual({ median: 29.5, p95: 50, overShare: null });
+    });
+
+    it('leaves out samples with no measure, and is null with none', () => {
+      const unmeasured = [start(0), sample(1), sample(2, null)];
+      expect(buildReport(unmeasured).busyCores).toBeNull();
+      expect(buildReport([...unmeasured, sample(3, 4)]).busyCores).toEqual({
+        median: 4,
+        p95: 4,
+        overShare: 0
+      });
+    });
+  });
+
+  describe('byLabel peakCores', () => {
+    const runs = (peaks: (number | null | undefined)[]): LogRecord[] =>
+      peaks.flatMap((peakCores, i) => [grant(0, `g${i}`), release(1, `g${i}`, { peakCores })]);
+
+    it('is the median of the releases that carry a number', () => {
+      const r = buildReport(runs([8, null, 2, undefined, 3]));
+      expect(r.byLabel).toMatchObject([{ runs: 5, peakCores: 3 }]);
+    });
+
+    it('is null when no release carries one, even a short one', () => {
+      expect(buildReport(runs([undefined, null])).byLabel[0]?.peakCores).toBeNull();
+    });
+  });
+
   it('a release with no grant in the records is not counted', () => {
     const r = buildReport([release(0, 'orphan', { state: 'abandoned' })]);
     expect(r).toMatchObject({ units: 0, abandoned: 0, byLabel: [] });
@@ -373,6 +465,7 @@ describe('buildReport', () => {
       forced: 0,
       abandoned: 0,
       brakedMs: {},
+      busyCores: null,
       byLabel: []
     });
   });
@@ -401,9 +494,24 @@ const SAMPLE: Report = {
   forced: 1,
   abandoned: 2,
   brakedMs: { swap: 95_000, 'kernel-cpu': 12_000 },
+  busyCores: { median: 5.24, p95: 11.75, overShare: 0.034 },
   byLabel: [
-    { repo: 'o/r', label: 'unit', runs: 120, medianDurationMs: 42_000, peakBytes: 812 * MIB },
-    { repo: 'o/r', label: 'e2e', runs: 40, medianDurationMs: 310_000, peakBytes: null }
+    {
+      repo: 'o/r',
+      label: 'unit',
+      runs: 120,
+      medianDurationMs: 42_000,
+      peakBytes: 812 * MIB,
+      peakCores: 6.1
+    },
+    {
+      repo: 'o/r',
+      label: 'e2e',
+      runs: 40,
+      medianDurationMs: 310_000,
+      peakBytes: null,
+      peakCores: null
+    }
   ]
 };
 
@@ -420,12 +528,23 @@ describe('formatReport', () => {
         'reruns 6 (4 passed)',
         'forced 1',
         'abandoned 2',
+        'machine cores median 5.2, p95 11.8, over 80% in 3% of samples',
         'braked swap 95 s',
         'braked kernel-cpu 12 s',
         'by label',
-        '  o/r unit: 120 runs, median 42 s, peak 812 MiB',
-        '  o/r e2e: 40 runs, median 310 s, peak n/a'
+        '  o/r unit: 120 runs, median 42 s, peak 812 MiB, 6.1 cores',
+        '  o/r e2e: 40 runs, median 310 s, peak n/a, n/a cores'
       ].join('\n')
+    );
+  });
+
+  it('prints n/a for a share with no core count', () => {
+    const text = formatReport({
+      ...SAMPLE,
+      busyCores: { median: 5.2, p95: 11.8, overShare: null }
+    });
+    expect(text.split('\n')).toContain(
+      'machine cores median 5.2, p95 11.8, over 80% in n/a of samples'
     );
   });
 
@@ -437,10 +556,12 @@ describe('formatReport', () => {
       medianWaitMs: null,
       medianSlowdown: null,
       brakedMs: {},
+      busyCores: null,
       byLabel: []
     });
     const lines = text.split('\n');
-    expect(lines).toHaveLength(9);
+    expect(lines).toHaveLength(10);
+    expect(lines).toContain('machine cores n/a');
     expect(lines).toContain('units 340 (n/a per busy hour)');
     expect(lines).toContain('test files 5120 (n/a per busy hour)');
     expect(lines).toContain('median wait n/a');

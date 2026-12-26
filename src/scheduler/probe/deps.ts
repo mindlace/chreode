@@ -5,7 +5,12 @@ import type { TreeRoot } from '../contract/index.js';
 export interface ProbeDeps {
   run: (file: string, args: readonly string[]) => Promise<string>;
   now: () => number;
-  os: { loadavg(): number[]; freemem(): number };
+  os: {
+    loadavg(): number[];
+    freemem(): number;
+    availableParallelism(): number;
+    cpus(): { times: Record<'user' | 'nice' | 'sys' | 'idle' | 'irq', number> }[];
+  };
 }
 
 /**

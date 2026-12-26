@@ -79,6 +79,33 @@ describe('runGate', () => {
     expect(warned).toEqual([]);
   });
 
+  it('sets the cores when the grant line has them', () => {
+    d.env.CHREODE_CORES = '12';
+    result = { status: 0, stdout: '{"grantId":"g5","telemetryPath":"/t","cores":5}\n' };
+    runGate({ label: 'unit' }, d);
+    expect(d.env.CHREODE_CORES).toBe('5');
+  });
+
+  it.each([
+    ['none', ''],
+    ['zero', ',"cores":0'],
+    ['a fraction', ',"cores":2.5'],
+    ['a string', ',"cores":"5"']
+  ])('takes a grant with %s for cores, and removes a stale value', (_name, cores) => {
+    d.env.CHREODE_CORES = '12';
+    result = { status: 0, stdout: `{"grantId":"g5","telemetryPath":"/t"${cores}}\n` };
+    runGate({ label: 'unit' }, d);
+    expect(d.env.CHREODE_GRANT).toBe('g5');
+    expect(d.env).not.toHaveProperty('CHREODE_CORES');
+  });
+
+  it('keeps the cores it inherited inside a grant', () => {
+    d.env.CHREODE_GRANT = 'g1';
+    d.env.CHREODE_CORES = '3';
+    runGate({ label: 'unit' }, d);
+    expect(d.env.CHREODE_CORES).toBe('3');
+  });
+
   it('takes the last non-empty line of stdout as the grant', () => {
     result = {
       status: 0,

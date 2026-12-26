@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fakePolicy } from '../contract/fakes.js';
 import { STALL_MS, type PolicyInput, type SchedulerMessage } from '../contract/index.js';
+import { FIRST_TICK_MS } from './sampling.js';
 import { harness } from './testing.js';
 
 const T0 = 1_000_000;
@@ -149,7 +150,7 @@ describe('the rerun', () => {
 
 describe('the stall rule', () => {
   it('forces the first candidate after STALL_MS on an empty machine', async () => {
-    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 1000 })) });
+    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 500 })) });
     const a = h.client();
     a.hello();
     const ra = a.enqueue();
@@ -166,7 +167,7 @@ describe('the stall rule', () => {
   it('does not count the time before ready towards the stall', async () => {
     const h = harness({
       ready: false,
-      policy: fakePolicy(() => ({ admit: null, recheckInMs: 1000 }))
+      policy: fakePolicy(() => ({ admit: null, recheckInMs: 500 }))
     });
     const a = h.client();
     a.hello();
@@ -186,7 +187,7 @@ describe('the stall rule', () => {
       policy: fakePolicy((i: PolicyInput) =>
         i.running.length === 0
           ? { admit: i.waiting[0]?.id ?? null }
-          : { admit: null, recheckInMs: 1000 }
+          : { admit: null, recheckInMs: 500 }
       )
     });
     const a = h.client();
@@ -203,7 +204,7 @@ describe('the stall rule', () => {
   });
 
   it('restarts the stall clock when no candidate remains', async () => {
-    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 1000 })) });
+    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 500 })) });
     const a = h.client();
     a.hello();
     const ra = a.enqueue();
@@ -222,7 +223,7 @@ describe('the stall rule', () => {
     let allow = true;
     const h = harness({
       policy: fakePolicy((i: PolicyInput) =>
-        allow ? { admit: i.waiting[0]?.id ?? null } : { admit: null, recheckInMs: 1000 }
+        allow ? { admit: i.waiting[0]?.id ?? null } : { admit: null, recheckInMs: 500 }
       )
     });
     const a = h.client();
@@ -249,9 +250,9 @@ describe('the stall rule', () => {
   });
 
   describe('the recheck after a forced grant', () => {
-    // Ticks fall on multiples of 2000 ms from T0; a 700 ms recheck mostly does not.
+    // After the first, ticks are 2000 ms apart; a 700 ms recheck mostly falls between them.
     function offTick(times: number[], after: number): number[] {
-      return times.filter((t) => t > after && (t - T0) % 2000 !== 0);
+      return times.filter((t) => t > after && (t - T0 - FIRST_TICK_MS) % 2000 !== 0);
     }
 
     it('sets none when the forced grant leaves no want pending', async () => {
@@ -305,14 +306,14 @@ describe('the stall rule', () => {
     a.hello();
     const ra = a.enqueue();
     a.want(ra, 0);
-    await h.advance(STALL_MS);
+    await h.advance(FIRST_TICK_MS + STALL_MS);
     expect(a.grants().map((g) => g.requestId)).toEqual([ra]);
     expect(h.records('forced').map((f) => f.unitId)).toEqual([`${ra}:0:1`]);
     expect(h.errors.length).toBeGreaterThan(0);
   });
 
   it('forces an exclusive want as an exclusive grant', async () => {
-    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 1000 })) });
+    const h = harness({ policy: fakePolicy(() => ({ admit: null, recheckInMs: 500 })) });
     const a = h.client();
     a.hello();
     const ra = a.enqueue();

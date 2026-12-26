@@ -1,10 +1,15 @@
 import type { MachineSample } from '../contract/index.js';
+import type { BusyState } from './busy.js';
 import { attempt, type ProbeDeps } from './deps.js';
 import type { KernelState } from './kernel.js';
 import { parseSysctl, parseVmStat } from './parse.js';
 
 /** Not yet shared in flight; the caller wraps it. Never rejects. */
-export function darwinMachine(deps: ProbeDeps, kernel: KernelState): () => Promise<MachineSample> {
+export function darwinMachine(
+  deps: ProbeDeps,
+  kernel: KernelState,
+  busy: BusyState
+): () => Promise<MachineSample> {
   return async () => {
     const sysctlRun = attempt(() =>
       deps.run('sysctl', [
@@ -27,7 +32,8 @@ export function darwinMachine(deps: ProbeDeps, kernel: KernelState): () => Promi
       swapOutPages: vm?.swapOutPages ?? null,
       compressorBytes: vm?.compressorBytes ?? null,
       freeBytes: vm?.freeBytes ?? deps.os.freemem(),
-      ...kernel.read()
+      ...kernel.read(),
+      busyCores: busy.read()
     };
   };
 }

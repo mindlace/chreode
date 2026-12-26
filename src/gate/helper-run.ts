@@ -49,7 +49,8 @@ async function wait(
         if (line !== lastLine) deps.err(line);
         lastLine = line;
       } else if (message.type === 'grant' && message.requestId === requestId) {
-        resolve({ grantId: message.grantId, telemetryPath: message.telemetryPath });
+        const { grantId, telemetryPath, cores } = message;
+        resolve({ grantId, telemetryPath, cores });
       } else if (message.type === 'error') {
         resolve(null);
       }
@@ -92,7 +93,7 @@ async function wait(
     return GATE_EXIT.timedOut;
   }
   if (result === null) return GATE_EXIT.unavailable;
-  deps.out(JSON.stringify({ grantId: result.grantId, telemetryPath: result.telemetryPath }));
+  deps.out(JSON.stringify(result));
   return GATE_EXIT.granted;
 }
 

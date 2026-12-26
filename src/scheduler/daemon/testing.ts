@@ -1,5 +1,6 @@
 import { fakeHistory, fakePolicy, fakeProbe, memoryLog } from '../contract/fakes.js';
 import {
+  KNOWN_REASONS,
   PROTOCOL,
   type History,
   type LogRecord,
@@ -21,7 +22,7 @@ export interface TestClient {
   closed: boolean; // the core called close()
   send(message: unknown): void;
   drop(): void; // the connection closes
-  hello(pid?: number): void; // protocol PROTOCOL, pid default 100
+  hello(pid?: number, knows?: unknown): void; // protocol PROTOCOL, pid default 100; knows is what this client sends
   enqueue(
     units?: Partial<UnitSpec>[],
     opts?: { requestId?: string; origin?: Origin; jobId?: string | null }
@@ -146,6 +147,8 @@ export function harness(
 
   async function advance(ms: number): Promise<void> {
     const target = clock + ms;
+    // What was asked before the clock moves is answered before it moves.
+    await settle();
     for (;;) {
       let next: Timer | undefined;
       for (const t of timers) {
@@ -183,8 +186,8 @@ export function harness(
       drop: () => {
         link.closed();
       },
-      hello: (pid = 100) => {
-        link.receive({ type: 'hello', protocol: PROTOCOL, chreodeVersion: 'test', pid });
+      hello: (pid = 100, knows = KNOWN_REASONS) => {
+        link.receive({ type: 'hello', protocol: PROTOCOL, chreodeVersion: 'test', pid, knows });
       },
       enqueue: (specs = [{}], o = {}) => {
         requests += 1;

@@ -5,6 +5,7 @@ import { openSession } from '../scheduler/client/index.js';
 import {
   ENV,
   repoId,
+  underGrant,
   variantOf,
   type CommandFn,
   type Grant,
@@ -117,7 +118,7 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
         detached: !insideGrant,
         stdio: ['ignore', 'inherit', 'inherit'],
         cwd: unit.cwd,
-        env: { ...d.env, ...grant.env }
+        env: underGrant(d.env, grant.env)
       });
     } catch (err) {
       return await couldNotStart(err instanceof Error ? err : new Error(String(err)));

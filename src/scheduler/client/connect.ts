@@ -1,5 +1,5 @@
 import { schedulerPaths } from '../contract/paths.js';
-import { PROTOCOL, type SchedulerMessage } from '../contract/protocol.js';
+import { KNOWN_REASONS, PROTOCOL, type SchedulerMessage } from '../contract/protocol.js';
 import type { ClientDeps } from './deps.js';
 import { aborted, TIMED_OUT, within } from './timing.js';
 import type { Channel } from './transport.js';
@@ -119,7 +119,8 @@ async function hello(
     type: 'hello',
     protocol: PROTOCOL,
     chreodeVersion: deps.chreodeVersion,
-    pid: deps.pid
+    pid: deps.pid,
+    knows: KNOWN_REASONS
   });
   const answer = await within(Promise.race([first, halt]), HELLO_LIMIT_MS, deps);
   return answer === TIMED_OUT || answer === HALTED ? null : answer;

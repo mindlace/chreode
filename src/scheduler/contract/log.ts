@@ -29,6 +29,7 @@ export type LogRecord = { v: 1; at: number } & (
       origin: Origin;
       waitMs: number;
       alongside: string[];
+      cores?: number;
     }
   | { type: 'sample'; sample: MachineSample; trees: TreeSample[] }
   | {
@@ -40,6 +41,8 @@ export type LogRecord = { v: 1; at: number } & (
       peakFootprintBytes: number | null;
       peakRssBytes: number | null;
       cpuMs: number | null;
+      /** The cores it stayed at or under for nine tenths of its samples. */
+      peakCores?: number | null;
     }
   | { type: 'telemetry'; grantId: string; records: TelemetryRecord[] }
   | { type: 'cancel'; requestId: string; cause: 'client' | 'disconnect' }

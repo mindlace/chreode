@@ -3,8 +3,18 @@ import type { Origin, RequestSpec, UnitKey, UnitSpec } from './units.js';
 
 export const PROTOCOL = 1;
 
+/** The wait reasons added since the first release that this version knows; its hello names them. */
+export const KNOWN_REASONS: readonly string[] = ['no-cores'];
+
 export type ClientMessage =
-  | { type: 'hello'; protocol: number; chreodeVersion: string; pid: number }
+  | {
+      type: 'hello';
+      protocol: number;
+      chreodeVersion: string;
+      pid: number;
+      /** The later wait reasons the client knows. A client that names none is sent none. */
+      knows?: readonly string[];
+    }
   | { type: 'enqueue'; request: RequestSpec }
   | {
       type: 'want';
@@ -30,6 +40,8 @@ export type SchedulerMessage =
       unitIndex: number;
       attempt: number;
       telemetryPath: string;
+      /** The cores the unit may use; advice, which nothing enforces. */
+      cores?: number;
     }
   | { type: 'released'; grantId: string; coRan: boolean }
   | { type: 'status'; status: SchedulerStatus }
@@ -48,6 +60,7 @@ export interface UnitOutcome {
 export type WaitReason =
   | { kind: 'ahead'; units: number }
   | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'no-cores'; neededCores: number; freeCores: number }
   | { kind: 'ceiling'; running: number; max: number }
   | { kind: 'holds'; resource: string; heldBy: UnitKey }
   | { kind: 'exclusive'; role: 'self' | 'other'; running: number }

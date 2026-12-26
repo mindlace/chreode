@@ -69,9 +69,10 @@ describe('openSession (serial and inherited sessions)', () => {
   it('gives serial grants the id serial and CHREODE_GRANT=serial', async () => {
     const session = await openSession(REQUEST, harness(DISABLED).deps);
     const grants = [await session.acquire(0), await session.acquire(1)];
+    const env = { CHREODE_GRANT: 'serial', CHREODE_CORES: expect.stringMatching(/^[1-9]\d*$/) };
     expect(grants.map((g) => [g.id, g.env])).toEqual([
-      ['serial', { CHREODE_GRANT: 'serial' }],
-      ['serial', { CHREODE_GRANT: 'serial' }]
+      ['serial', env],
+      ['serial', env]
     ]);
   });
 
@@ -168,7 +169,8 @@ describe('openSession', () => {
       type: 'hello',
       protocol: 1,
       chreodeVersion: '9.9.9',
-      pid: 100
+      pid: 100,
+      knows: ['no-cores']
     });
     expect(sched.last().received[1]).toEqual({
       type: 'enqueue',

@@ -206,6 +206,21 @@ describe('runStepAttempt', () => {
     expect(seen).toEqual({ FOO: 'bar', A: 'grant', CHREODE_SIGNOFF: '1', CHREODE_GRANT: 'g1' });
   });
 
+  it('does not pass on an allowance from before a grant that has none', async () => {
+    let seen: NodeJS.ProcessEnv | undefined;
+    const runImpl = async (_cmd: string, _ms: number, o: RunOptions) => {
+      seen = o.env;
+      return result({});
+    };
+    await runStepAttempt(
+      step(),
+      { allowStderr: false, allowlist: [], env: { CHREODE_CORES: '12' }, runImpl, ...quiet },
+      { CHREODE_GRANT: 'g1' },
+      () => {}
+    );
+    expect(seen).not.toHaveProperty('CHREODE_CORES');
+  });
+
   it('hands its onSpawn to the run, and returns an attempt when it is never called', async () => {
     const pids: number[] = [];
     const spawning = async (_cmd: string, _ms: number, o: RunOptions) => {

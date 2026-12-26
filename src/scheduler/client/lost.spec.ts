@@ -58,7 +58,7 @@ describe('losing the scheduler while an acquire is pending', () => {
     sched.connections[0].drop();
     await flush();
     expect(sched.connections[1].received).toEqual([
-      { type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100 },
+      { type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100, knows: ['no-cores'] },
       {
         type: 'enqueue',
         request: { requestId: 'r2', origin: 'signoff', jobId: null, units: request.units }

@@ -23,6 +23,7 @@ function releaseRecord(
     footprint: number | null;
     rss: number | null;
     cpuMs: number | null;
+    peakCores: number | null;
   }>
 ): Release {
   return {
@@ -35,7 +36,8 @@ function releaseRecord(
     coRanWith: [],
     peakFootprintBytes: o.footprint === undefined ? 100 * MIB : o.footprint,
     peakRssBytes: o.rss === undefined ? 80 * MIB : o.rss,
-    cpuMs: o.cpuMs === undefined ? null : o.cpuMs
+    cpuMs: o.cpuMs === undefined ? null : o.cpuMs,
+    ...(o.peakCores === undefined ? {} : { peakCores: o.peakCores })
   };
 }
 
@@ -99,7 +101,8 @@ describe('createHistory', () => {
       peakBytes: 100 * MIB,
       durationMs: 10_000,
       soloDurationMs: 10_000,
-      cpuCores: null
+      cpuCores: null,
+      peakCores: null
     });
   });
 
@@ -176,6 +179,23 @@ describe('createHistory', () => {
     expect(z.estimate(KEY)?.cpuCores).toBeNull();
   });
 
+  it('peakCores is the median of the near-peak cores', () => {
+    const h = createHistory();
+    for (const peakCores of [9, 2, 4, null]) run(h, KEY, { peakCores });
+    expect(h.estimate(KEY)?.peakCores).toBe(4);
+  });
+
+  it('counts a short unit with no near-peak cores as 1, and leaves a long one out', () => {
+    const h = createHistory();
+    run(h, KEY, { peakCores: null, durationMs: 4000 });
+    run(h, KEY, { durationMs: 4000 });
+    expect(h.estimate(KEY)?.peakCores).toBeNull();
+    run(h, KEY, { peakCores: null, durationMs: 3999 });
+    expect(h.estimate(KEY)?.peakCores).toBe(1);
+    run(h, KEY, { peakCores: 6, durationMs: 3999 });
+    expect(h.estimate(KEY)?.peakCores).toBe(3.5);
+  });
+
   it('ignores abandoned and interrupted releases', () => {
     const h = createHistory();
     run(h, KEY, { state: 'abandoned' });
@@ -231,7 +251,8 @@ describe('variant fallback', () => {
       peakBytes: 300 * MIB,
       durationMs: 3000,
       soloDurationMs: 3000,
-      cpuCores: 2
+      cpuCores: 2,
+      peakCores: 1
     });
   });
 
@@ -300,6 +321,19 @@ describe('loadHistory', () => {
     const { deps, logRun } = setup();
     logRun(NOW - 1000);
     expect(loadHistory(DIR, {}, deps).estimate(KEY)?.samples).toBe(1);
+  });
+
+  it('loads a release from before peakCores was logged', () => {
+    const { deps, log } = setup();
+    const g = grant(KEY) as Extract<LogRecord, { type: 'grant' }>;
+    const release = releaseRecord(g.grantId, {});
+    log.append({ ...g, at: NOW - 1000 });
+    log.append({ ...release, at: NOW - 999 });
+    expect(release).not.toHaveProperty('peakCores');
+    expect(loadHistory(DIR, {}, deps).estimate(KEY)).toMatchObject({
+      peakBytes: 100 * MIB,
+      peakCores: null
+    });
   });
 
   it('reads the last 30 days by default', () => {
@@ -410,6 +444,7 @@ describe('loadHistory', () => {
       const g2 = grantAt();
       const g3 = grantAt();
       const g4 = grantAt();
+      const g5 = grantAt();
       expectOneSample(
         lines(
           { ...g1, grantId: 7 },
@@ -418,6 +453,8 @@ describe('loadHistory', () => {
           { ...releaseOf(g3), outcome: 'passed' },
           g4,
           { ...releaseOf(g4), outcome: { state: 'passed' } },
+          g5,
+          { ...releaseOf(g5), peakCores: '3' },
           ...complete()
         )
       );

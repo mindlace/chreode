@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { TreeSample } from '../contract/index.js';
 import { darwinProbe } from './darwin.js';
 import type { ProbeDeps } from './deps.js';
 
@@ -62,7 +63,21 @@ PID    MEM   TIME
 
 const root = { grantId: 'g1', rootPid: 58939, pgid: 58939 };
 const TOP2 = TOP.replace('12:44:02', '12:44:05');
-const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456 };
+const OS = {
+  loadavg: () => [9.5, 0, 0],
+  freemem: () => 123_456,
+  cpus: () => [],
+  availableParallelism: () => 1
+};
+
+/** One core, busy 500 ms more and idle 500 ms more at each reading than at the one before. */
+function halfBusyCpus() {
+  let n = 0;
+  return () => {
+    n += 1;
+    return [{ times: { user: n * 500, nice: 0, sys: 0, idle: n * 500, irq: 0 } }];
+  };
+}
 const PS_ARGS = ['-axo', 'pid=,ppid=,pgid=,rss=,time='];
 const TOP_ARGS = ['-l', '1', '-stats', 'pid,mem,time'];
 
@@ -72,7 +87,8 @@ const BASE = {
   processes: 3,
   rssBytes: 51_101_696,
   footprintBytes: null,
-  cpuMs: 338_930
+  cpuMs: 338_930,
+  cores: null
 };
 
 type Answer = string | Error;
@@ -139,7 +155,15 @@ describe('darwinProbe trees', () => {
   it('reports an empty tree when ps rejects, and still records kernel_task', async () => {
     const { probe } = setup({ ps: new Error('boom') });
     expect(await probe.trees([root], { footprint: true })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
     expect((await probe.machine()).kernelCpuMs).toBe(45_842_000);
   });
@@ -185,7 +209,15 @@ describe('darwinProbe trees', () => {
     const boom = new Error('boom');
     const { probe } = setup({ ps: boom, top: boom, sysctl: boom, vm_stat: boom });
     expect(await probe.trees([root], { footprint: true })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
     expect(await probe.trees([root], { footprint: false })).toHaveLength(1);
     expect(await probe.trees([], { footprint: true })).toEqual([]);
@@ -278,8 +310,76 @@ describe('darwinProbe sharing', () => {
     };
     const probe = darwinProbe({ run, now: () => 1_000, os: OS });
     expect(await probe.trees([root], { footprint: true })).toEqual([
-      { grantId: 'g1', at: 1_000, processes: 0, rssBytes: 0, footprintBytes: null, cpuMs: null }
+      {
+        grantId: 'g1',
+        at: 1_000,
+        processes: 0,
+        rssBytes: 0,
+        footprintBytes: null,
+        cpuMs: null,
+        cores: null
+      }
     ]);
     expect((await probe.machine()).loadAvg1).toBe(9.5);
+  });
+});
+
+describe('darwinProbe busy cores', () => {
+  const run: ProbeDeps['run'] = async () => '';
+
+  it('reads the CPUs when created, then once for each machine sample', async () => {
+    const cpus = vi.fn(halfBusyCpus());
+    const probe = darwinProbe({ run, now: () => 1_000, os: { ...OS, cpus } });
+    expect(cpus).toHaveBeenCalledTimes(1);
+    expect((await probe.machine()).busyCores).toBe(0.5);
+    expect((await probe.machine()).busyCores).toBe(0.5);
+    expect(cpus).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('darwinProbe tree cores', () => {
+  it('remembers each process between samples', async () => {
+    let t = 1_000;
+    let time = '0:01.76';
+    const run: ProbeDeps['run'] = async () => PS.replace('0:01.76', time);
+    const probe = darwinProbe({ run, now: () => t, os: OS });
+    const cores = async (): Promise<unknown> =>
+      (await probe.trees([root], { footprint: false }))[0]?.cores;
+    expect(await cores()).toBeNull();
+    t = 3_000;
+    time = '0:04.76';
+    expect(await cores()).toBe(1.5);
+  });
+
+  it('times the trees when ps answers and kernel_task when top does', async () => {
+    let t = 1_000;
+    let time = '0:01.76';
+    let top = TOP;
+    let answerTop: () => void = () => {};
+    const run: ProbeDeps['run'] = (file) => {
+      if (file !== 'top') return Promise.resolve(file === 'ps' ? PS.replace('0:01.76', time) : '');
+      return new Promise((resolve) => {
+        answerTop = () => resolve(top);
+      });
+    };
+    const probe = darwinProbe({ run, now: () => t, os: OS });
+    /** One sample whose ps answers at `at` and whose top answers 1.5 s later. */
+    const slowTop = async (at: number): Promise<TreeSample | undefined> => {
+      t = at;
+      const pending = probe.trees([root], { footprint: true });
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      t = at + 1_500;
+      answerTop();
+      return (await pending)[0];
+    };
+    expect(await slowTop(1_000)).toMatchObject({ at: 1_000, cores: null });
+    // 3 s of CPU in the 2 s to the next ps, whatever top took.
+    t = 3_000;
+    time = '0:04.76';
+    expect((await probe.trees([root], { footprint: false }))[0]?.cores).toBe(1.5);
+    // kernel_task's 3 s of CPU fall between the two tops, at 2.5 s and 5.5 s.
+    top = TOP2;
+    await slowTop(4_000);
+    expect((await probe.machine()).kernelCores).toBe(1);
   });
 });

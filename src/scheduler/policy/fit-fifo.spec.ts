@@ -15,14 +15,16 @@ import { DEFAULTS } from './params.js';
 const GB = 1e9;
 const NOW = 100_000;
 const machine: MachineInfo = { platform: 'darwin', cores: 12, totalMemBytes: 100 * GB };
-// budget = 100 GB x 0.6 = 60 GB; derived ceiling = max(2, floor(12 / 3)) = 4
+// memory budget = 100 GB x 0.6 = 60 GB; derived ceiling = max(2, floor(12 / 3)) = 4
+// CPU budget = 12 x 0.8 = 9.6 cores; est() needs 1 core, so memory alone decides unless a case says
 
 const est = (peakBytes: number, durationMs: number): UnitEstimate => ({
   samples: 3,
   peakBytes,
   durationMs,
   soloDurationMs: null,
-  cpuCores: null
+  cpuCores: null,
+  peakCores: 1
 });
 
 function waiting(id: string, estimate: UnitEstimate | null = null): WaitingUnit {
@@ -138,7 +140,42 @@ const liveRssInput = (peak: number) =>
     waiting: [waiting('a', est(peak, 1000))]
   });
 
+// 15 cores: the CPU budget is 15 x 0.8 = 12
+const fifteen: MachineInfo = { ...machine, cores: 15 };
+const cpuEst = (peakCores: number): UnitEstimate => ({ ...est(1 * GB, 1000), peakCores });
+const emptyInput = (
+  outsideCores: number | null | undefined,
+  peakCores: number,
+  waitedMs = 0
+): PolicyInput =>
+  input({
+    machine: fifteen,
+    waiting: [{ ...waiting('a', cpuEst(peakCores)), wantedAt: NOW - waitedMs }, waiting('b')],
+    ...(outsideCores === undefined ? {} : { outsideCores })
+  });
+const besideInput = (
+  head: UnitEstimate | null,
+  over: { liveCores?: number; outsideCores?: number | null; behind?: WaitingUnit[] } = {}
+): PolicyInput =>
+  input({
+    machine: fifteen,
+    running: [
+      running('r1', {
+        estimate: { ...est(1 * GB, 60_000), peakCores: 6 },
+        liveCores: over.liveCores ?? 4
+      })
+    ],
+    waiting: [waiting('a', head), ...(over.behind ?? [])],
+    outsideCores: over.outsideCores === undefined ? 1 : over.outsideCores
+  });
+
 const cases: PolicyInput[] = [
+  emptyInput(null, 12),
+  emptyInput(1, 12),
+  emptyInput(7, 12),
+  emptyInput(15, 12, 300_000),
+  besideInput(cpuEst(5)),
+  besideInput(cpuEst(6), { behind: [waiting('b', cpuEst(6)), waiting('c', cpuEst(5))] }),
   input({ running: [running('r1')] }),
   input({
     waiting: [waiting('a', est(200 * GB, 1000)), waiting('b'), waiting('c')],
@@ -213,7 +250,7 @@ const cases: PolicyInput[] = [
 describe('fitFifo', () => {
   it('identifies itself', () => {
     expect(fitFifo.name).toBe('fit-fifo');
-    expect(fitFifo.version).toBe(1);
+    expect(fitFifo.version).toBe(2);
     expect(fitFifo.defaults).toEqual(DEFAULTS);
   });
 
@@ -229,7 +266,7 @@ describe('fitFifo', () => {
       });
     });
 
-    it('step 2: empty machine admits the head whatever else holds', () => {
+    it('step 2: empty machine admits the head whatever its memory, the settling or the brakes', () => {
       expect(
         decide(
           input({
@@ -242,7 +279,8 @@ describe('fitFifo', () => {
         admit: 'a',
         braked: [],
         reasons: { b: { kind: 'ahead', units: 1 }, c: { kind: 'ahead', units: 2 } },
-        recheckInMs: 5000
+        recheckInMs: 5000,
+        cores: 9
       });
     });
 
@@ -274,7 +312,7 @@ describe('fitFifo', () => {
     it('step 3: null lastAdmissionAt with a unit running passes over step 3', () => {
       expect(
         decide(input({ running: [running('r1')], waiting: [waiting('a')], lastAdmissionAt: null }))
-      ).toEqual({ admit: 'a', braked: [], reasons: {}, recheckInMs: 5000 });
+      ).toEqual({ admit: 'a', braked: [], reasons: {}, recheckInMs: 5000, cores: 5 });
     });
 
     it('step 4: brake', () => {
@@ -374,7 +412,8 @@ describe('fitFifo', () => {
         admit: 'a',
         braked: [],
         reasons: { b: { kind: 'ahead', units: 1 } },
-        recheckInMs: 5000
+        recheckInMs: 5000,
+        cores: 8
       });
     });
 
@@ -426,7 +465,8 @@ describe('fitFifo', () => {
           d: { kind: 'ahead', units: 3 },
           f: { kind: 'ahead', units: 5 }
         },
-        recheckInMs: 5000
+        recheckInMs: 5000,
+        cores: 7
       });
     });
 
@@ -491,6 +531,199 @@ describe('fitFifo', () => {
         })
       );
       expect(d.admit).toBeNull();
+    });
+  });
+
+  describe('the CPU budget, on an empty machine', () => {
+    const decide = (i: PolicyInput): PolicyDecision => fitFifo.decide(i);
+    const b = { kind: 'ahead', units: 1 };
+    const admitted = (cores: number): PolicyDecision => ({
+      admit: 'a',
+      braked: [],
+      reasons: { b: { kind: 'ahead', units: 1 } },
+      recheckInMs: 5000,
+      cores
+    });
+
+    it('waits for the first measurement, and not on purpose', () => {
+      const d = decide(emptyInput(null, 12));
+      expect(d).toEqual({
+        admit: null,
+        braked: [],
+        reasons: { a: { kind: 'settling', ms: 500 }, b },
+        recheckInMs: 500
+      });
+      expect(d.deliberate).not.toBe(true);
+    });
+
+    it('waits for the first measurement however long it was wanted', () => {
+      expect(decide(emptyInput(null, 12, 300_000)).admit).toBeNull();
+    });
+
+    it('admits a unit that needs the whole budget beside a little outside work', () => {
+      expect(decide(emptyInput(1, 12))).toEqual(admitted(11));
+    });
+
+    it('admits a small unit beside much outside work', () => {
+      expect(decide(emptyInput(7, 2))).toEqual(admitted(5));
+    });
+
+    it('waits on purpose with less than half the budget free', () => {
+      expect(decide(emptyInput(7, 12))).toEqual({
+        admit: null,
+        braked: [],
+        reasons: { a: { kind: 'no-cores', neededCores: 6, freeCores: 5 }, b },
+        recheckInMs: 2000,
+        deliberate: true
+      });
+    });
+
+    it('admits with exactly half the budget free', () => {
+      expect(decide(emptyInput(6, 12))).toEqual(admitted(6));
+    });
+
+    it('starts anyway once its request has waited busyWaitMs, and not before', () => {
+      const waited = (busyWaitedMs: number): PolicyInput => {
+        const i = emptyInput(7, 12, 900_000);
+        const [a, ...rest] = i.waiting as [WaitingUnit, ...WaitingUnit[]];
+        return { ...i, waiting: [{ ...a, busyWaitedMs }, ...rest] };
+      };
+      expect(decide(waited(299_999)).admit).toBeNull();
+      expect(decide(waited(300_000))).toEqual(admitted(6));
+    });
+
+    it('counts from when it was wanted for an old log', () => {
+      expect(decide(emptyInput(7, 12, 299_999)).admit).toBeNull();
+      expect(decide(emptyInput(7, 12, 300_000))).toEqual(admitted(6));
+    });
+
+    it('gives a unit that waited in vain what it waited for, not the little that is free', () => {
+      expect(decide(emptyInput(15, 12, 300_000))).toEqual(admitted(6));
+      expect(decide(emptyInput(15, 3, 300_000))).toEqual(admitted(3));
+    });
+
+    it('gives at least one core', () => {
+      expect(decide(emptyInput(15, 0.4, 300_000))).toEqual(admitted(1));
+    });
+
+    it('never gives free cores below 0 in a reason', () => {
+      expect(decide(emptyInput(15, 12)).reasons.a).toEqual({
+        kind: 'no-cores',
+        neededCores: 6,
+        freeCores: 0
+      });
+    });
+
+    it('counts no outside work for an old log', () => {
+      expect(decide(emptyInput(undefined, 12))).toEqual(admitted(12));
+    });
+
+    it('never allows more cores than the machine has', () => {
+      expect(decide({ ...emptyInput(0, 12), params: { cpuFraction: 2 } }).cores).toBe(15);
+    });
+
+    it('does not lose a core to rounding', () => {
+      // 100 x 0.57 is 56.99999999999999 in floating point.
+      const i = { ...emptyInput(0, 57), machine: { ...machine, cores: 100 } };
+      expect(decide({ ...i, params: { cpuFraction: 0.57 } }).cores).toBe(57);
+    });
+  });
+
+  describe('the CPU budget, beside other units', () => {
+    const decide = (i: PolicyInput): PolicyDecision => fitFifo.decide(i);
+
+    it('admits a head that fits the room exactly', () => {
+      expect(decide(besideInput(cpuEst(5)))).toEqual({
+        admit: 'a',
+        braked: [],
+        reasons: {},
+        recheckInMs: 5000,
+        cores: 5
+      });
+    });
+
+    it('refuses a head that needs more, and not as a deliberate wait', () => {
+      expect(decide(besideInput(cpuEst(6)))).toEqual({
+        admit: null,
+        braked: [],
+        reasons: { a: { kind: 'no-cores', neededCores: 6, freeCores: 5 } },
+        recheckInMs: 5000
+      });
+    });
+
+    it('a head with no estimate needs unknownCores', () => {
+      expect(decide(besideInput(null)).admit).toBe('a');
+      expect(decide({ ...besideInput(null), params: { unknownCores: 6 } }).reasons.a).toEqual({
+        kind: 'no-cores',
+        neededCores: 6,
+        freeCores: 5
+      });
+    });
+
+    it('an estimate with no peakCores needs unknownCores', () => {
+      expect(decide({ ...besideInput({ ...cpuEst(1), peakCores: null }) }).admit).toBe('a');
+      expect(
+        decide(besideInput({ ...cpuEst(1), peakCores: null }, { outsideCores: 3 })).reasons.a
+      ).toEqual({ kind: 'no-cores', neededCores: 4, freeCores: 3 });
+    });
+
+    it('charges a running unit its live cores when they are above its estimate', () => {
+      expect(decide(besideInput(cpuEst(5), { liveCores: 9 })).reasons.a).toEqual({
+        kind: 'no-cores',
+        neededCores: 5,
+        freeCores: 2
+      });
+    });
+
+    it('a need above the budget counts as the budget', () => {
+      expect(decide(besideInput(cpuEst(40))).reasons.a).toEqual({
+        kind: 'no-cores',
+        neededCores: 12,
+        freeCores: 5
+      });
+      const wide = besideInput(cpuEst(1));
+      wide.running[0]!.estimate = { ...est(1 * GB, 60_000), peakCores: 40 };
+      expect(decide({ ...wide, outsideCores: 0 }).reasons.a).toEqual({
+        kind: 'no-cores',
+        neededCores: 1,
+        freeCores: 0
+      });
+      expect(decide({ ...wide, outsideCores: 2 }).reasons.a).toEqual({
+        kind: 'no-cores',
+        neededCores: 1,
+        freeCores: 0
+      });
+    });
+
+    it('counts unmeasured outside work as 0', () => {
+      expect(decide(besideInput(cpuEst(6), { outsideCores: null }))).toMatchObject({
+        admit: 'a',
+        cores: 6
+      });
+    });
+
+    it('names memory when neither memory nor cores fit', () => {
+      expect(decide(besideInput({ ...cpuEst(6), peakBytes: 90 * GB })).reasons.a).toEqual({
+        kind: 'no-room',
+        neededBytes: 90 * GB,
+        freeBytes: 59 * GB
+      });
+    });
+
+    it('backfill passes over a unit that fits memory and time but not cores', () => {
+      const d = decide(
+        besideInput(cpuEst(6), { behind: [waiting('b', cpuEst(5.5)), waiting('c', cpuEst(5))] })
+      );
+      expect(d).toEqual({
+        admit: 'c',
+        braked: [],
+        reasons: {
+          a: { kind: 'no-cores', neededCores: 6, freeCores: 5 },
+          b: { kind: 'ahead', units: 1 }
+        },
+        recheckInMs: 5000,
+        cores: 5
+      });
     });
   });
 

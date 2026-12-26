@@ -1,0 +1,217 @@
+<article>
+  <header>
+    <h1>CPU budget Implementation Plan</h1>
+    <p>The scheduler keeps the whole machine near 80% of its cores, and tells each unit how many it may use.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <dl>
+      <dt>Goal</dt><dd>Admission respects a CPU budget of 80% of the cores, counting work that runs outside chreode, and every granted unit learns its core allowance.</dd>
+      <dt>Architecture</dt><dd>The probe measures whole-machine CPU. The daemon turns it into "cores used outside our units" and records each unit's near-peak cores. The <code>fit-fifo</code> policy fits units by cores as well as memory and returns an allowance, which travels in the grant message to the unit's environment as <code>CHREODE_CORES</code>. A <code>workers(max)</code> helper reads it in test configs.</dd>
+      <dt>Tech Stack</dt><dd>TypeScript (ESM, Node 22.12+), Vitest, colocated <code>*.spec.ts</code>. No new dependency.</dd>
+      <dt>Spec</dt><dd>This document's <a href="#sec-design">Design</a> section; the owner approved the four changes in conversation on 2026-12-25. Background: <code>docs/scheduler.md</code>.</dd>
+    </dl>
+  </section>
+
+  <section id="sec-design">
+    <h2>Design</h2>
+    <section id="sec-evidence">
+      <h3>Evidence</h3>
+      <p>From one 15-core, 24 GB machine's log, 23 to 26 December 2026: a pipeline test step alone used 6 cores at the median and over 12 for about a tenth of its samples. The load average reached 60 to 90 while the scheduler's units used a few cores, because other work ran outside the queue. History already estimates <code>cpuCores</code>, but no policy reads it, and it is a mean of the last sample's CPU time, so it reads low.</p>
+    </section>
+    <section id="sec-rules">
+      <h3>Rules</h3>
+      <ul>
+        <li><strong>Budget</strong> = <code>cpuFraction</code> × cores.</li>
+        <li><strong>Outside cores</strong> = whole-machine busy cores less the live cores of our units, never below 0, averaged over the samples of the last 20 s (at most five).</li>
+        <li><strong>Outside cores on an empty machine</strong>: only readings taken while no unit was held count, and the newest must be at most 5 s old; otherwise the figure is not known yet. When the last held unit ends, the readings are dropped, the machine is read at once as a baseline, and a tick follows 500 ms later. A tick whose baseline is over 5 s old stores nothing and only sets the next one. While a unit waits and the figure is not known, ticks come every 500 ms. So a finished unit's CPU does not hold back the next step, and load that began in an idle gap is seen first.</li>
+        <li><strong>A unit needs</strong> <code>min(estimate.peakCores ?? unknownCores, budget)</code>. A running unit is charged the larger of that and its live cores.</li>
+        <li><strong>Room</strong> = budget − outside − the charges. Beside other units, a unit is admitted only when both memory and cores have room; the same holds for backfill.</li>
+        <li><strong>On an empty machine</strong> the head is admitted when room ≥ min(its need, half the budget). Otherwise it waits on purpose, then starts anyway once the units of its request have waited on purpose for <code>busyWaitMs</code> in all (<code>WaitingUnit.busyWaitedMs</code>; an old log has none, and then the time since it was wanted counts). Waiting behind other units does not count. Desktop apps always use some cores, so a unit that needs the whole budget must not wait for a perfectly quiet machine.</li>
+        <li><strong>Allowance</strong> = <code>max(1, floor(room))</code> at admission; on an empty machine room is taken as at least min(its need, half the budget), so a unit that starts after a wait in vain is not told to use one core. It is advice: nothing throttles a unit.</li>
+        <li><strong>Load brake</strong>: used only when whole-machine CPU cannot be measured. The one-minute load average stays high after work has ended.</li>
+      </ul>
+    </section>
+    <aside data-kind="decision"><strong>Decision</strong> New fields on logged and wire types are optional. Old log files must still load, report and replay, and an older client or scheduler must keep working with a newer one. <code>PROTOCOL</code> stays 1.</aside>
+    <aside data-kind="warning"><strong>Limit</strong> macOS has no CPU cap for a process group. A unit that ignores its allowance, or work started outside the queue after admission, can still pass the budget for a time.</aside>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global Constraints</h2>
+    <ul>
+      <li>New parameters and defaults: <code>cpuFraction</code> 0.8, <code>unknownCores</code> 4, <code>busyWaitMs</code> 300000.</li>
+      <li>New environment variable: <code>CHREODE_CORES</code>, a positive whole number.</li>
+      <li>Every field added to a contract type is optional (<code>?:</code>); absent means "not measured". <code>PROTOCOL</code> stays 1.</li>
+      <li>The scheduler never kills, slows or signals a running unit.</li>
+      <li>No new runtime dependency. The policy stays a pure function of its input.</li>
+      <li>Every test calls <code>expect</code>. No fixed waits, raised timeouts or retries in tests.</li>
+      <li>Conventional Commits. No attribution to Claude in commits, code or docs.</li>
+      <li>Run tests with <code>npm test -- &lt;files&gt;</code>; also run <code>npm run typecheck</code> and <code>npm run lint</code> before each commit. Everything in the foreground.</li>
+    </ul>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review Focus</h2>
+    <ul>
+      <li>Outside work that never ends: the head still starts once <code>busyWaitMs</code> has passed, and the 30 s stall rule does not start it earlier (Tasks 2 and 3).</li>
+      <li>A log written by 0.4.x, with none of the new fields: history loads and <code>replay</code> does not throw (Tasks 2 and 3).</li>
+      <li>A unit that has just ended must not count as outside work and hold back the next step of the same signoff (Task 2).</li>
+      <li>A worker process that ends between samples makes a tree's summed CPU time fall: the unit's cores still count the processes that remain, and its CPU is not taken for outside work (Task 2).</li>
+      <li><code>CHREODE_CORES</code> set to nonsense, or absent under an old scheduler: <code>workers(max)</code> still gives a whole number from 1 to <code>max</code> (Task 4).</li>
+    </ul>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Measure whole-machine CPU</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/scheduler/probe/busy.ts</code>, <code>src/scheduler/probe/busy.spec.ts</code></li>
+      <li>Modify: <code>src/scheduler/contract/probe.ts</code>, <code>src/scheduler/probe/{deps,darwin,darwin-machine,fallback}.ts</code> and their specs</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Produces: <code>MachineSample.busyCores?: number | null</code>; <code>ProbeDeps.os</code> gains <code>cpus(): { times: Record&lt;'user' | 'nice' | 'sys' | 'idle' | 'irq', number&gt; }[]</code>; <code>busyState(cpus: ProbeDeps['os']['cpus']): { read(): number | null }</code>.</li>
+    </ul>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write failing tests for <code>busyState</code>. It takes a first reading when created. <code>read()</code> compares with the last reading, replaces it, and returns <code>cores × busy ÷ total</code>, where busy is every time but idle.
+        <pre><code data-lang="ts">// two cores; between readings core 1 is busy 1500 of 2000 ms, core 2 busy 500 of 2000 ms
+expect(state.read()).toBe(1);
+// a reading equal to the last (no time passed): keeps the last rate, null when there is none
+// a total or busy time that fell: null, and the reading is replaced
+// cpus() gives [] or throws: null; the next good pair of readings gives a rate again</code></pre>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Run <code>npm test -- src/scheduler/probe/busy.spec.ts</code>; expect failure, no such module.</li>
+      <li id="t1-s3"><input type="checkbox"> Implement <code>busyState</code>. It never throws.</li>
+      <li id="t1-s4"><input type="checkbox"> Write failing tests that both <code>darwinProbe</code> and <code>fallbackProbe</code> give <code>busyCores</code> from <code>machine()</code>, one <code>busyState</code> per probe, created with the probe. Wire it in and make them pass.</li>
+      <li id="t1-s5"><input type="checkbox"> Run <code>npm test -- src/scheduler/probe</code>, typecheck and lint; commit <code>feat(scheduler): measure whole-machine CPU</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Attribute CPU to units and to outside work</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/scheduler/daemon/cpu.ts</code>, <code>src/scheduler/daemon/cpu.spec.ts</code></li>
+      <li>Modify: <code>src/scheduler/contract/{policy,history,log}.ts</code>, <code>src/scheduler/daemon/{state,core,sampling,grants,admission,testing}.ts</code>, <code>src/scheduler/log/history.ts</code>, and their specs</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>MachineSample.busyCores</code> (Task 1).</li>
+      <li>Produces: <code>RunningUnit.liveCores?: number | null</code>; <code>PolicyInput.outsideCores?: number | null</code>; <code>PolicyDecision.deliberate?: boolean</code>; <code>PolicyDecision.cores?: number | null</code> (used in Task 4); <code>UnitEstimate.peakCores?: number | null</code>; <code>peakCores?: number | null</code> on the <code>release</code> log record.</li>
+    </ul>
+    <p><code>outsideCores</code> has three meanings the policy relies on: a number is measured (0 when the machine sample is fresh but has no <code>busyCores</code>); <code>null</code> is not known yet; absent is an old log.</p>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Write failing tests, then implement in <code>cpu.ts</code>:
+        <pre><code data-lang="ts">/** The value at rank ceil(0.9 n) of the sorted rates; null for none. */
+export function nearPeak(rates: readonly number[]): number | null;
+export const OUTSIDE_WINDOW_MS = 20_000;
+export const OUTSIDE_SAMPLES = 5;
+/** Mean of the newest OUTSIDE_SAMPLES readings no older than OUTSIDE_WINDOW_MS; null for none. */
+export function outsideCores(readings: readonly { at: number; cores: number }[], now: number): number | null;
+
+expect(nearPeak([1, 2, 3, 4, 5, 6, 7, 8, 9, 100])).toBe(9);</code></pre>
+      </li>
+      <li id="t2-s2"><input type="checkbox"> In <code>sampling.spec.ts</code>, write failing tests, then implement: the probe works out <code>TreeSample.cores?: number | null</code> per process: the sum, over the processes now in the tree, of each one's CPU time since the last sample (all of it for a process not seen then), divided by the time between. A tree's first sample gives null. Summed live CPU time is not used, because it falls whenever a worker process ends. Each non-null <code>cores</code> is a rate of its grant and becomes its live cores. The <code>release</code> record carries <code>peakCores: nearPeak(rates)</code>.</li>
+      <li id="t2-s3"><input type="checkbox"> Write failing tests, then implement the outside readings. A tick stores <code>max(0, busyCores − sum of live cores)</code> with its time. It stores nothing when a grant ended since the last tick, or when a held grant has no live cores yet. When <code>busyCores</code> is null or absent it stores 0. Keep only the newest five.
+        <pre><code data-lang="ts">// one unit at 3 cores, machine busy 10: the policy sees outsideCores 7 and liveCores 3
+// the unit ends; the next tick reports busy 10: outsideCores is still 7, from before
+// no tick yet: outsideCores is null</code></pre>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> Write failing tests, then implement a fast first tick: <code>armTick</code> waits <code>FIRST_TICK_MS = 500</code> instead of <code>HOLDER_CHECK_MS</code> when there is no machine sample or the last is older than <code>OUTSIDE_WINDOW_MS</code>. Update the existing timer tests that assumed the first tick at 2000 ms.</li>
+      <li id="t2-s5"><input type="checkbox"> In <code>admission.spec.ts</code>, write failing tests, then implement: <code>running[].liveCores</code> and <code>outsideCores</code> reach the policy, and a decision with <code>deliberate: true</code> resets the stall clock, so <code>STALL_MS</code> forces nothing while the policy waits on purpose. A decision without it is forced after 30 s as before.</li>
+      <li id="t2-s6"><input type="checkbox"> In <code>history.spec.ts</code>, write failing tests, then implement <code>estimate.peakCores</code>: the median over the window of each release's <code>peakCores</code>. A release with none counts as 1 when it ran under <code>SHORT_UNIT_MS</code>, and is left out otherwise. Null when nothing is left. A 0.4.x release record without the field still loads and still gives <code>peakBytes</code>.</li>
+      <li id="t2-s7"><input type="checkbox"> Run <code>npm test -- src/scheduler</code>, typecheck and lint; commit <code>feat(scheduler): attribute CPU to units and outside work</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Fit units by cores</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Modify: <code>src/scheduler/policy/{params,brakes,fit-fifo}.ts</code>, <code>src/scheduler/contract/{protocol,wait}.ts</code>, their specs, <code>src/scheduler/log/replay.spec.ts</code>, <code>test/integration/scheduler.spec.ts</code></li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: every field Task 2 produces.</li>
+      <li>Produces: <code>WaitReason</code> member <code>{ kind: 'no-cores'; neededCores: number; freeCores: number }</code>; <code>decide</code> sets <code>cores</code> whenever it admits.</li>
+    </ul>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Write failing tests for the parameters and the wait text, then implement.
+        <pre><code data-lang="ts">expect(describeWait({ kind: 'no-cores', neededCores: 8, freeCores: 3.24 })).toBe(
+  'waiting for CPU: needs 8.0 cores, 3.2 free'
+);</code></pre>
+      </li>
+      <li id="t3-s2"><input type="checkbox"> Write failing tests for <code>fitFifo</code> with 15 cores (budget 12). Set <code>policyVersion</code>'s source, <code>version</code>, to 2.
+        <pre><code data-lang="ts">// EMPTY MACHINE
+// outsideCores null            -> admit null, reason { kind: 'settling', ms: 500 }, recheckInMs 500, not deliberate
+// outside 1, peakCores 12      -> admitted, cores 11
+// outside 7, peakCores 2       -> admitted, cores 5
+// outside 7, peakCores 12      -> admit null, deliberate true, recheckInMs 2000,
+//                                 reason { kind: 'no-cores', neededCores: 6, freeCores: 5 }
+// the same, its request waited busyWaitMs -> admitted, cores 6
+// outside 15, its request waited busyWaitMs -> admitted, cores 6
+// outsideCores absent (old log) -> admitted, cores 12
+// BESIDE ONE UNIT (peakCores 6, live 4, outside 1; room 5)
+// head peakCores 5             -> admitted, cores 5
+// head peakCores 6             -> refused, { kind: 'no-cores', neededCores: 6, freeCores: 5 }
+// head with no estimate        -> needs unknownCores 4: admitted
+// the running unit live at 9   -> room 2, head peakCores 5 refused
+// outsideCores null            -> counts as 0
+// neither memory nor cores fit -> the reason is no-room
+// backfill: a later unit that fits memory and time but not cores is passed over
+// LOAD BRAKE
+// loadAvg1 100, busyCores 3    -> no 'load' signal
+// loadAvg1 100, busyCores null or absent -> 'load' signal as before</code></pre>
+      </li>
+      <li id="t3-s3"><input type="checkbox"> Implement. Free cores in a reason are never below 0. On an empty machine the other waiting units keep the reason <code>ahead</code>.</li>
+      <li id="t3-s4"><input type="checkbox"> In <code>replay.spec.ts</code>, test that a 0.4.x decision record (no new fields) replays under version 2 without throwing.</li>
+      <li id="t3-s5"><input type="checkbox"> The integration sandbox's <code>policy.json</code> gains <code>"busyWaitMs": 0</code>, so a busy host does not hold the tests; give the signoff integration sandbox the same if it starts a real scheduler. Run <code>npm test</code>, typecheck and lint; commit <code>feat(scheduler): fit units to a CPU budget</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Give each unit its allowance</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Create: <code>src/gate/workers.ts</code>, <code>src/gate/workers.spec.ts</code></li>
+      <li>Modify: <code>src/scheduler/contract/{env,protocol,log}.ts</code>, <code>src/scheduler/daemon/{grants,admission}.ts</code>, <code>src/scheduler/client/{scheduled,serial,spawn}.ts</code>, <code>src/gate/{protocol,helper-run,run,index}.ts</code>, <code>vitest.config.ts</code>, and the specs</li>
+    </ul>
+    <p><strong>Interfaces</strong></p>
+    <ul>
+      <li>Consumes: <code>PolicyDecision.cores</code>.</li>
+      <li>Produces: <code>ENV.cores = 'CHREODE_CORES'</code>; <code>cores?: number</code> on the <code>grant</code> message, the <code>grant</code> log record and <code>GateGrant</code>; exported from <code>@mindlace/chreode/gate</code>: <code>workers(max: number): number</code>.</li>
+    </ul>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> Write failing daemon tests, then implement: a policy grant carries the decision's <code>cores</code> in the message and the log record. A rerun, a forced grant, or a decision with none leaves the field out.</li>
+      <li id="t4-s2"><input type="checkbox"> Write failing client tests, then implement. A scheduled grant's <code>env</code> has <code>CHREODE_CORES</code> as a string only when the message has <code>cores</code>. A serial session's grant has <code>max(1, floor(0.8 × os.availableParallelism()))</code>. An inherited session adds nothing. The detached scheduler's environment drops the variable, beside the grant's others.</li>
+      <li id="t4-s3"><input type="checkbox"> Write failing gate tests, then implement: the helper prints <code>cores</code> when it has it, and <code>runGate</code> sets the variable. A grant line without <code>cores</code> is still a grant, and removes any stale <code>CHREODE_CORES</code>.</li>
+      <li id="t4-s4"><input type="checkbox"> Write failing tests for <code>workers</code>, then implement as <code>workersFrom(max, env, available)</code> with <code>workers</code> passing the process's own.
+        <pre><code data-lang="ts">expect(workersFrom(8, { CHREODE_CORES: '5' }, 15)).toBe(5);
+expect(workersFrom(4, { CHREODE_CORES: '5' }, 15)).toBe(4);
+expect(workersFrom(20, {}, 15)).toBe(12);           // 80% of the machine
+for (const bad of ['', '0', '-3', '2.5', 'x']) expect(workersFrom(20, { CHREODE_CORES: bad }, 15)).toBe(12);
+expect(workersFrom(0, {}, 1)).toBe(1);</code></pre>
+      </li>
+      <li id="t4-s5"><input type="checkbox"> In <code>vitest.config.ts</code>, take <code>workers</code> from the same built import, after <code>gate()</code>, and set <code>maxWorkers: workers(12)</code> when the build exists. Run <code>npm test</code>, typecheck and lint; commit <code>feat: tell each unit how many cores it may use</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Report and document</h2>
+    <p><strong>Files</strong></p>
+    <ul>
+      <li>Modify: <code>src/scheduler/log/report.ts</code>, <code>src/scheduler/log/report.spec.ts</code>, <code>docs/scheduler.md</code></li>
+    </ul>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Write failing tests, then implement in <code>Report</code>: <code>busyCores: { median: number; p95: number; overShare: number } | null</code> over every sample with a <code>busyCores</code> number, where <code>overShare</code> is the share above 80% of the cores named by the latest <code>scheduler-start</code> before the sample; and <code>peakCores: number | null</code> on each <code>byLabel</code> row, the median of its releases'. Text lines:
+        <pre><code data-lang="text">machine cores median 5.2, p95 11.8, over 80% in 3% of samples
+  repo label: 4 runs, median 12 s, peak 300 MiB, 6.1 cores</code></pre>
+        With nothing measured, the first line reads <code>machine cores n/a</code> and the row ends <code>n/a cores</code>.
+      </li>
+      <li id="t5-s2"><input type="checkbox"> Update <code>docs/scheduler.md</code>: "What it does" (CPU budget, outside work, the bounded wait on an empty machine), the tuning table (three new parameters; the load brake's new condition), "Setting up a repo" (<code>workers(max)</code> in vitest's <code>maxWorkers</code> and Playwright's <code>workers</code>, after <code>gate()</code>; the allowance is advice), <code>scheduler report</code>'s new figures, and "A stuck queue" (the wait of up to <code>busyWaitMs</code>). Correct every sentence the new behaviour makes false, such as the first unit starting at once whatever the machine shows.</li>
+      <li id="t5-s3"><input type="checkbox"> Run <code>npm test</code>, typecheck and lint; commit <code>feat(scheduler): report CPU use, and document the budget</code>.</li>
+    </ol>
+  </section>
+</article>

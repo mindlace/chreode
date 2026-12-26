@@ -1,4 +1,5 @@
 import type { LogRecord, UnitOutcome } from '../contract/index.js';
+import { nearPeak } from './cpu.js';
 import { telemetryPath, type CoreCtx, type GrantEntry, type RequestEntry } from './state.js';
 
 /**
@@ -38,7 +39,8 @@ export function endGrant(
     coRanWith: [...grant.overlapped.values()],
     peakFootprintBytes: grant.peakFootprintBytes,
     peakRssBytes: grant.peakRssBytes,
-    cpuMs: grant.cpuMs
+    cpuMs: grant.cpuMs,
+    peakCores: nearPeak(grant.coreRates)
   };
   try {
     deps.log.append(release);
@@ -53,6 +55,13 @@ export function endGrant(
   }
 
   state.grants.delete(grant.grantId);
+  state.grantsEnded += 1;
+  if (state.grants.size === 0) {
+    // A process that ended unseen left its CPU in these readings as outside work.
+    state.outside = [];
+    state.emptied = true;
+    state.emptiedAt = deps.now();
+  }
   grant.request.grantId = null;
   if (grant.unitIndex === grant.request.spec.units.length - 1) {
     grant.request.lastUnitReleased = true;
@@ -60,8 +69,11 @@ export function endGrant(
   return { coRan };
 }
 
-/** Grants the request's pending want. The caller has checked that the request has one. */
-export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
+/**
+ * Grants the request's pending want, with the policy's allowance when it gave one. The caller
+ * has checked that the request has a want.
+ */
+export function makeGrant(ctx: CoreCtx, request: RequestEntry, cores?: number): GrantEntry {
   const { state, deps } = ctx;
   const want = request.want;
   if (want === null) throw new Error('makeGrant needs a pending want');
@@ -70,6 +82,7 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
   const unit = request.spec.units[want.unitIndex];
   if (unit === undefined) throw new Error(`unit ${want.unitIndex} is outside the request`);
   const held = [...state.grants.values()];
+  const allowance = cores === undefined ? {} : { cores };
 
   const record = {
     v: 1,
@@ -83,7 +96,8 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     unit,
     origin: request.spec.origin,
     waitMs: now - want.wantedAt,
-    alongside: held.map((g) => g.grantId)
+    alongside: held.map((g) => g.grantId),
+    ...allowance
   } as const;
 
   const grant: GrantEntry = {
@@ -102,6 +116,8 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     peakFootprintBytes: null,
     peakRssBytes: null,
     cpuMs: null,
+    coreRates: [],
+    liveCores: null,
     overlapped: new Map(),
     record
   };
@@ -122,7 +138,8 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     requestId: request.spec.requestId,
     unitIndex: want.unitIndex,
     attempt: want.attempt,
-    telemetryPath: telemetryPath(deps.paths, grantId)
+    telemetryPath: telemetryPath(deps.paths, grantId),
+    ...allowance
   });
   return grant;
 }
