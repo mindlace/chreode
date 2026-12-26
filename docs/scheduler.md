@@ -249,7 +249,7 @@ machine cores median 5.2, p95 11.8, over 80% in 3% of samples
   repo label: 4 runs, median 12 s, peak 300 MiB, 6.1 cores
 ```
 
-A figure with nothing measured, as from a log written by chreode 0.4.x, prints as `n/a`. The 80% here is fixed and does not follow `cpuFraction`. A sample whose scheduler started before the period does not count as over 80%, because the report does not know how many cores there were. `scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
+A figure with nothing measured, as from a log written by chreode 0.4.x, prints as `n/a`. The 80% here is fixed and does not follow `cpuFraction`. The report takes the machine's core count from the latest record before a sample that names it (a scheduler start or a decision), or else from the first one after it; when no record in the period names it, the share prints as `n/a`. `scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
 
 ## Where things live
 

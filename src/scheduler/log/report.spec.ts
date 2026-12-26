@@ -394,9 +394,27 @@ describe('buildReport', () => {
       expect(r.busyCores?.overShare).toBe(0.5);
     });
 
-    it('counts a sample with no start before it as not over', () => {
-      const r = buildReport([sample(0, 50), start(1, 10), sample(2, 9)]);
-      expect(r.busyCores?.overShare).toBe(0.5);
+    const decisionOn = (at: number, cores: number): LogRecord => ({
+      v: 1,
+      at,
+      type: 'decision',
+      input: { machine: { platform: 'darwin', cores, totalMemBytes: 0 } } as never,
+      decision: { admit: null, braked: [], reasons: {}, recheckInMs: 0 }
+    });
+
+    it('takes the cores of a later decision for a period that starts mid-scheduler', () => {
+      const r = buildReport([sample(0, 9), sample(1, 8), decisionOn(2, 10), sample(3, 7)]);
+      expect(r.busyCores?.overShare).toBe(1 / 3);
+    });
+
+    it('takes the latest decision before a sample, not the first one after it', () => {
+      const r = buildReport([decisionOn(0, 10), sample(1, 9), decisionOn(2, 20)]);
+      expect(r.busyCores?.overShare).toBe(1);
+    });
+
+    it('has a null share when the period names no core count', () => {
+      const r = buildReport([sample(0, 50), sample(1, 9)]);
+      expect(r.busyCores).toEqual({ median: 29.5, p95: 50, overShare: null });
     });
 
     it('leaves out samples with no measure, and is null with none', () => {
@@ -517,6 +535,16 @@ describe('formatReport', () => {
         '  o/r unit: 120 runs, median 42 s, peak 812 MiB, 6.1 cores',
         '  o/r e2e: 40 runs, median 310 s, peak n/a, n/a cores'
       ].join('\n')
+    );
+  });
+
+  it('prints n/a for a share with no core count', () => {
+    const text = formatReport({
+      ...SAMPLE,
+      busyCores: { median: 5.2, p95: 11.8, overShare: null }
+    });
+    expect(text.split('\n')).toContain(
+      'machine cores median 5.2, p95 11.8, over 80% in n/a of samples'
     );
   });
 

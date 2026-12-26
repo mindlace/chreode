@@ -18,7 +18,7 @@ export interface Report {
   abandoned: number;
   brakedMs: Record<string, number>;
   /** Whole-machine busy cores over every sample that measured them; null with none. */
-  busyCores: { median: number; p95: number; overShare: number } | null;
+  busyCores: { median: number; p95: number; overShare: number | null } | null;
   byLabel: {
     repo: string;
     label: string;
@@ -53,14 +53,14 @@ function unionMs(intervals: [number, number][]): number {
   return current === null ? total : total + current[1] - current[0];
 }
 
-/** Null for no values. `over` counts the values above the line. */
-function summariseBusy(values: readonly number[], over: number): Report['busyCores'] {
+/** Null for no values. `over` counts the values above the line; null if there is no line. */
+function summariseBusy(values: readonly number[], over: number | null): Report['busyCores'] {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return {
     median: median(sorted)!,
     p95: sorted[Math.ceil((95 * sorted.length) / 100) - 1]!,
-    overShare: over / sorted.length
+    overShare: over === null ? null : over / sorted.length
   };
 }
 
@@ -90,8 +90,19 @@ export function buildReport(records: Iterable<LogRecord>): Report {
   let abandoned = 0;
   const busy: number[] = [];
   let busyOver = 0;
-  // Named by the latest scheduler-start; null before the first one.
+  // The machine's cores, as the latest record that names them does; null before the first one.
   let cores: number | null = null;
+  // Samples seen before any record named the cores; they take the first count that follows.
+  let uncounted: number[] = [];
+  const countOver = (values: readonly number[], of: number): void => {
+    busyOver += values.filter((v) => v > BUSY_SHARE * of).length;
+  };
+  const nameCores = (named: unknown): void => {
+    if (typeof named !== 'number') return;
+    cores = named;
+    countOver(uncounted, named);
+    uncounted = [];
+  };
   // The open braked interval: the decision that began it and the signals it names.
   let brakedOpen: { at: number; names: string[] } | null = null;
   // A decision, a scheduler-stop, a scheduler-start or the last record ends the open interval.
@@ -132,7 +143,7 @@ export function buildReport(records: Iterable<LogRecord>): Report {
       // counts the unit (above) but adds no interval.
       case 'scheduler-stop':
       case 'scheduler-start':
-        if (r.type === 'scheduler-start') cores = r.machine.cores;
+        if (r.type === 'scheduler-start') nameCores(r.machine.cores);
         // A stop or start also ends a braked interval.
         closeBraked(r.at);
         for (const began of open.values()) intervals.push([began, r.at]);
@@ -142,7 +153,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         const value = r.sample.busyCores;
         if (typeof value !== 'number') break;
         busy.push(value);
-        if (cores !== null && value > BUSY_SHARE * cores) busyOver++;
+        if (cores === null) uncounted.push(value);
+        else countOver([value], cores);
         break;
       }
       case 'telemetry':
@@ -152,6 +164,7 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         forced++;
         break;
       case 'decision':
+        nameCores(r.input?.machine?.cores);
         closeBraked(r.at);
         if (r.decision.braked.length > 0) brakedOpen = { at: r.at, names: r.decision.braked };
         break;
@@ -215,7 +228,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
     forced,
     abandoned,
     brakedMs,
-    busyCores: summariseBusy(busy, busyOver),
+    // With no count named, every sample is still uncounted.
+    busyCores: summariseBusy(busy, cores === null ? null : busyOver),
     byLabel
   };
 }
@@ -226,10 +240,12 @@ const seconds = (ms: number | null): string => (ms === null ? 'n/a' : `${Math.ro
 const mib = (bytes: number | null): string =>
   bytes === null ? 'n/a' : `${Math.round(bytes / MIB)} MiB`;
 
+const percent = (share: number | null): string =>
+  share === null ? 'n/a' : `${Math.round(share * 100)}%`;
 const busyLine = (busy: Report['busyCores']): string =>
   busy === null
     ? 'machine cores n/a'
-    : `machine cores median ${busy.median.toFixed(1)}, p95 ${busy.p95.toFixed(1)}, over 80% in ${Math.round(busy.overShare * 100)}% of samples`;
+    : `machine cores median ${busy.median.toFixed(1)}, p95 ${busy.p95.toFixed(1)}, over 80% in ${percent(busy.overShare)} of samples`;
 
 export function formatReport(report: Report): string {
   const lines = [
