@@ -10,7 +10,8 @@ describe('contract constants', () => {
       schedulerDir: 'CHREODE_SCHEDULER_DIR',
       lockPath: 'CHREODE_LOCK_PATH',
       noScheduler: 'CHREODE_NO_SCHEDULER',
-      job: 'CHREODE_JOB'
+      job: 'CHREODE_JOB',
+      cores: 'CHREODE_CORES'
     });
     expect(contract.RERUN_DRAIN_MS).toBe(600_000);
     expect(contract.IDLE_EXIT_MS).toBe(60_000);

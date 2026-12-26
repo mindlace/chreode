@@ -603,6 +603,10 @@ describe('fitFifo', () => {
       expect(decide(emptyInput(undefined, 12))).toEqual(admitted(12));
     });
 
+    it('never allows more cores than the machine has', () => {
+      expect(decide({ ...emptyInput(0, 12), params: { cpuFraction: 2 } }).cores).toBe(15);
+    });
+
     it('does not lose a core to rounding', () => {
       // 100 x 0.57 is 56.99999999999999 in floating point.
       const i = { ...emptyInput(0, 57), machine: { ...machine, cores: 100 } };

@@ -105,6 +105,14 @@ describe('runHelper', () => {
     expect(sched.last().closedByClient).toBe(true);
   });
 
+  it('prints the cores when the grant has them', async () => {
+    const running = runHelper(request, deps);
+    await flush();
+    sched.last().send({ ...grant, cores: 5 });
+    expect(await running).toBe(0);
+    expect(out).toEqual(['{"grantId":"g1","telemetryPath":"/tmp/s/telemetry/g1.jsonl","cores":5}']);
+  });
+
   it('writes each new wait sentence to stderr', async () => {
     const running = runHelper(request, deps);
     await flush();

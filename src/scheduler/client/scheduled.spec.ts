@@ -86,6 +86,18 @@ describe('scheduled session', () => {
     });
   });
 
+  it('puts the cores of the grant in the environment', async () => {
+    const { session, conn } = await open();
+    const acquiring = session.acquire(0);
+    await flush();
+    conn.send(grantFor(0, { cores: 5 }));
+    expect((await acquiring).env).toEqual({
+      CHREODE_GRANT: 'g1',
+      CHREODE_TELEMETRY: '/tmp/s/telemetry/g1.jsonl',
+      CHREODE_CORES: '5'
+    });
+  });
+
   it('passes attempt and exclusive through', async () => {
     const { session, conn } = await open();
     const acquiring = session.acquire(1, { attempt: 2, exclusive: true });

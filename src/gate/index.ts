@@ -4,6 +4,7 @@ import type { GateOptions } from '../scheduler/contract/env.js';
 import { runGate } from './run.js';
 
 export type { GateOptions };
+export { workers } from './workers.js';
 
 export function gate(options: GateOptions): void {
   runGate(options, {

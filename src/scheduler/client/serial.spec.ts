@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import type { Release } from '../../lock/machine-lock.js';
 import type { UnitOutcome } from '../contract/protocol.js';
@@ -22,7 +23,10 @@ describe('serialSession', () => {
     await session.acquire(1);
     expect(deps.locks).toEqual([{ path: '/tmp/s/leader.lock', acquired: 1, released: 0 }]);
     expect(grant.id).toBe('serial');
-    expect(grant.env).toEqual({ CHREODE_GRANT: 'serial' });
+    expect(grant.env).toEqual({
+      CHREODE_GRANT: 'serial',
+      CHREODE_CORES: String(Math.max(1, Math.floor(0.8 * availableParallelism())))
+    });
     grant.started(1, 1);
     expect(await grant.release(outcome)).toEqual({ coRan: false });
   });

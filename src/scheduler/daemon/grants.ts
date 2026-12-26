@@ -63,8 +63,11 @@ export function endGrant(
   return { coRan };
 }
 
-/** Grants the request's pending want. The caller has checked that the request has one. */
-export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
+/**
+ * Grants the request's pending want, with the policy's allowance when it gave one. The caller
+ * has checked that the request has a want.
+ */
+export function makeGrant(ctx: CoreCtx, request: RequestEntry, cores?: number): GrantEntry {
   const { state, deps } = ctx;
   const want = request.want;
   if (want === null) throw new Error('makeGrant needs a pending want');
@@ -73,6 +76,7 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
   const unit = request.spec.units[want.unitIndex];
   if (unit === undefined) throw new Error(`unit ${want.unitIndex} is outside the request`);
   const held = [...state.grants.values()];
+  const allowance = cores === undefined ? {} : { cores };
 
   const record = {
     v: 1,
@@ -86,7 +90,8 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     unit,
     origin: request.spec.origin,
     waitMs: now - want.wantedAt,
-    alongside: held.map((g) => g.grantId)
+    alongside: held.map((g) => g.grantId),
+    ...allowance
   } as const;
 
   const grant: GrantEntry = {
@@ -127,7 +132,8 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry): GrantEntry {
     requestId: request.spec.requestId,
     unitIndex: want.unitIndex,
     attempt: want.attempt,
-    telemetryPath: telemetryPath(deps.paths, grantId)
+    telemetryPath: telemetryPath(deps.paths, grantId),
+    ...allowance
   });
   return grant;
 }

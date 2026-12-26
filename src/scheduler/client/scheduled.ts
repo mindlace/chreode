@@ -295,7 +295,11 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
     let released = false;
     return {
       id: grantId,
-      env: { [ENV.grant]: grantId, [ENV.telemetry]: message.telemetryPath },
+      env: {
+        [ENV.grant]: grantId,
+        [ENV.telemetry]: message.telemetryPath,
+        ...(message.cores === undefined ? {} : { [ENV.cores]: String(message.cores) })
+      },
       started(rootPid, pgid) {
         if (closed || !from.open) return;
         transmit(from, { type: 'started', grantId, rootPid, pgid });

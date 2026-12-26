@@ -25,9 +25,12 @@ function parseGrant(stdout: string): GateGrant | null {
   try {
     const value: unknown = JSON.parse(last);
     if (typeof value !== 'object' || value === null) return null;
-    const { grantId, telemetryPath } = value as Record<string, unknown>;
+    const { grantId, telemetryPath, cores } = value as Record<string, unknown>;
     if (typeof grantId !== 'string' || typeof telemetryPath !== 'string') return null;
-    return { grantId, telemetryPath };
+    if (typeof cores !== 'number' || !Number.isInteger(cores) || cores < 1) {
+      return { grantId, telemetryPath };
+    }
+    return { grantId, telemetryPath, cores };
   } catch {
     return null;
   }
@@ -55,6 +58,8 @@ export function runGate(options: GateOptions, deps: GateDeps): void {
     if (grant !== null) {
       deps.env[ENV.grant] = grant.grantId;
       deps.env[ENV.telemetry] = grant.telemetryPath;
+      if (grant.cores === undefined) delete deps.env[ENV.cores];
+      else deps.env[ENV.cores] = String(grant.cores);
       return;
     }
   }

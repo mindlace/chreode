@@ -538,3 +538,44 @@ describe('admission step', () => {
     expect(h.records('grant').map((g) => g.exclusive)).toEqual([true]);
   });
 });
+
+describe('the allowance', () => {
+  const grantOne = (cores: number | undefined, attempt = 1) => {
+    const h = harness({
+      policy: fakePolicy((i) => ({
+        admit: i.waiting[0]?.id ?? null,
+        ...(cores === undefined ? {} : { cores })
+      }))
+    });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0, { attempt });
+    return { message: a.grants()[0], record: h.records('grant')[0] };
+  };
+
+  it("carries the decision's cores in the grant message and the log record", () => {
+    const { message, record } = grantOne(5);
+    expect(message?.cores).toBe(5);
+    expect(record?.cores).toBe(5);
+  });
+
+  it.each([
+    ['the decision has none', undefined, 1],
+    ['the grant is a rerun', 5, 2]
+  ])('leaves cores out when %s', (_name, cores, attempt) => {
+    const { message, record } = grantOne(cores, attempt);
+    expect(message).not.toHaveProperty('cores');
+    expect(record).not.toHaveProperty('cores');
+  });
+
+  it('leaves cores out of a forced grant', async () => {
+    const h = harness({ policy: fakePolicy(() => ({ admit: null, cores: 5, recheckInMs: 500 })) });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0);
+    await h.advance(STALL_MS);
+    expect(h.records('forced')).toHaveLength(1);
+    expect(a.grants()[0]).not.toHaveProperty('cores');
+    expect(h.records('grant')[0]).not.toHaveProperty('cores');
+  });
+});

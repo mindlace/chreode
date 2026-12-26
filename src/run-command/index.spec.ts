@@ -172,6 +172,14 @@ describe('runCommand', () => {
     expect(t.session.started).toEqual([{ grantId: 'g1', rootPid: 4242, pgid: 4242 }]);
   });
 
+  it('does not pass on an allowance from before a grant that has none', async () => {
+    const t = setup({}, { env: { CHREODE_CORES: '12' } });
+    const done = runCommand(flags(), null, t.deps);
+    (await started(t)).emit('exit', 0, null);
+    await done;
+    expect(t.spawned[0].options.env).not.toHaveProperty('CHREODE_CORES');
+  });
+
   it('stays in the caller group inside a grant', async () => {
     const t = setup({}, { env: { CHREODE_GRANT: 'outer' } });
     const done = runCommand(flags(), null, t.deps);

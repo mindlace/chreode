@@ -29,6 +29,7 @@ export type LogRecord = { v: 1; at: number } & (
       origin: Origin;
       waitMs: number;
       alongside: string[];
+      cores?: number;
     }
   | { type: 'sample'; sample: MachineSample; trees: TreeSample[] }
   | {

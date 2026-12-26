@@ -18,8 +18,8 @@ const CORE_EPSILON = 1e-6;
 
 const coresFit = (needed: number, room: number): boolean => needed <= room + CORE_EPSILON;
 
-function allowance(room: number): number {
-  return Math.max(1, Math.floor(room + CORE_EPSILON));
+function allowance(room: number, cores: number): number {
+  return Math.max(1, Math.min(Math.floor(room + CORE_EPSILON), cores));
 }
 
 function liveBytes(unit: RunningUnit): number {
@@ -51,7 +51,7 @@ function decide(input: PolicyInput): PolicyDecision {
   ): PolicyDecision => ({ admit, braked, reasons, recheckInMs });
   const admission = (id: string, coreRoom: number): PolicyDecision => ({
     ...decision(id, RECHECK_MS),
-    cores: allowance(coreRoom)
+    cores: allowance(coreRoom, input.machine.cores)
   });
   // Every waiting unit other than the head and the admitted one is "ahead".
   const markAhead = (admitted: string | null): void => {

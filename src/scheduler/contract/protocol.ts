@@ -30,6 +30,8 @@ export type SchedulerMessage =
       unitIndex: number;
       attempt: number;
       telemetryPath: string;
+      /** The cores the unit may use; advice, which nothing enforces. */
+      cores?: number;
     }
   | { type: 'released'; grantId: string; coRan: boolean }
   | { type: 'status'; status: SchedulerStatus }

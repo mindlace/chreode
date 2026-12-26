@@ -188,7 +188,7 @@ export function admissionStep(ctx: CoreCtx): void {
     // Step 9: grant the named unit.
     const chosen = candidates.find((c) => c.id === decision?.admit);
     if (chosen !== undefined) {
-      makeGrant(ctx, chosen.request);
+      makeGrant(ctx, chosen.request, decision.cores ?? undefined);
       state.stallSince = null;
     }
 

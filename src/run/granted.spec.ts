@@ -69,6 +69,17 @@ describe('withGrant', () => {
     expect(h.session.closed).toBe(true);
   });
 
+  it('does not pass on an allowance from before a grant that has none', async () => {
+    const h = harness();
+    await withGrant(
+      { origin: 'signoff', unit: UNIT },
+      { CHREODE_CORES: '12' },
+      (run) => run('a'),
+      h.deps
+    );
+    expect(h.ran[0]?.env).toEqual(GRANT_ENV);
+  });
+
   it('holds the one grant across several commands', async () => {
     const h = harness();
     const result = await withGrant(

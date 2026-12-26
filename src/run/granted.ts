@@ -1,3 +1,4 @@
+import { underGrant } from '../scheduler/contract/env.js';
 import type { Grant, Origin, RequestSpec, Session, UnitSpec } from '../scheduler/contract/index.js';
 import type { runShell } from './exec.js';
 
@@ -46,7 +47,7 @@ export async function withGrant<T>(
       try {
         await deps.runShell(
           command,
-          { ...env, ...grant.env },
+          underGrant(env, grant.env),
           (pid) => grant.started(pid, ownGroup ? pid : null),
           undefined,
           ownGroup

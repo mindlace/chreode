@@ -45,6 +45,7 @@ export function startScheduler(
   delete childEnv[ENV.grant];
   delete childEnv[ENV.telemetry];
   delete childEnv[ENV.job];
+  delete childEnv[ENV.cores];
 
   real.mkdir(paths.dir);
   const fd = real.openAppend(paths.daemonLog);

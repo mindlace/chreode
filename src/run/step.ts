@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { AllowlistEntry } from '../config/types.js';
+import { underGrant } from '../scheduler/contract/env.js';
 import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { PlannedStep } from '../signoff/plan.js';
 import { forwardToGroup, type SignalSource } from './group.js';
@@ -139,7 +140,7 @@ export async function runStepAttempt(
   const startedAt = now();
   const r = await runImpl(step.command, step.timeoutMs, {
     captureStderr: step.policeStderr,
-    env: { ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1', ...env },
+    env: underGrant({ ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1' }, env),
     onSpawn
   });
   const durationMs = now() - startedAt;
