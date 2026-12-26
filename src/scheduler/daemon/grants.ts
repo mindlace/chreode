@@ -56,6 +56,11 @@ export function endGrant(
 
   state.grants.delete(grant.grantId);
   state.grantsEnded += 1;
+  if (state.grants.size === 0) {
+    // A process that ended unseen left its CPU in these readings as outside work.
+    state.outside = [];
+    state.emptied = true;
+  }
   grant.request.grantId = null;
   if (grant.unitIndex === grant.request.spec.units.length - 1) {
     grant.request.lastUnitReleased = true;

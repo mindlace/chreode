@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fakePolicy, fakeProbe } from '../contract/fakes.js';
+import { fakePolicy, fakeProbe, keyOf } from '../contract/fakes.js';
 import {
   STALL_MS,
   type MachineSample,
@@ -7,8 +7,10 @@ import {
   type Probe,
   type SchedulerMessage,
   type TreeRoot,
-  type TreeSample
+  type TreeSample,
+  type UnitEstimate
 } from '../contract/index.js';
+import { fitFifo } from '../policy/fit-fifo.js';
 import { fallbackProbe } from '../probe/fallback.js';
 import { OUTSIDE_WINDOW_MS } from './cpu.js';
 import { FIRST_TICK_MS } from './sampling.js';
@@ -144,9 +146,9 @@ describe('sampling', () => {
     expect(h.records('sample')).toHaveLength(2);
   });
 
-  it('asks for footprint on every fifth tick', async () => {
+  it('asks for footprint on every fifth tick of a held grant', async () => {
     const rec = recordingProbe();
-    const h = harness({ probe: rec.probe, policy: never });
+    const h = harness({ probe: rec.probe });
     const a = h.client();
     a.hello();
     a.want(a.enqueue(), 0);
@@ -286,11 +288,11 @@ describe('sampling', () => {
     a.hello();
     a.want(a.enqueue(), 0);
     const before = decided;
-    await h.advance(2000);
+    await h.advance(FIRST_TICK_MS);
     expect(h.errors).toHaveLength(1);
     expect(h.records('sample')).toHaveLength(0);
     expect(decided).toBeGreaterThan(before);
-    await h.advance(2000);
+    await h.advance(FIRST_TICK_MS);
     expect(h.errors).toHaveLength(1);
     expect(h.records('sample')).toHaveLength(1);
   });
@@ -568,11 +570,10 @@ describe('cpu', () => {
   it('does not take a unit that has just ended for outside work', async () => {
     const { h, world, inputs } = measured(10);
     const a = unit(h, 'g1');
-    world.cores = { g1: 3 };
+    unit(h, 'g2');
+    world.cores = { g1: 3, g2: 0 };
     await h.advance(FIRST_TICK_MS);
     a.end();
-    unit(h, 'g2');
-    world.cores = { g2: 0 };
     await h.advance(2000);
     expect(inputs.at(-1)?.outsideCores).toBe(7);
     await h.advance(2000);
@@ -636,7 +637,7 @@ describe('cpu', () => {
     await h.advance(FIRST_TICK_MS);
     expect(inputs.at(-1)?.outsideCores).toBe(10);
     a.end();
-    await h.advance(OUTSIDE_WINDOW_MS + 1);
+    await h.advance(FIRST_TICK_MS + OUTSIDE_WINDOW_MS + 1);
     unit(h, 'g2');
     expect(inputs.at(-1)?.outsideCores).toBeNull();
   });
@@ -659,17 +660,232 @@ describe('cpu', () => {
     const a = unit(h, 'g1');
     await h.advance(FIRST_TICK_MS);
     a.end();
-    // The timer set by the first tick runs out with nothing to do.
-    await h.advance(2000);
+    await h.advance(FIRST_TICK_MS);
+    expect(h.records('sample')).toHaveLength(2);
     const b = unit(h, 'g2');
     await h.advance(1999);
-    expect(h.records('sample')).toHaveLength(1);
-    await h.advance(1);
     expect(h.records('sample')).toHaveLength(2);
+    await h.advance(1);
+    expect(h.records('sample')).toHaveLength(3);
     b.end();
-    await h.advance(OUTSIDE_WINDOW_MS + 1);
+    await h.advance(FIRST_TICK_MS + OUTSIDE_WINDOW_MS + 1);
+    expect(h.records('sample')).toHaveLength(4);
     unit(h, 'g3');
     await h.advance(FIRST_TICK_MS);
-    expect(h.records('sample')).toHaveLength(3);
+    expect(h.records('sample')).toHaveLength(5);
+  });
+});
+
+describe('outside work on an empty machine', () => {
+  // The harness's machine has 8 cores, so the budget is 6.4.
+  const est = (peakCores: number): UnitEstimate => ({
+    durationMs: 60_000,
+    soloDurationMs: 60_000,
+    peakBytes: 1e9,
+    cpuCores: null,
+    peakCores,
+    samples: 3
+  });
+
+  /** A machine that uses `load` cores until told otherwise; ps sees only `seen` of a unit's. */
+  function loaded() {
+    const world = { load: 0, seen: 0 };
+    let used = 0;
+    let since = 1_000_000;
+    let last = { at: since, used };
+    const catchUp = (): void => {
+      used += world.load * (h.now() - since);
+      since = h.now();
+    };
+    let slow: Promise<void> | null = null;
+    const footprints: boolean[] = [];
+    const probe: Probe = {
+      machine: () => {
+        catchUp();
+        const ms = since - last.at;
+        const busyCores = ms > 0 ? (used - last.used) / ms : null;
+        last = { at: since, used };
+        return Promise.resolve({ ...machine(since), busyCores });
+      },
+      trees: async (roots, opts) => {
+        footprints.push(opts.footprint);
+        const found = roots.map((r) => ({
+          ...tree(1, null, null),
+          grantId: r.grantId,
+          cores: world.seen
+        }));
+        await slow;
+        return found;
+      }
+    };
+    const h: Harness = harness({
+      probe,
+      policy: fitFifo,
+      estimates: Object.fromEntries(
+        ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].map((l) => [
+          keyOf({ repo: 'r', label: l, variant: '' }),
+          est(6)
+        ])
+      )
+    });
+    const c = h.client();
+    c.hello();
+    const request = c.enqueue([{}, {}, {}, {}, {}, {}]);
+    return {
+      h,
+      c,
+      world,
+      footprints,
+      load: (cores: number): void => {
+        catchUp();
+        world.load = cores;
+      },
+      hold: (): (() => void) => {
+        let release: () => void = () => {};
+        slow = new Promise((resolve) => {
+          release = resolve;
+        });
+        return () => {
+          slow = null;
+          release();
+        };
+      },
+      want: (index: number): void => c.want(request, index),
+      start: (): void => {
+        c.send({ type: 'started', grantId: c.grants().at(-1)?.grantId, rootPid: 500, pgid: null });
+      },
+      end: (): void => {
+        c.send({
+          type: 'release',
+          grantId: c.grants().at(-1)?.grantId,
+          outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+        });
+      },
+      /** The time until the next grant, looked for every 10 ms. */
+      granted: async (): Promise<number> => {
+        const before = c.grants().length;
+        const from = h.now();
+        while (c.grants().length === before && h.now() - from < 20_000) await h.advance(10);
+        return h.now() - from;
+      }
+    };
+  }
+
+  it("counts a cold scheduler's first tick", async () => {
+    const m = loaded();
+    m.load(1);
+    m.want(0);
+    expect(await m.granted()).toBe(500);
+    expect(m.c.grants()[0]?.cores).toBe(5);
+  });
+
+  it('does not hold back the step after a unit whose workers ended unseen', async () => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    m.start();
+    m.load(8);
+    m.world.seen = 1;
+    await m.h.advance(20_000);
+    m.end();
+    m.load(1);
+    m.want(1);
+    expect(await m.granted()).toBe(500);
+    expect(m.c.grants()[1]?.cores).toBe(5);
+  });
+
+  it.each([3000, 57_000])('sees load that began %d ms into an idle gap', async (idle) => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    m.start();
+    await m.h.advance(4000);
+    m.end();
+    await m.h.advance(idle);
+    m.load(8);
+    await m.h.advance(3000);
+    m.want(1);
+    await m.h.advance(10_000);
+    expect(m.c.grants()).toHaveLength(1);
+    expect(m.c.sent.at(-1)).toMatchObject({ type: 'queued', reason: { kind: 'no-cores' } });
+    m.load(0);
+    await m.granted();
+    expect(m.c.grants()).toHaveLength(2);
+  });
+
+  it('costs a quiet machine 1 s after an idle gap', async () => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    m.end();
+    await m.h.advance(60_000);
+    m.want(1);
+    expect(await m.granted()).toBe(1000);
+  });
+
+  it('starts at once when a unit ended a few seconds ago', async () => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    m.end();
+    await m.h.advance(3000);
+    m.want(1);
+    expect(m.c.grants()).toHaveLength(2);
+  });
+
+  it('costs each of a row of short units half a second', async () => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    for (const index of [1, 2, 3, 4, 5]) {
+      m.start();
+      m.load(8);
+      await m.h.advance(index * 370);
+      m.load(1);
+      m.end();
+      m.want(index);
+      expect(await m.granted()).toBe(500);
+      expect(m.c.grants().at(-1)?.cores).toBe(5);
+    }
+  });
+
+  it('counts no reading that a unit ran in, when it ends while the probe answers', async () => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    m.start();
+    m.load(8);
+    await m.h.advance(1000);
+    const answer = m.hold();
+    const ticking = m.h.core.tick();
+    m.end();
+    m.load(1);
+    m.want(1);
+    answer();
+    await ticking;
+    expect(m.c.grants()).toHaveLength(1);
+    expect(await m.granted()).toBe(500);
+    expect(m.c.grants()[1]?.cores).toBe(5);
+  });
+
+  it('ticks once after the last unit, then rests', async () => {
+    const m = loaded();
+    m.want(0);
+    await m.granted();
+    m.end();
+    const before = m.h.records('sample').length;
+    await m.h.advance(500);
+    expect(m.h.records('sample')).toHaveLength(before + 1);
+    await m.h.advance(20_000);
+    expect(m.h.records('sample')).toHaveLength(before + 1);
+  });
+
+  it('asks for no footprint, which is slow, while no unit is held', async () => {
+    const m = loaded();
+    m.load(8);
+    m.want(0);
+    await m.h.advance(20_000);
+    expect(m.footprints.length).toBeGreaterThan(5);
+    expect(m.footprints).not.toContain(true);
   });
 });

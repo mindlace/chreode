@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nearPeak, OUTSIDE_SAMPLES, OUTSIDE_WINDOW_MS, outsideCores } from './cpu.js';
+import { FRESH_MS, nearPeak, OUTSIDE_SAMPLES, OUTSIDE_WINDOW_MS, outsideCores } from './cpu.js';
 
 describe('nearPeak', () => {
   it('is the value at rank ceil(0.9 n), whatever the order', () => {
@@ -45,5 +45,17 @@ describe('outsideCores', () => {
 
   it('is null for none', () => {
     expect(outsideCores([], 0)).toBeNull();
+  });
+
+  it('is null on an empty machine once the newest is over 5 s old, and the mean until then', () => {
+    const readings = [
+      { at: 0, cores: 2 },
+      { at: 4000, cores: 4 }
+    ];
+    expect(FRESH_MS).toBe(5000);
+    expect(outsideCores(readings, 9000, true)).toBe(3);
+    expect(outsideCores(readings, 9001, true)).toBeNull();
+    expect(outsideCores(readings, 9001, false)).toBe(3);
+    expect(outsideCores([], 0, true)).toBeNull();
   });
 });

@@ -69,6 +69,12 @@ export interface LoggedDecision {
   ids: string[];
 }
 
+/** The last machine reading: the next one's CPU use covers the time since. */
+export interface MachineBaseline {
+  at: number; // when the probe answered
+  grantsEnded: number; // grants ended when the probe was asked
+}
+
 export interface CoreState {
   conns: Set<ConnState>;
   requests: RequestEntry[]; // arrival order
@@ -78,18 +84,19 @@ export interface CoreState {
   stopped: boolean;
   sample: MachineSample | null;
   previousSample: MachineSample | null;
-  outside: OutsideReading[]; // the newest few, oldest first
+  outside: OutsideReading[]; // the newest few, oldest first; none from before the machine emptied
   grantsEnded: number; // grants ended, for the life of the core
-  grantsEndedAtSample: number; // grantsEnded when the last machine sample was asked for
+  baseline: MachineBaseline;
+  emptied: boolean; // the last held grant ended, and the tick that follows is not set yet
   braked: string[];
   lastAdmissionAt: number | null;
   idleSince: number | null;
   recheck: { cancel(): void } | null; // the admission step's one recheck timer
   lastDecision: LoggedDecision | null; // the decision last logged
   stallSince: number | null; // when the machine was first seen empty with a candidate waiting
-  ticks: number; // ticks started, for the life of the core
+  ticks: number; // ticks started with a grant held, for the life of the core
   ticking: Promise<void> | null; // the tick in flight
-  tickTimer: { cancel(): void } | null; // the timer for the next tick
+  tickTimer: { cancel(): void; due: number } | null; // the timer for the next tick
 }
 
 export interface CoreCtx {

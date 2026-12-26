@@ -146,6 +146,8 @@ export function harness(
 
   async function advance(ms: number): Promise<void> {
     const target = clock + ms;
+    // What was asked before the clock moves is answered before it moves.
+    await settle();
     for (;;) {
       let next: Timer | undefined;
       for (const t of timers) {

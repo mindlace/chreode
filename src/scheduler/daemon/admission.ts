@@ -149,7 +149,7 @@ export function admissionStep(ctx: CoreCtx): void {
     running,
     waiting,
     lastAdmissionAt: state.lastAdmissionAt,
-    outsideCores: outsideCores(state.outside, now),
+    outsideCores: outsideCores(state.outside, now, held === 0),
     params: deps.params
   };
 
