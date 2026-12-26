@@ -379,6 +379,8 @@ export function createCore(deps: CoreDeps): Core {
           enqueuedAt: deps.now(),
           want: null,
           grantId: null,
+          busyWaitedMs: 0,
+          busySince: null,
           lastUnitReleased: false
         });
         changed();

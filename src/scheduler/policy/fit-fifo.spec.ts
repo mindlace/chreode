@@ -582,7 +582,17 @@ describe('fitFifo', () => {
       expect(decide(emptyInput(6, 12))).toEqual(admitted(6));
     });
 
-    it('starts anyway once wanted busyWaitMs ago, and not before', () => {
+    it('starts anyway once its request has waited busyWaitMs, and not before', () => {
+      const waited = (busyWaitedMs: number): PolicyInput => {
+        const i = emptyInput(7, 12, 900_000);
+        const [a, ...rest] = i.waiting as [WaitingUnit, ...WaitingUnit[]];
+        return { ...i, waiting: [{ ...a, busyWaitedMs }, ...rest] };
+      };
+      expect(decide(waited(299_999)).admit).toBeNull();
+      expect(decide(waited(300_000))).toEqual(admitted(5));
+    });
+
+    it('counts from when it was wanted for an old log', () => {
       expect(decide(emptyInput(7, 12, 299_999)).admit).toBeNull();
       expect(decide(emptyInput(7, 12, 300_000))).toEqual(admitted(5));
     });

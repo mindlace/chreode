@@ -65,12 +65,22 @@ function rerunStep(ctx: CoreCtx, rerun: RequestEntry): void {
   }
 }
 
+/** Adds the time since the last step to the request that has waited on purpose since then. */
+function countBusyWait({ state, deps }: CoreCtx): void {
+  for (const request of state.requests) {
+    if (request.busySince === null) continue;
+    request.busyWaitedMs += Math.max(0, deps.now() - request.busySince);
+    request.busySince = null;
+  }
+}
+
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   const history = state.history;
   if (history === null || state.stopped) return;
 
   cancelRecheck(ctx);
+  countBusyWait(ctx);
   let candidates: Candidate[] = [];
   const rerun = state.requests.find((r) => r.want?.attempt === 2);
   if (rerun !== undefined) {
@@ -137,6 +147,7 @@ export function admissionStep(ctx: CoreCtx): void {
       origin: c.request.spec.origin,
       enqueuedAt: c.request.enqueuedAt,
       wantedAt: want.wantedAt,
+      busyWaitedMs: c.request.busyWaitedMs,
       estimate: history.estimate(unit.key)
     };
   });
@@ -168,7 +179,11 @@ export function admissionStep(ctx: CoreCtx): void {
   if (decision !== null) {
     state.braked = [...decision.braked];
     // A wait on purpose is no stall: the clock starts again at the next step.
-    if (decision.deliberate === true) state.stallSince = null;
+    if (decision.deliberate === true) {
+      state.stallSince = null;
+      const head = candidates[0];
+      if (head !== undefined) head.request.busySince = deps.now();
+    }
     const ids = candidates.map((c) => c.id);
     // Nothing logged yet counts as no admission, no brake and no candidate.
     const previous = state.lastDecision ?? { admit: null, braked: [], ids: [] };

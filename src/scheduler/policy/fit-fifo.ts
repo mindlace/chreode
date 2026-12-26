@@ -77,7 +77,9 @@ function decide(input: PolicyInput): PolicyDecision {
     }
     const free = cpuBudget - (input.outsideCores ?? 0);
     const least = Math.min(neededCores(head), cpuBudget / 2);
-    if (coresFit(least, free) || now - head.wantedAt >= params.busyWaitMs) {
+    // Counted over the whole request, so a signoff of many steps waits this long once.
+    const waitedMs = head.busyWaitedMs ?? now - head.wantedAt;
+    if (coresFit(least, free) || waitedMs >= params.busyWaitMs) {
       return admission(head.id, free);
     }
     reasons[head.id] = { kind: 'no-cores', neededCores: least, freeCores: Math.max(0, free) };

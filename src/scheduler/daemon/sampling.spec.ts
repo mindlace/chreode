@@ -688,7 +688,7 @@ describe('outside work on an empty machine', () => {
   });
 
   /** A machine that uses `load` cores until told otherwise; ps sees only `seen` of a unit's. */
-  function loaded() {
+  function loaded(params: Record<string, number> = {}) {
     const world = { load: 0, seen: 0 };
     let used = 0;
     let since = 1_000_000;
@@ -721,6 +721,7 @@ describe('outside work on an empty machine', () => {
     const h: Harness = harness({
       probe,
       policy: fitFifo,
+      params,
       estimates: Object.fromEntries(
         ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].map((l) => [
           keyOf({ repo: 'r', label: l, variant: '' }),
@@ -847,6 +848,37 @@ describe('outside work on an empty machine', () => {
       expect(await m.granted()).toBe(500);
       expect(m.c.grants().at(-1)?.cores).toBe(5);
     }
+  });
+
+  it('waits for CPU busyWaitMs in all, however many units the request has', async () => {
+    const m = loaded({ busyWaitMs: 10_000 });
+    m.load(8);
+    m.want(0);
+    // Half a second to the first reading, then the whole wait.
+    expect(await m.granted()).toBe(10_500);
+    for (const index of [1, 2, 3]) {
+      m.end();
+      m.want(index);
+      expect(await m.granted()).toBe(500);
+    }
+  });
+
+  it('adds up the waits of a request', async () => {
+    const m = loaded({ busyWaitMs: 10_000 });
+    m.load(8);
+    m.want(0);
+    await m.h.advance(6500);
+    m.load(0);
+    await m.granted();
+    const first = m.h.records('decision').at(-1)?.input.waiting[0]?.busyWaitedMs ?? 0;
+    expect(first).toBeGreaterThanOrEqual(6000);
+    m.end();
+    m.load(8);
+    m.want(1);
+    const second = (await m.granted()) - 500;
+    // The wait is looked at every 2 s.
+    expect(first + second).toBeGreaterThanOrEqual(10_000);
+    expect(first + second).toBeLessThanOrEqual(12_000);
   });
 
   it('counts no reading that a unit ran in, when it ends while the probe answers', async () => {

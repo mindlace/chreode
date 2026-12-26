@@ -27,6 +27,11 @@ export interface WaitingUnit {
   origin: Origin;
   enqueuedAt: number;
   wantedAt: number;
+  /**
+   * The time the units of its request have waited on purpose so far, this one included; see
+   * PolicyDecision.deliberate. Waiting behind other units does not count. Absent is an old log.
+   */
+  busyWaitedMs?: number;
   estimate: UnitEstimate | null;
 }
 
@@ -52,7 +57,10 @@ export interface PolicyDecision {
   braked: string[];
   reasons: Record<string, WaitReason>;
   recheckInMs: number;
-  /** The policy waits on purpose, so the stall rule does not count this time. */
+  /**
+   * The first waiting unit waits on purpose: the stall rule does not count this time, and the
+   * unit's request adds it to its busyWaitedMs.
+   */
   deliberate?: boolean;
   /** The cores the admitted unit may use. */
   cores?: number | null;

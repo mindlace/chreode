@@ -37,6 +37,8 @@ export interface RequestEntry {
   enqueuedAt: number;
   want: PendingWant | null;
   grantId: string | null;
+  busyWaitedMs: number; // time its units waited on purpose, up to busySince
+  busySince: number | null; // when the wait on purpose going on now was last counted
   lastUnitReleased: boolean; // a grant for the highest index has ended
 }
 

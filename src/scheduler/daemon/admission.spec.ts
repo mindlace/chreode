@@ -444,6 +444,37 @@ describe('admission step', () => {
     expect(a.grants()).toHaveLength(1);
   });
 
+  it('counts the time the first in the queue waits on purpose, and no other time', async () => {
+    let deliberate = true;
+    let last: PolicyInput | null = null;
+    const h = harness({
+      policy: fakePolicy((i) => {
+        if (i.waiting.length > 0) last = i;
+        return { admit: null, recheckInMs: 100, ...(deliberate ? { deliberate } : {}) };
+      })
+    });
+    const waited = (): unknown => last?.waiting.map((w) => w.busyWaitedMs);
+    const a = h.client();
+    a.hello();
+    const b = h.client();
+    b.hello();
+    const ra = a.enqueue();
+    a.want(ra, 0);
+    b.want(b.enqueue(), 0);
+    expect(waited()).toEqual([0, 0]);
+    await h.advance(1000);
+    expect(waited()).toEqual([1000, 0]);
+    deliberate = false;
+    await h.advance(100);
+    expect(waited()).toEqual([1100, 0]);
+    await h.advance(1000);
+    expect(waited()).toEqual([1100, 0]);
+    deliberate = true;
+    a.send({ type: 'cancel', requestId: ra });
+    await h.advance(300);
+    expect(waited()).toEqual([300]);
+  });
+
   it('treats an admit id returned for an empty waiting as not a candidate', () => {
     const h = harness({ policy: fakePolicy(() => ({ admit: 'r1:0:1' })) });
     const a = h.client();
