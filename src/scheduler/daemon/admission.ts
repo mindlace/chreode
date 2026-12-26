@@ -9,7 +9,7 @@ import {
 } from '../contract/index.js';
 import { outsideCores } from './cpu.js';
 import { makeGrant } from './grants.js';
-import { waitingId, type CoreCtx, type RequestEntry } from './state.js';
+import { reasonFor, waitingId, type CoreCtx, type RequestEntry } from './state.js';
 
 interface Candidate {
   id: string;
@@ -21,16 +21,27 @@ export function cancelRecheck(ctx: CoreCtx): void {
   ctx.state.recheck = null;
 }
 
+/** Free cores move with every sample; a waiting client hears of whole ones only. */
+function inWholeCores(reason: WaitReason): WaitReason {
+  if (reason.kind !== 'no-cores') return reason;
+  const { kind, neededCores, freeCores } = reason;
+  return { kind, neededCores: Math.floor(neededCores), freeCores: Math.floor(freeCores) };
+}
+
 /** Gives a pending want a reason and tells its connection when it is new. */
 function giveReason(ctx: CoreCtx, request: RequestEntry, reason: WaitReason): void {
   const want = request.want;
-  if (want === null || isDeepStrictEqual(want.reason, reason)) return;
+  if (want === null) return;
   want.reason = reason;
+  const shown = reasonFor(request.conn, reason);
+  const told = inWholeCores(shown);
+  if (isDeepStrictEqual(want.told, told)) return;
+  want.told = told;
   ctx.send(request.conn, {
     type: 'queued',
     requestId: request.spec.requestId,
     ahead: ctx.state.requests.indexOf(request),
-    reason
+    reason: shown
   });
 }
 

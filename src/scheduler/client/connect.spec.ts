@@ -29,7 +29,7 @@ describe('connectScheduler', () => {
     expect(welcome).toEqual(WELCOME);
     expect(sched.connectCalls).toEqual(['/tmp/s/sock']);
     expect(sched.last().received).toEqual([
-      { type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100 }
+      { type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100, knows: ['no-cores'] }
     ]);
     expect(deps.spawned).toHaveLength(0);
   });

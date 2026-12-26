@@ -63,7 +63,12 @@ PID    MEM   TIME
 
 const root = { grantId: 'g1', rootPid: 58939, pgid: 58939 };
 const TOP2 = TOP.replace('12:44:02', '12:44:05');
-const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456, cpus: () => [] };
+const OS = {
+  loadavg: () => [9.5, 0, 0],
+  freemem: () => 123_456,
+  cpus: () => [],
+  availableParallelism: () => 1
+};
 
 /** One core, busy 500 ms more and idle 500 ms more at each reading than at the one before. */
 function halfBusyCpus() {

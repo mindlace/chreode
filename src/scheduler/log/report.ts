@@ -198,7 +198,7 @@ export function buildReport(records: Iterable<LogRecord>): Report {
   const byLabel = [...groups.values()]
     .map((g) => {
       const peaks = g.releases.map(samplePeak).filter((p): p is number => p !== null);
-      const cores = g.releases
+      const peakCores = g.releases
         .map((r) => r.peakCores)
         .filter((c): c is number => typeof c === 'number');
       return {
@@ -207,7 +207,7 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         runs: g.releases.length,
         medianDurationMs: median(g.releases.map((r) => r.outcome.durationMs))!,
         peakBytes: peaks.length > 0 ? Math.max(...peaks) : null,
-        peakCores: median(cores)
+        peakCores: median(peakCores)
       };
     })
     .sort((a, b) => b.runs - a.runs || byCodeUnit(a.repo, b.repo) || byCodeUnit(a.label, b.label));

@@ -12,11 +12,12 @@ const core = (busy: number, idle: number): Cpus[number] => ({
 /** Each call gives the next reading; an Error is thrown. */
 function state(...readings: Array<Cpus | Error>) {
   let calls = 0;
-  const busy = busyState(() => {
+  const cpus = (): Cpus => {
     const reading = readings[calls++]!;
     if (reading instanceof Error) throw reading;
     return reading;
-  });
+  };
+  const busy = busyState({ cpus, availableParallelism: () => 2 });
   return { busy, calls: () => calls };
 }
 
@@ -79,6 +80,20 @@ describe('busyState', () => {
 
   it('does not throw when the first reading fails', () => {
     const { busy } = state(new Error('boom'), A, B);
+    expect(busy.read()).toBeNull();
+    expect(busy.read()).toBe(1);
+  });
+
+  it("gives null where cpus() lists the host's cores and not those available", () => {
+    let available = 1;
+    const readings = [A, B, C, A, B];
+    const busy = busyState({
+      cpus: () => readings.shift()!,
+      availableParallelism: () => available
+    });
+    expect(busy.read()).toBeNull();
+    expect(busy.read()).toBeNull();
+    available = 2;
     expect(busy.read()).toBeNull();
     expect(busy.read()).toBe(1);
   });

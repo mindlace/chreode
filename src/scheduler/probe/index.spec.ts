@@ -8,7 +8,8 @@ vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 vi.mock('node:os', () => ({
   loadavg: vi.fn(() => [0, 0, 0]),
   freemem: vi.fn(() => 0),
-  cpus: vi.fn(() => [])
+  cpus: vi.fn(() => []),
+  availableParallelism: vi.fn(() => 1)
 }));
 
 const SYSCTL = `1
@@ -60,7 +61,12 @@ function fakes() {
       return answers[file] ?? '';
     },
     now: () => 1_000,
-    os: { loadavg: () => [9.5, 0, 0], freemem: () => 123_456, cpus: () => [] }
+    os: {
+      loadavg: () => [9.5, 0, 0],
+      freemem: () => 123_456,
+      cpus: () => [],
+      availableParallelism: () => 1
+    }
   };
   return { calls, deps };
 }

@@ -3,7 +3,8 @@ import type { ProbeDeps } from './deps.js';
 export interface BusyState {
   /**
    * The cores' worth of CPU used since the last reading, which this one replaces. Null when
-   * cpus() gives nothing or a time fell; with no time passed, the last rate. Never throws.
+   * cpus() gives nothing or a time fell, or when it lists other cores than this process may use,
+   * as in a container that sees its host's; with no time passed, the last rate. Never throws.
    */
   read(): number | null;
 }
@@ -14,10 +15,12 @@ interface Reading {
   total: number;
 }
 
-function reading(cpus: ProbeDeps['os']['cpus']): Reading | null {
+type Os = Pick<ProbeDeps['os'], 'cpus' | 'availableParallelism'>;
+
+function reading(os: Os): Reading | null {
   try {
-    const list = cpus();
-    if (list.length === 0) return null;
+    const list = os.cpus();
+    if (list.length === 0 || list.length !== os.availableParallelism()) return null;
     let busy = 0;
     let idle = 0;
     for (const { times } of list) {
@@ -31,12 +34,12 @@ function reading(cpus: ProbeDeps['os']['cpus']): Reading | null {
 }
 
 /** Takes the first reading now, so the first read() already has something to compare with. */
-export function busyState(cpus: ProbeDeps['os']['cpus']): BusyState {
-  let last = reading(cpus);
+export function busyState(os: Os): BusyState {
+  let last = reading(os);
   let rate: number | null = null;
   return {
     read() {
-      const next = reading(cpus);
+      const next = reading(os);
       if (!next || !last) {
         rate = null;
       } else {

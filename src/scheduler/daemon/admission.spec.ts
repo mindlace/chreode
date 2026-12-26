@@ -251,6 +251,70 @@ describe('admission step', () => {
     ]);
   });
 
+  describe('a wait for CPU', () => {
+    const noCores = (neededCores: number, freeCores: number): WaitReason => ({
+      kind: 'no-cores',
+      neededCores,
+      freeCores
+    });
+    const cpuBrake: WaitReason = { kind: 'brake', signals: ['cpu'] };
+
+    /** One client with one want, held back for `reason`, which each step reads again. */
+    function waitingFor(first: WaitReason, knows?: unknown) {
+      const world = { reason: first };
+      const h = harness({
+        policy: fakePolicy((i) => ({
+          recheckInMs: 1000,
+          reasons: Object.fromEntries(i.waiting.map((w) => [w.id, world.reason]))
+        }))
+      });
+      const c = h.client();
+      c.hello(100, knows);
+      c.want(c.enqueue(), 0);
+      const next = async (reason: WaitReason): Promise<void> => {
+        world.reason = reason;
+        await h.advance(1000);
+      };
+      return { h, c, next, told: () => queued(c.sent).map((q) => q.reason) };
+    }
+
+    it('is told again only when a whole core changes, and status has the latest figures', async () => {
+      const { c, next, told } = waitingFor(noCores(4.2, 1.1));
+      await next(noCores(4.8, 1.9));
+      expect(told()).toEqual([noCores(4.2, 1.1)]);
+      expect(statusOf(c).waiting[0]?.reason).toEqual(noCores(4.8, 1.9));
+      await next(noCores(4.8, 2));
+      await next(noCores(5, 2.5));
+      await next(ceiling);
+      await next(noCores(5, 2.5));
+      expect(told()).toEqual([
+        noCores(4.2, 1.1),
+        noCores(4.8, 2),
+        noCores(5, 2.5),
+        ceiling,
+        noCores(5, 2.5)
+      ]);
+    });
+
+    it.each([
+      ['says nothing of what it knows', null],
+      ['knows other things', ['new-thing']],
+      ['says it wrongly', 'no-cores']
+    ])('is a brake, told once, to a client that %s', async (_name, knows) => {
+      const { c, next, told } = waitingFor(noCores(4, 1), knows);
+      await next(noCores(5, 3));
+      expect(told()).toEqual([cpuBrake]);
+      expect(statusOf(c).waiting[0]?.reason).toEqual(cpuBrake);
+    });
+
+    it('shows in status as the client that asks knows it, whoever waits', () => {
+      const { h } = waitingFor(noCores(4, 1), null);
+      const other = h.client();
+      other.hello();
+      expect(statusOf(other).waiting[0]?.reason).toEqual(noCores(4, 1));
+    });
+  });
+
   describe('a want with no reason', () => {
     const cases: [string, ReturnType<typeof fakePolicy>][] = [
       [

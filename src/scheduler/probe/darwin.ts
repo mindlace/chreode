@@ -10,7 +10,7 @@ import { treeSamples } from './tree.js';
 /** One kernelState, one busyState and one coresState per probe. machine and trees are each shared in flight. */
 export function darwinProbe(deps: ProbeDeps): Probe {
   const kernel = kernelState();
-  const busy = busyState(deps.os.cpus);
+  const busy = busyState(deps.os);
   const cores = coresState();
   const machine = shareInFlight(darwinMachine(deps, kernel, busy), () => '');
   const trees = shareInFlight(async (roots: readonly TreeRoot[], opts: { footprint: boolean }) => {

@@ -516,6 +516,7 @@ describe('cpu', () => {
           loadavg: () => [0, 0, 0],
           freemem: () => 8e9,
           // Eight cores whose idle time makes up the rest of the time passed.
+          availableParallelism: () => 8,
           cpus: () =>
             Array.from({ length: 8 }, (_, i) => ({
               times: {

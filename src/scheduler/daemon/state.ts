@@ -19,6 +19,7 @@ export type CoreDeps = Omit<DaemonDeps, 'loadHistory'>;
 export interface ConnState {
   conn: Connection;
   clientPid: number | null; // null until hello
+  knows: readonly string[]; // the later wait reasons its hello named
   open: boolean;
 }
 
@@ -28,7 +29,8 @@ export interface PendingWant {
   exclusive: boolean;
   holderPid: number | null;
   wantedAt: number;
-  reason: WaitReason | null; // the latest reason sent
+  reason: WaitReason | null; // the latest reason
+  told: WaitReason | null; // what the latest queued message said, in whole cores
 }
 
 export interface RequestEntry {
@@ -107,6 +109,12 @@ export interface CoreCtx {
   send(to: ConnState, message: SchedulerMessage): void; // never throws
   report(what: string, err: unknown): void; // deps.error(`${what}: ${message of err}`)
   afterChange(): void; // runs after every state change
+}
+
+/** The reason as a client can read it: one from before `no-cores` prints nothing for it. */
+export function reasonFor(cs: ConnState, reason: WaitReason): WaitReason {
+  if (reason.kind !== 'no-cores' || cs.knows.includes('no-cores')) return reason;
+  return { kind: 'brake', signals: ['cpu'] };
 }
 
 export function waitingId(requestId: string, unitIndex: number, attempt: number): string {

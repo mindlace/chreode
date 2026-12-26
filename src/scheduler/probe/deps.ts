@@ -8,6 +8,7 @@ export interface ProbeDeps {
   os: {
     loadavg(): number[];
     freemem(): number;
+    availableParallelism(): number;
     cpus(): { times: Record<'user' | 'nice' | 'sys' | 'idle' | 'irq', number> }[];
   };
 }

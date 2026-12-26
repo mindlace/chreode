@@ -13,6 +13,7 @@ import { admissionStep, cancelRecheck } from './admission.js';
 import { endGrant } from './grants.js';
 import { armTick, runTick } from './sampling.js';
 import {
+  reasonFor,
   type ConnState,
   type CoreCtx,
   type CoreDeps,
@@ -258,7 +259,7 @@ export function createCore(deps: CoreDeps): Core {
     return grant;
   }
 
-  function status(): SchedulerStatus {
+  function status(cs: ConnState): SchedulerStatus {
     const pending = state.requests.filter((r) => r.want !== null);
     return {
       schedulerPid: process.pid,
@@ -282,7 +283,7 @@ export function createCore(deps: CoreDeps): Core {
           origin: r.spec.origin,
           jobId: r.spec.jobId,
           enqueuedAt: r.enqueuedAt,
-          reason: want.reason ?? { kind: 'ahead', units: ahead }
+          reason: reasonFor(cs, want.reason ?? { kind: 'ahead', units: ahead })
         };
       })
     };
@@ -356,6 +357,7 @@ export function createCore(deps: CoreDeps): Core {
         return;
       }
       cs.clientPid = message.pid;
+      cs.knows = Array.isArray(message.knows) ? message.knows : [];
       ctx.send(cs, {
         type: 'welcome',
         protocol: PROTOCOL,
@@ -404,7 +406,8 @@ export function createCore(deps: CoreDeps): Core {
           exclusive: message.exclusive,
           holderPid: message.holderPid,
           wantedAt: deps.now(),
-          reason: null
+          reason: null,
+          told: null
         };
         changed();
         return;
@@ -431,14 +434,14 @@ export function createCore(deps: CoreDeps): Core {
         return;
       }
       case 'status':
-        ctx.send(cs, { type: 'status', status: status() });
+        ctx.send(cs, { type: 'status', status: status(cs) });
         return;
     }
   }
 
   return {
     connect(conn: Connection) {
-      const cs: ConnState = { conn, clientPid: null, open: true };
+      const cs: ConnState = { conn, clientPid: null, knows: [], open: true };
       state.conns.add(cs);
       changed();
       return {

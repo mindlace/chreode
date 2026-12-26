@@ -169,7 +169,8 @@ describe('openSession', () => {
       type: 'hello',
       protocol: 1,
       chreodeVersion: '9.9.9',
-      pid: 100
+      pid: 100,
+      knows: ['no-cores']
     });
     expect(sched.last().received[1]).toEqual({
       type: 'enqueue',

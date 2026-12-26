@@ -7,7 +7,7 @@ import { treeSamples } from './tree.js';
 
 /** For platforms without the darwin tools: node:os for the machine, ps for trees. */
 export function fallbackProbe(deps: ProbeDeps): Probe {
-  const busy = busyState(deps.os.cpus);
+  const busy = busyState(deps.os);
   const cores = coresState();
   const machine = shareInFlight(
     async (): Promise<MachineSample> => ({

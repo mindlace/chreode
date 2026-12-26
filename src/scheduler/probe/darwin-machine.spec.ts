@@ -54,7 +54,12 @@ const NEITHER = {
   compressorBytes: null,
   freeBytes: 123_456
 };
-const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456, cpus: () => [] };
+const OS = {
+  loadavg: () => [9.5, 0, 0],
+  freemem: () => 123_456,
+  cpus: () => [],
+  availableParallelism: () => 1
+};
 
 type Answer = string | Error;
 function setup(answers: { sysctl: Answer; vm_stat: Answer }) {
@@ -66,7 +71,7 @@ function setup(answers: { sysctl: Answer; vm_stat: Answer }) {
     return answer;
   };
   const kernel = kernelState();
-  const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernel, busyState(OS.cpus));
+  const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernel, busyState(OS));
   return { calls, kernel, machine };
 }
 
@@ -87,11 +92,7 @@ describe('darwinMachine', () => {
       calls.push(file);
       return new Promise<string>((resolve) => resolvers.push(resolve));
     };
-    const machine = darwinMachine(
-      { run, now: () => 1_000, os: OS },
-      kernelState(),
-      busyState(OS.cpus)
-    );
+    const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernelState(), busyState(OS));
     const pending = machine();
     expect(calls).toEqual(['sysctl', 'vm_stat']);
     resolvers[0]!(SYSCTL);
@@ -147,11 +148,7 @@ describe('darwinMachine', () => {
     const run: ProbeDeps['run'] = () => {
       throw new Error('sync');
     };
-    const machine = darwinMachine(
-      { run, now: () => 1_000, os: OS },
-      kernelState(),
-      busyState(OS.cpus)
-    );
+    const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernelState(), busyState(OS));
     expect(await machine()).toEqual(NEITHER);
   });
 });
