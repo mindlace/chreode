@@ -5,7 +5,11 @@ import type { ProbeDeps } from './deps.js';
 import { createProbe } from './index.js';
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
-vi.mock('node:os', () => ({ loadavg: vi.fn(() => [0, 0, 0]), freemem: vi.fn(() => 0) }));
+vi.mock('node:os', () => ({
+  loadavg: vi.fn(() => [0, 0, 0]),
+  freemem: vi.fn(() => 0),
+  cpus: vi.fn(() => [])
+}));
 
 const SYSCTL = `1
 total = 6144.00M  used = 5273.88M  free = 870.12M  (encrypted)
@@ -56,7 +60,7 @@ function fakes() {
       return answers[file] ?? '';
     },
     now: () => 1_000,
-    os: { loadavg: () => [9.5, 0, 0], freemem: () => 123_456 }
+    os: { loadavg: () => [9.5, 0, 0], freemem: () => 123_456, cpus: () => [] }
   };
   return { calls, deps };
 }
@@ -95,13 +99,14 @@ describe('createProbe', () => {
     expect(calls[0]?.[1][0]).toBe(process.platform === 'darwin' ? '-axo' : '-eo');
   });
 
-  it('constructs with no deps without calling anything', () => {
+  it('constructs with no deps, calling nothing but the first CPU reading', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(0);
     try {
       expect(typeof createProbe()).toBe('object');
       expect(execFile).not.toHaveBeenCalled();
       expect(os.loadavg).not.toHaveBeenCalled();
       expect(os.freemem).not.toHaveBeenCalled();
+      expect(os.cpus).toHaveBeenCalledTimes(1);
       expect(now).not.toHaveBeenCalled();
     } finally {
       now.mockRestore();

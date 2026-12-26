@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ProbeDeps } from './deps.js';
 import { fallbackProbe } from './fallback.js';
 
@@ -11,7 +11,16 @@ const PS = `    1     0     1   7824  88:05.00
 `;
 
 const root = { grantId: 'g1', rootPid: 58939, pgid: 58939 };
-const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456 };
+const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456, cpus: () => [] };
+
+/** One core, busy 500 ms more and idle 500 ms more at each reading than at the one before. */
+function halfBusyCpus() {
+  let n = 0;
+  return () => {
+    n += 1;
+    return [{ times: { user: n * 500, nice: 0, sys: 0, idle: n * 500, irq: 0 } }];
+  };
+}
 const PS_ARGS = ['-eo', 'pid=,ppid=,pgid=,rss=,time='];
 
 const SAMPLE = {
@@ -61,9 +70,20 @@ describe('fallbackProbe', () => {
       compressorBytes: null,
       freeBytes: 123_456,
       kernelCpuMs: null,
-      kernelCores: null
+      kernelCores: null,
+      busyCores: null
     });
     expect(calls).toEqual([]);
+  });
+
+  it('reads the CPUs when created, then once for each machine sample', async () => {
+    const cpus = vi.fn(halfBusyCpus());
+    const run: ProbeDeps['run'] = async () => '';
+    const probe = fallbackProbe({ run, now: () => 1_000, os: { ...OS, cpus } });
+    expect(cpus).toHaveBeenCalledTimes(1);
+    expect((await probe.machine()).busyCores).toBe(0.5);
+    expect((await probe.machine()).busyCores).toBe(0.5);
+    expect(cpus).toHaveBeenCalledTimes(3);
   });
 
   it('runs ps once, without footprint', async () => {

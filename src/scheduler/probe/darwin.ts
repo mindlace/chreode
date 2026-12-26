@@ -1,14 +1,16 @@
 import type { Probe, TreeRoot } from '../contract/index.js';
+import { busyState } from './busy.js';
 import { darwinMachine } from './darwin-machine.js';
 import { attempt, shareInFlight, treesKey, type ProbeDeps } from './deps.js';
 import { kernelState } from './kernel.js';
 import { parsePs, parseTop } from './parse.js';
 import { treeSamples } from './tree.js';
 
-/** One kernelState per probe. machine and trees are each shared in flight. */
+/** One kernelState and one busyState per probe. machine and trees are each shared in flight. */
 export function darwinProbe(deps: ProbeDeps): Probe {
   const kernel = kernelState();
-  const machine = shareInFlight(darwinMachine(deps, kernel), () => '');
+  const busy = busyState(deps.os.cpus);
+  const machine = shareInFlight(darwinMachine(deps, kernel, busy), () => '');
   const trees = shareInFlight(async (roots: readonly TreeRoot[], opts: { footprint: boolean }) => {
     const psRun =
       roots.length > 0

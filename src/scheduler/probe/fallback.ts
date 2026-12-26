@@ -1,10 +1,12 @@
 import type { MachineSample, Probe, TreeRoot } from '../contract/index.js';
+import { busyState } from './busy.js';
 import { attempt, shareInFlight, treesKey, type ProbeDeps } from './deps.js';
 import { parsePs } from './parse.js';
 import { treeSamples } from './tree.js';
 
 /** For platforms without the darwin tools: node:os for the machine, ps for trees. */
 export function fallbackProbe(deps: ProbeDeps): Probe {
+  const busy = busyState(deps.os.cpus);
   const machine = shareInFlight(
     async (): Promise<MachineSample> => ({
       at: deps.now(),
@@ -15,7 +17,8 @@ export function fallbackProbe(deps: ProbeDeps): Probe {
       compressorBytes: null,
       freeBytes: deps.os.freemem(),
       kernelCpuMs: null,
-      kernelCores: null
+      kernelCores: null,
+      busyCores: busy.read()
     }),
     () => ''
   );

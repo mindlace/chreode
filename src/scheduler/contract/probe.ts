@@ -8,6 +8,8 @@ export interface MachineSample {
   freeBytes: number;
   kernelCpuMs: number | null;
   kernelCores: number | null;
+  /** Cores' worth of CPU the whole machine used since the sample before. */
+  busyCores?: number | null;
 }
 
 export interface TreeRoot {

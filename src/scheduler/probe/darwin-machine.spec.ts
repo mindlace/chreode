@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { busyState } from './busy.js';
 import { darwinMachine } from './darwin-machine.js';
 import { kernelState } from './kernel.js';
 import type { ProbeDeps } from './deps.js';
@@ -42,7 +43,8 @@ const FULL = {
   compressorBytes: 5_063_426_048,
   freeBytes: 307_757_056,
   kernelCpuMs: null,
-  kernelCores: null
+  kernelCores: null,
+  busyCores: null
 };
 const NEITHER = {
   ...FULL,
@@ -52,7 +54,7 @@ const NEITHER = {
   compressorBytes: null,
   freeBytes: 123_456
 };
-const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456 };
+const OS = { loadavg: () => [9.5, 0, 0], freemem: () => 123_456, cpus: () => [] };
 
 type Answer = string | Error;
 function setup(answers: { sysctl: Answer; vm_stat: Answer }) {
@@ -64,7 +66,7 @@ function setup(answers: { sysctl: Answer; vm_stat: Answer }) {
     return answer;
   };
   const kernel = kernelState();
-  const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernel);
+  const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernel, busyState(OS.cpus));
   return { calls, kernel, machine };
 }
 
@@ -85,7 +87,11 @@ describe('darwinMachine', () => {
       calls.push(file);
       return new Promise<string>((resolve) => resolvers.push(resolve));
     };
-    const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernelState());
+    const machine = darwinMachine(
+      { run, now: () => 1_000, os: OS },
+      kernelState(),
+      busyState(OS.cpus)
+    );
     const pending = machine();
     expect(calls).toEqual(['sysctl', 'vm_stat']);
     resolvers[0]!(SYSCTL);
@@ -141,7 +147,11 @@ describe('darwinMachine', () => {
     const run: ProbeDeps['run'] = () => {
       throw new Error('sync');
     };
-    const machine = darwinMachine({ run, now: () => 1_000, os: OS }, kernelState());
+    const machine = darwinMachine(
+      { run, now: () => 1_000, os: OS },
+      kernelState(),
+      busyState(OS.cpus)
+    );
     expect(await machine()).toEqual(NEITHER);
   });
 });

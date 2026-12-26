@@ -61,6 +61,7 @@ describe('resolveDeps', () => {
     expect(deps.run).toBe(defaultRun);
     expect(typeof deps.os.loadavg).toBe('function');
     expect(typeof deps.os.freemem).toBe('function');
+    expect(typeof deps.os.cpus).toBe('function');
   });
 });
 
