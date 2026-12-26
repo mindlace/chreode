@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { TreeSample } from '../contract/index.js';
 import { darwinProbe } from './darwin.js';
 import type { ProbeDeps } from './deps.js';
 
@@ -343,5 +344,37 @@ describe('darwinProbe tree cores', () => {
     t = 3_000;
     time = '0:04.76';
     expect(await cores()).toBe(1.5);
+  });
+
+  it('times the trees when ps answers and kernel_task when top does', async () => {
+    let t = 1_000;
+    let time = '0:01.76';
+    let top = TOP;
+    let answerTop: () => void = () => {};
+    const run: ProbeDeps['run'] = (file) => {
+      if (file !== 'top') return Promise.resolve(file === 'ps' ? PS.replace('0:01.76', time) : '');
+      return new Promise((resolve) => {
+        answerTop = () => resolve(top);
+      });
+    };
+    const probe = darwinProbe({ run, now: () => t, os: OS });
+    /** One sample whose ps answers at `at` and whose top answers 1.5 s later. */
+    const slowTop = async (at: number): Promise<TreeSample | undefined> => {
+      t = at;
+      const pending = probe.trees([root], { footprint: true });
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      t = at + 1_500;
+      answerTop();
+      return (await pending)[0];
+    };
+    expect(await slowTop(1_000)).toMatchObject({ at: 1_000, cores: null });
+    // 3 s of CPU in the 2 s to the next ps, whatever top took.
+    t = 3_000;
+    time = '0:04.76';
+    expect((await probe.trees([root], { footprint: false }))[0]?.cores).toBe(1.5);
+    // kernel_task's 3 s of CPU fall between the two tops, at 2.5 s and 5.5 s.
+    top = TOP2;
+    await slowTop(4_000);
+    expect((await probe.machine()).kernelCores).toBe(1);
   });
 });
