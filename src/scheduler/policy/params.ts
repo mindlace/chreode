@@ -7,6 +7,9 @@ export interface FitFifoParams {
   brakeSwapOutPagesPerSec: number;
   brakeKernelCpuCores: number;
   brakeLoadPerCore: number;
+  cpuFraction: number;
+  unknownCores: number;
+  busyWaitMs: number;
 }
 
 export const DEFAULTS: Readonly<FitFifoParams> = Object.freeze({
@@ -17,7 +20,10 @@ export const DEFAULTS: Readonly<FitFifoParams> = Object.freeze({
   brakePressureLevel: 2,
   brakeSwapOutPagesPerSec: 500,
   brakeKernelCpuCores: 1.5,
-  brakeLoadPerCore: 1.5
+  brakeLoadPerCore: 1.5,
+  cpuFraction: 0.8,
+  unknownCores: 4,
+  busyWaitMs: 300_000
 });
 
 export function resolveParams(params: Record<string, number>): FitFifoParams {

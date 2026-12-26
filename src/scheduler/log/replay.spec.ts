@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LogRecord, PolicyInput } from '../contract/index.js';
 import { fakePolicy } from '../contract/fakes.js';
+import { fitFifo } from '../policy/fit-fifo.js';
 import { replay } from './replay.js';
 
 function decision(admit: string | null, params: Record<string, number> = { old: 1 }): LogRecord {
@@ -75,6 +76,59 @@ describe('replay', () => {
       const { params: _q, ...recorded } = (decision(null) as { input: PolicyInput }).input;
       expect(rest).toEqual(recorded);
     }
+  });
+
+  it('a 0.4.x decision record, with none of the CPU fields, replays under fit-fifo 2', () => {
+    const old = decision('w1') as Extract<LogRecord, { type: 'decision' }>;
+    const unit = (label: string) => ({
+      key: { repo: 'r', label, variant: '' },
+      cwd: '/',
+      command: 'true',
+      holds: []
+    });
+    const estimate = {
+      samples: 3,
+      peakBytes: 1e9,
+      durationMs: 1000,
+      soloDurationMs: null,
+      cpuCores: 2
+    };
+    const waiting = [
+      { id: 'w1', unit: unit('a'), origin: 'signoff', enqueuedAt: 0, wantedAt: 0, estimate }
+    ] satisfies PolicyInput['waiting'];
+    const running = [
+      {
+        grantId: 'g1',
+        unit: unit('b'),
+        origin: 'signoff',
+        grantedAt: 0,
+        exclusive: false,
+        estimate,
+        tree: null
+      }
+    ] satisfies PolicyInput['running'];
+    const sample = {
+      at: 1,
+      loadAvg1: 1,
+      pressureLevel: 1,
+      swapUsedBytes: 0,
+      swapOutPages: 0,
+      compressorBytes: 0,
+      freeBytes: 8e9,
+      kernelCpuMs: 0,
+      kernelCores: 0
+    } satisfies PolicyInput['sample'];
+    const empty: LogRecord = { ...old, input: { ...old.input, sample, waiting } };
+    const beside: LogRecord = { ...old, input: { ...old.input, sample, waiting, running } };
+    expect(fitFifo.version).toBe(2);
+    expect(replay([empty, beside], fitFifo, {})).toEqual({
+      policy: 'fit-fifo',
+      decisions: 2,
+      same: 2,
+      admittedOther: 0,
+      admittedWhereRecordedWaited: 0,
+      waitedWhereRecordedAdmitted: 0
+    });
   });
 
   it('no decision records', () => {

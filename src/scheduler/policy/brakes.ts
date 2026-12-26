@@ -22,6 +22,8 @@ export function brakeSignals(
   if (sample.kernelCores !== null && sample.kernelCores > params.brakeKernelCpuCores) {
     signals.push('kernel');
   }
-  if (sample.loadAvg1 > params.brakeLoadPerCore * cores) signals.push('load');
+  // The load average stands in for CPU use only where that is not measured.
+  const measured = typeof sample.busyCores === 'number';
+  if (!measured && sample.loadAvg1 > params.brakeLoadPerCore * cores) signals.push('load');
   return signals;
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ceilingOf, DEFAULTS, resolveParams } from './params.js';
 
 describe('fit-fifo params', () => {
-  it('holds exactly the eight defaults', () => {
+  it('holds exactly the eleven defaults', () => {
     expect(DEFAULTS).toEqual({
       settleMs: 8000,
       memFraction: 0.6,
@@ -11,7 +11,10 @@ describe('fit-fifo params', () => {
       brakePressureLevel: 2,
       brakeSwapOutPagesPerSec: 500,
       brakeKernelCpuCores: 1.5,
-      brakeLoadPerCore: 1.5
+      brakeLoadPerCore: 1.5,
+      cpuFraction: 0.8,
+      unknownCores: 4,
+      busyWaitMs: 300_000
     });
   });
 
@@ -21,8 +24,9 @@ describe('fit-fifo params', () => {
   });
 
   it('keeps a parameter set to 0', () => {
-    const p = resolveParams({ settleMs: 0, brakeSwapOutPagesPerSec: 0 });
+    const p = resolveParams({ settleMs: 0, brakeSwapOutPagesPerSec: 0, busyWaitMs: 0 });
     expect(p.settleMs).toBe(0);
+    expect(p.busyWaitMs).toBe(0);
     expect(p.brakeSwapOutPagesPerSec).toBe(0);
   });
 

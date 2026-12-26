@@ -48,6 +48,7 @@ export interface UnitOutcome {
 export type WaitReason =
   | { kind: 'ahead'; units: number }
   | { kind: 'no-room'; neededBytes: number; freeBytes: number }
+  | { kind: 'no-cores'; neededCores: number; freeCores: number }
   | { kind: 'ceiling'; running: number; max: number }
   | { kind: 'holds'; resource: string; heldBy: UnitKey }
   | { kind: 'exclusive'; role: 'self' | 'other'; running: number }

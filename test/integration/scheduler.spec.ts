@@ -44,7 +44,9 @@ const POLICY = `{
     "brakePressureLevel": 5,
     "brakeSwapOutPagesPerSec": 1e12,
     "brakeKernelCpuCores": 1e6,
-    "brakeLoadPerCore": 1e6
+    "brakeLoadPerCore": 1e6,
+    "cpuFraction": 1e6,
+    "busyWaitMs": 0
   }
 }
 `;
