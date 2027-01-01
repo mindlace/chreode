@@ -122,8 +122,7 @@ function unit(label: string): UnitSpec {
   return {
     key: { repo: 'acme/app', label, variant: '' },
     cwd: '/work/app',
-    command: `npm run ${label}`,
-    holds: []
+    command: `npm run ${label}`
   };
 }
 
@@ -178,7 +177,7 @@ describe('openSession', () => {
         requestId: 'r1',
         origin: 'signoff',
         jobId: null,
-        units: request.units,
+        units: request.units.map((u) => ({ ...u, holds: [] })),
         worktree: '/work/app'
       }
     });

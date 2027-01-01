@@ -52,7 +52,7 @@ function grant(key: UnitKey): LogRecord {
     unitIndex: 0,
     attempt: 1,
     exclusive: false,
-    unit: { key, cwd: '/w', command: 'x', holds: [] },
+    unit: { key, cwd: '/w', command: 'x' },
     origin: 'run',
     waitMs: 0,
     alongside: []

@@ -202,8 +202,7 @@ export async function runSignoffReport(
           unit: {
             key: { repo: d.repo(), label: 'afterMerge', variant: '' },
             cwd: d.cwd(),
-            command,
-            holds: []
+            command
           }
         },
         signoffEnv(),

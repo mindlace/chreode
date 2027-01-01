@@ -63,25 +63,6 @@ describe('admission step', () => {
     expect(b.grants().map((g) => g.grantId)).toEqual(['g2']);
   });
 
-  it('keeps apart two units that share a holds entry', () => {
-    const h = harness();
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const ra = a.enqueue([{ holds: ['db'] }]);
-    const rb = b.enqueue([{ holds: ['gpu', 'db'] }]);
-    a.want(ra, 0);
-    b.want(rb, 0);
-    expect(b.grants()).toEqual([]);
-    expect(b.sent.at(-1)).toEqual({
-      type: 'queued',
-      requestId: rb,
-      ahead: 1,
-      reason: { kind: 'holds', resource: 'db', heldBy: { repo: 'r', label: 'u1', variant: '' } }
-    });
-  });
-
   it('logs a grant with its wait and the grants alongside it', async () => {
     const h = harness({ ready: false });
     const a = h.client();

@@ -33,8 +33,6 @@ export interface StepConfig {
   policeStderr?: boolean;
   /** Hard wall-clock ceiling; the step's process group is SIGKILLed past it. */
   timeoutMs?: number;
-  /** Resources this step holds while it runs, e.g. `port:4173`. No whitespace. */
-  holds?: string[];
   /** Whether a failure beside other work is rerun once; default true. False suits a step that
    *  gives the same answer every time, such as lint. */
   rerun?: boolean;
@@ -154,7 +152,6 @@ export interface ChreodeConfig {
 }
 
 export interface ResolvedStep extends StepConfig {
-  holds: string[];
   supersededBy: string[];
   after: string[];
   policeStderr: boolean;

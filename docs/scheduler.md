@@ -2,7 +2,7 @@
 
 ## What it does
 
-chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
+chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It never kills or slows work that is running. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
 **An empty machine never waits.** When chreode is running nothing, the first unit in the queue starts at once, whatever the machine shows.
 
@@ -98,12 +98,6 @@ import { gate } from '@mindlace/chreode/gate';
 gate({ label: 'unit' });
 ```
 
-In `playwright.config.ts`, name the fixed ports the suite uses so that two runs never share one:
-
-```ts
-gate({ label: 'e2e', holds: ['port:4173'] });
-```
-
 Then let the runner start as many workers as the unit may use. `workers(max)` gives that number. Call it after `gate()`, in vitest's `maxWorkers`:
 
 ```ts
@@ -121,7 +115,7 @@ and in Playwright's `workers`:
 ```ts
 import { gate, workers } from '@mindlace/chreode/gate';
 
-gate({ label: 'e2e', holds: ['port:4173'] });
+gate({ label: 'e2e' });
 
 export default defineConfig({
   workers: workers(4)
@@ -132,11 +126,11 @@ export default defineConfig({
 
 The allowance is in `CHREODE_CORES`. When the scheduler admits a unit, it sets the variable to the cores the running units leave free at that moment, or half the machine's cores, whichever is more, rounded down and at least 1. A unit that starts on an empty machine gets every core. When chreode runs units one at a time without a scheduler, it sets 80% of the machine's cores. A unit that was forced gets no allowance, and the variable is removed. The allowance is advice: nothing enforces it. With no grant, as when a runner is started directly with no scheduler, a value you set by hand is kept.
 
-In `chreode.config.ts`, a step that uses a fixed port says so with `holds`, and `mediate` lists the commands agents must not run directly, with the command to use instead:
+In `chreode.config.ts`, `mediate` lists the commands agents must not run directly, with the command to use instead:
 
 ```ts
 steps: [
-  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], holds: ['port:4173'] }
+  { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'] }
 ],
 mediate: [
   { match: 'tsc', use: 'npm run typecheck' },
@@ -145,9 +139,9 @@ mediate: [
 ]
 ```
 
-The steps of a `signoff` or `check` are asked for at once, each as a request of its own, so they run side by side when the machine can carry them. `holds` keeps apart steps anywhere on the machine; `after` keeps apart steps of one run that write the same files. See [Steps that must take turns](../README.md#steps-that-must-take-turns).
+The steps of a `signoff` or `check` are asked for at once, each as a request of its own, so they run side by side when the machine can carry them. `after` keeps apart steps that write the same files. See [Steps that must take turns](../README.md#steps-that-must-take-turns).
 
-Each `holds` entry is a non-empty string with no whitespace. A `match` is a program name or `npm run <script>`, and no two entries share one.
+A `match` is a program name or `npm run <script>`, and no two entries share one.
 
 Then set the repo up in one command:
 
@@ -277,7 +271,7 @@ waited ahead 400 s
 
 - **Cores in use while work waits** is the median, over the samples taken while any unit waited, of the running units' cores added together. A sample in which a running unit has no measure yet is left out.
 - **Runs** are the `signoff` and `check` jobs in which two steps or more ran: how many, the median time from a job's first request to its last release, and the median of each job's longest step. A rerun belongs to the same run, and the longest step is the longest single attempt. A job with a step that the log does not show ending is left out.
-- **Waited** adds up the time units waited, by the reason each was given, so two units waiting ten seconds count twenty. The log gains a decision only when the admitted unit, the brakes or the set of waiting units change, so a unit's reason is taken to hold until the next decision. The time a scheduler was not running does not count, nor does a unit held back by `holds` or by an exclusive unit before the policy is asked: no decision names it.
+- **Waited** adds up the time units waited, by the reason each was given, so two units waiting ten seconds count twenty. The log gains a decision only when the admitted unit, the brakes or the set of waiting units change, so a unit's reason is taken to hold until the next decision. The time a scheduler was not running does not count, nor does a unit held back by an exclusive unit before the policy is asked: no decision names it.
 
 `scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
 

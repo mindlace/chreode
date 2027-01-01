@@ -1,6 +1,5 @@
 export interface GateRequest {
   label: string;
-  holds: string[];
   holderPid: number;
   cwd: string;
   argv: string[];

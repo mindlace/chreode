@@ -29,7 +29,7 @@ const est = (peakBytes: number, durationMs: number): UnitEstimate => ({
 function waiting(id: string, estimate: UnitEstimate | null = null): WaitingUnit {
   return {
     id,
-    unit: { key: { repo: 'r', label: id, variant: '' }, cwd: '/', command: 'true', holds: [] },
+    unit: { key: { repo: 'r', label: id, variant: '' }, cwd: '/', command: 'true' },
     origin: 'signoff',
     enqueuedAt: 0,
     wantedAt: 0,
@@ -43,8 +43,7 @@ function running(grantId: string, over: Partial<RunningUnit> = {}): RunningUnit 
     unit: {
       key: { repo: 'r', label: grantId, variant: '' },
       cwd: '/',
-      command: 'true',
-      holds: []
+      command: 'true'
     },
     origin: 'signoff',
     grantedAt: NOW,

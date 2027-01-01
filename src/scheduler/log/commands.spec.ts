@@ -47,7 +47,8 @@ function harness() {
         key: { repo: 'o/r', label: 'unit', variant: '' },
         cwd: '/w',
         command: 'x',
-        holds: []
+        // Logs from before 1.0 have it in every unit, and still load.
+        ...{ holds: ['port:4173'] }
       },
       origin: 'run',
       waitMs: 0,

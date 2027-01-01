@@ -48,7 +48,6 @@ const CONFIG: ResolvedConfig = {
       after: [],
       policeStderr: false,
       timeoutMs: 1000,
-      holds: [],
       rerun: true
     },
     {
@@ -59,7 +58,6 @@ const CONFIG: ResolvedConfig = {
       after: [],
       policeStderr: false,
       timeoutMs: 1000,
-      holds: [],
       rerun: true
     }
   ]
@@ -129,8 +127,7 @@ async function harness(over: Record<string, Response> = {}, options: Options = {
       const made = steps.map((s) => ({
         key: { repo, label: s.label, variant: '' },
         cwd,
-        command: s.command,
-        holds: s.holds
+        command: s.command
       })) as UnitSpec[];
       units.push(...made);
       return made;

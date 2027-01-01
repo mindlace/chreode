@@ -292,23 +292,9 @@ describe('command table', () => {
     ],
     [['check'], 'check', { skip: [], detach: true }],
     [
-      [
-        'run',
-        '--label',
-        't',
-        '--holds',
-        'port:1',
-        '--holds',
-        'db',
-        '--wait',
-        '1h',
-        '--',
-        'tsc',
-        '-p',
-        'x'
-      ],
+      ['run', '--label', 't', '--wait', '1h', '--', 'tsc', '-p', 'x'],
       'run',
-      { label: 't', holds: ['port:1', 'db'], wait: '1h', detach: true, command: ['tsc', '-p', 'x'] }
+      { label: 't', wait: '1h', detach: true, command: ['tsc', '-p', 'x'] }
     ],
     [
       ['run', '--json', '--no-detach', '--', 'true'],
@@ -510,9 +496,6 @@ describe('main', () => {
         'run',
         '--label',
         't',
-        '--holds',
-        'db',
-        '--holds=port:1',
         '--json',
         '--wait=5m',
         '--no-detach',
@@ -523,7 +506,6 @@ describe('main', () => {
       expect([code, lines]).toEqual([0, []]);
       expect(commandCalls[0]!.args[0]).toEqual({
         label: 't',
-        holds: ['db', 'port:1'],
         json: true,
         wait: '5m',
         detach: false,
@@ -552,6 +534,27 @@ describe('main', () => {
       expect(commandCalls).toEqual([]);
     });
 
+    it.each([
+      [['run', '--label', 'test:e2e', '--holds', 'port:4173', '--', 'playwright', 'test']],
+      [['run', '--holds=port:4173', '--', 'playwright', 'test']]
+    ])('%j says that --holds is gone, returns 1 and calls no action', async (words) => {
+      const { code, lines } = await mainErr(...words);
+      expect([code, lines]).toEqual([
+        1,
+        [
+          '[chreode] run --holds: removed in 1.0. Let the command pick a free port; ' +
+            'run commands that share files one after the other'
+        ]
+      ]);
+      expect(commandCalls).toEqual([]);
+    });
+
+    it('after --, --holds is a word of the command', async () => {
+      const { code, lines } = await mainErr('run', '--', 'x', '--holds', 'y');
+      expect([code, lines]).toEqual([0, []]);
+      expect(commandCalls[0]!.args[0]).toMatchObject({ command: ['x', '--holds', 'y'] });
+    });
+
     it('gives run --label a -- x the label a and the command x', async () => {
       const { code, lines } = await mainErr('run', '--label', 'a', '--', 'x');
       expect([code, lines]).toEqual([0, []]);
@@ -565,7 +568,6 @@ describe('main', () => {
       [['run', '--label', '--help', '--', 'x']],
       [['run', '--label', '-h', '--', 'x']],
       [['run', '--wait', '--help', '--', 'x']],
-      [['run', '--holds', '--help', '--', 'x']],
       [['run', '--label', '--help']]
     ])('%j prints no form line and reaches the help of run', async (words) => {
       const { lines, out, exits } = await mainErr(...words);

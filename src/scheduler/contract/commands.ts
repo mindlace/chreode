@@ -22,7 +22,6 @@ export interface CheckFlags extends JobFlags {
 
 export interface RunFlags extends JobFlags {
   label?: string;
-  holds?: string[];
   command: string[];
 }
 

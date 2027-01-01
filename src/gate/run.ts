@@ -43,7 +43,6 @@ export function runGate(options: GateOptions, deps: GateDeps): void {
 
   const request: GateRequest = {
     label: options.label,
-    holds: options.holds ?? [],
     holderPid: deps.pid,
     cwd: deps.cwd,
     argv: deps.argv.slice(2)

@@ -38,7 +38,6 @@ export interface PlannedStep {
   command: string;
   policeStderr: boolean;
   timeoutMs: number;
-  holds: string[];
   rerun: boolean;
   /** The steps of this plan that must end before this one starts. */
   after: string[];
@@ -197,7 +196,6 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
       command,
       policeStderr: step.policeStderr,
       timeoutMs: step.timeoutMs,
-      holds: step.holds,
       rerun: step.rerun,
       after: step.after
     });

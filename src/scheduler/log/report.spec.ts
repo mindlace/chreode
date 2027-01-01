@@ -25,7 +25,7 @@ function grant(
     unitIndex: 0,
     attempt: o.attempt ?? 1,
     exclusive: false,
-    unit: { key: k, cwd: '/w', command: 'x', holds: [] },
+    unit: { key: k, cwd: '/w', command: 'x' },
     origin: 'run',
     waitMs: o.waitMs ?? 0,
     alongside: []

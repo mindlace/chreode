@@ -74,8 +74,7 @@ async function wait(
             variant: variantOf(request.argv)
           },
           cwd: request.cwd,
-          command: request.argv.join(' '),
-          holds: request.holds
+          command: request.argv.join(' ')
         }
       ]
     }

@@ -45,7 +45,6 @@ const CONFIG: ResolvedConfig = {
       after: [],
       policeStderr: false,
       timeoutMs: 1000,
-      holds: [],
       rerun: true
     }
   ]
@@ -475,8 +474,7 @@ describe('runSignoff', () => {
           {
             key: { repo: 'o/r', label: 'afterMerge', variant: '' },
             cwd: '/r',
-            command: 'npm install',
-            holds: []
+            command: 'npm install'
           }
         ]
       });
@@ -661,8 +659,7 @@ describe('runSignoffReport', () => {
           {
             key: { repo: 'o/r', label: 'lint', variant: '' },
             cwd: '/r',
-            command: 'npm run lint',
-            holds: []
+            command: 'npm run lint'
           }
         ]
       }

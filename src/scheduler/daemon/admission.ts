@@ -60,20 +60,6 @@ function giveReason(ctx: CoreCtx, request: RequestEntry, reason: WaitReason, tel
   });
 }
 
-function sharedHold(ctx: CoreCtx, request: RequestEntry): WaitReason | null {
-  const want = request.want;
-  if (want === null) return null;
-  const holds = request.spec.units[want.unitIndex]?.holds ?? [];
-  for (const resource of holds) {
-    for (const grant of ctx.state.grants.values()) {
-      if (grant.unit.holds.includes(resource)) {
-        return { kind: 'holds', resource, heldBy: grant.unit.key };
-      }
-    }
-  }
-  return null;
-}
-
 function worktreeOf(request: RequestEntry): { worktree?: string } {
   const { worktree } = request.spec;
   return worktree === undefined ? {} : { worktree };
@@ -97,14 +83,6 @@ export function admissionStep(ctx: CoreCtx): void {
 
   const held = state.grants.size;
   const others: WaitReason = { kind: 'exclusive', role: 'other', running: held };
-
-  // Step 3: a shared holds entry with a held grant.
-  candidates = candidates.filter((c) => {
-    const reason = sharedHold(ctx, c.request);
-    if (reason === null) return true;
-    giveReason(ctx, c.request, reason);
-    return false;
-  });
 
   // Step 4: an exclusive grant is held.
   if ([...state.grants.values()].some((g) => g.exclusive)) {

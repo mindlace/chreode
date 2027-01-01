@@ -25,8 +25,7 @@ export function unitsFor(steps: readonly PlannedStep[], repo: string, cwd: strin
   return steps.map((step) => ({
     key: { repo, label: step.label, variant: '' },
     cwd,
-    command: step.command,
-    holds: step.holds
+    command: step.command
   }));
 }
 

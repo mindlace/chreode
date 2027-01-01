@@ -134,7 +134,6 @@ export function buildProgram(
     .description('run a command through the scheduler')
     .argument('<command...>', 'the command and its arguments, after --')
     .option('--label <label>', 'name the run')
-    .option('--holds <resource>', 'hold a resource while running; repeatable', collect, [])
     .option('--json', 'print the result as JSON')
     .option('--wait <duration>', 'wait at most this long for the job (e.g. 30s, 10m, 1h)')
     .option('--no-detach', 'stay attached to the job until it ends')
@@ -259,6 +258,10 @@ export function buildProgram(
 
 const RUN_FORM = 'chreode run [options] -- <command...>';
 
+const HOLDS_GONE =
+  'run --holds: removed in 1.0. Let the command pick a free port; ' +
+  'run commands that share files one after the other';
+
 const HELP = ['--help', '-h'];
 
 /**
@@ -266,9 +269,9 @@ const HELP = ['--help', '-h'];
  * `--`. `help`: a `--help` or `-h` before the first `--` (anywhere, with no `--`), even where an
  * option's value should be; `main` then gives the program `run --help`. `ok`: only `run`'s own
  * options before the first `--`, each value-taking one with its value before it, and at least one
- * word after it. `form`: anything else.
+ * word after it. `holds`: as `ok` up to a `--holds`, which is gone. `form`: anything else.
  */
-function runWords(run: Command, words: string[]): 'help' | 'ok' | 'form' {
+function runWords(run: Command, words: string[]): 'help' | 'ok' | 'holds' | 'form' {
   const sep = words.indexOf('--');
   const before = sep === -1 ? words : words.slice(0, sep);
   if (before.some((w) => HELP.includes(w))) return 'help';
@@ -278,6 +281,7 @@ function runWords(run: Command, words: string[]): 'help' | 'ok' | 'form' {
     const word = before[i]!;
     const eq = word.startsWith('--') ? word.indexOf('=') : -1;
     const flag = eq === -1 ? word : word.slice(0, eq);
+    if (flag === '--holds') return 'holds';
     const option = options.find((o) => o.long === flag || o.short === flag);
     if (!option) return 'form';
     if (eq !== -1 && !option.required) return 'form';
@@ -331,6 +335,10 @@ export async function main(
   const verdict = words[0] === 'run' ? runWords(run, words.slice(1)) : 'ok';
   if (verdict === 'form') {
     console.error(`[chreode] usage: ${RUN_FORM}`);
+    return 1;
+  }
+  if (verdict === 'holds') {
+    console.error(`[chreode] ${HOLDS_GONE}`);
     return 1;
   }
   // A help word wins even where an option's value should be, so the parser gets `run --help` alone.

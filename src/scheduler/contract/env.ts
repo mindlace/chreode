@@ -1,6 +1,5 @@
 export interface GateOptions {
   label: string;
-  holds?: string[];
 }
 
 export const ENV = {

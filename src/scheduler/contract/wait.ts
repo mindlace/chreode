@@ -12,8 +12,6 @@ export function describeWait(reason: WaitReason): string {
       return `waiting for CPU: needs ${reason.neededCores.toFixed(1)} cores, ${reason.freeCores.toFixed(1)} free`;
     case 'ceiling':
       return `waiting: ${reason.running} units already running (limit ${reason.max})`;
-    case 'holds':
-      return `waiting for ${reason.resource}, held by ${reason.heldBy.label} in ${reason.heldBy.repo}`;
     case 'exclusive':
       return reason.role === 'self'
         ? `waiting for ${reason.running} running unit(s) to finish, to run alone`

@@ -55,7 +55,7 @@ const STEP_KEYS = new Set([
   'after',
   'policeStderr',
   'timeoutMs',
-  'holds',
+  'holds', // removed: known only so that it gets its own message
   'rerun'
 ]);
 const MEDIATE_KEYS = new Set(['match', 'use']);
@@ -183,15 +183,10 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
     if (step.policeStderr !== undefined && typeof step.policeStderr !== 'boolean') {
       problems.push(`${where}.policeStderr: must be a boolean`);
     }
-    if (
-      step.holds !== undefined &&
-      !(
-        Array.isArray(step.holds) &&
-        step.holds.every((h) => typeof h === 'string' && /^\S+$/.test(h))
-      )
-    ) {
+    if (step.holds !== undefined) {
       problems.push(
-        `${where}.holds: must be an array of resource names (non-empty, no whitespace)`
+        `${where}.holds: removed in 1.0. Let the command pick a free port; ` +
+          'for steps that share files, use "after"'
       );
     }
     if (step.rerun !== undefined && typeof step.rerun !== 'boolean') {
@@ -207,8 +202,6 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
       after: isStringArray(step.after) ? step.after : [],
       policeStderr: step.policeStderr === true,
       rerun: step.rerun !== false,
-      holds:
-        isStringArray(step.holds) && step.holds.every((h) => /^\S+$/.test(h)) ? step.holds : [],
       timeoutMs: typeof t === 'number' && t > 0 ? t : DEFAULT_TIMEOUT_MS
     });
   });
