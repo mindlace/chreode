@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fakeExec, type Response } from '../../test/support/fake-exec.js';
 import { resolveTiming, type ResolvedConfig } from '../config/types.js';
@@ -308,12 +311,14 @@ describe('runCheck run', () => {
   it('hands the context through', async () => {
     const signal = new AbortController().signal;
     const onWait = () => {};
-    const onStep = () => {};
+    const heard: StepResult[] = [];
+    const onStep = (r: StepResult) => void heard.push(r);
     const h = await harness({}, { ctx: { signal, onWait, onStep } });
     const sessionDeps = h.opened[0]?.deps as Record<string, unknown>;
     expect(sessionDeps.onWait).toBe(onWait);
     expect(sessionDeps.signal).toBe(signal);
-    expect(h.runCalls[0]?.deps.onStep).toBe(onStep);
+    h.runCalls[0]?.deps.onStep(result('lint'));
+    expect(heard).toEqual([result('lint')]);
 
     const bare = await harness();
     const bareDeps = bare.opened[0]?.deps as Record<string, unknown>;
@@ -378,6 +383,28 @@ describe('runCheck run', () => {
     );
     expect(h.report.exitCode).toBe(0);
     expect(h.calls).toContain(NOTE);
+  });
+
+  it('skips a step that passed before, still names it in the note, and --base runs it', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'chreode-check-')), 'passes.json');
+    const over: Record<string, Response> = {
+      'git rev-parse --path-format=absolute --git-path chreode/passes.json': `${file}\n`,
+      'git merge-base --is-ancestor h h': '',
+      'git rev-parse --verify b^{commit}': 'b\n'
+    };
+    const first = await harness(over);
+    first.runCalls[0]!.deps.onStep(result('lint'));
+    const second = await harness(over);
+    expect(second.runCalls[0]?.steps.map((s) => s.label)).toEqual(['unit']);
+    expect(second.logs).toContain(
+      '[chreode] skipping lint (passed at h; nothing it reads has changed)'
+    );
+    expect(second.calls).toContain(NOTE);
+    for (const opts of [{ base: 'b' }, { full: true }]) {
+      first.runCalls[0]!.deps.onStep(result('lint'));
+      const all = await harness(over, { opts });
+      expect(all.runCalls[0]?.steps.map((s) => s.label)).toEqual(['lint', 'unit']);
+    }
   });
 
   it('fails when HEAD moved during the run', async () => {

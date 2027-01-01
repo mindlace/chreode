@@ -18,6 +18,7 @@ import {
   type TelemetryRecord
 } from '../scheduler/contract/index.js';
 import { commandDeps, runsInline, submitAndWatch, type CommandDeps } from '../signoff/command.js';
+import { passRecorder, passStore, passedSince } from '../signoff/passes.js';
 import { PlanError, planSignoff, type Plan } from '../signoff/plan.js';
 import { printPlan } from '../signoff/run.js';
 import { readTelemetry } from '../telemetry/index.js';
@@ -142,6 +143,7 @@ export async function runCheck(
   }
 
   // 4. Plan
+  const passes = passStore(d.exec, d.log);
   const paths = committedPaths(base, head, d.exec);
   let plan: Plan;
   try {
@@ -152,7 +154,10 @@ export async function runCheck(
       base,
       head,
       isWorktree: isWorktree(d.exec),
-      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec)
+      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec),
+      ...(opts.full || opts.base !== null
+        ? {}
+        : { passedSince: passedSince(passes, { head, now: d.now(), exec: d.exec }) })
     });
   } catch (err) {
     if (err instanceof PlanError) {
@@ -173,6 +178,7 @@ export async function runCheck(
       sessionDeps.signal = ctx.signal;
     }
     const units = d.unitsFor(plan.steps, d.repo(), d.cwd());
+    const recordPass = passRecorder(passes, plan.steps, { head, now: d.now, exec: d.exec });
     const session = await d.openSession({ origin: 'check', units }, sessionDeps);
     try {
       results = await d.runScheduledSteps(plan.steps, {
@@ -187,7 +193,10 @@ export async function runCheck(
         sha: head,
         now: d.now,
         log: d.log,
-        onStep: ctx?.onStep ?? (() => {})
+        onStep: (result) => {
+          recordPass(result);
+          ctx?.onStep(result);
+        }
       });
     } finally {
       await session.close();
@@ -217,11 +226,7 @@ export async function runCheck(
   if (withheld.length > 0) {
     d.log(`[chreode] check passed at ${head}; no note written (${withheld.join(', ')})`);
   } else {
-    writeCheckNote(
-      head,
-      plan.steps.map((s) => s.label),
-      d.exec
-    );
+    writeCheckNote(head, plan.covered, d.exec);
     d.log(`[chreode] check passed at ${head}`);
   }
   return { exitCode: 0, steps: results };

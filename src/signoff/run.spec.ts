@@ -308,6 +308,64 @@ describe('runSignoff', () => {
     expect(h.calls.some((c) => c.startsWith('git show'))).toBe(false);
   });
 
+  describe('steps that already passed', () => {
+    const TWO: ResolvedConfig = {
+      ...CONFIG,
+      steps: [CONFIG.steps[0]!, { ...CONFIG.steps[0]!, label: 'unit', run: 'npm test' }]
+    };
+    const remembering = (): Record<string, Response> => ({
+      ...IGNORED,
+      'git rev-parse --path-format=absolute --git-path chreode/passes.json': join(
+        mkdtempSync(join(tmpdir(), 'chreode-run-')),
+        'passes.json'
+      ),
+      'git merge-base --is-ancestor h h': ''
+    });
+    /** Each harness has its own clock; a pass must not come from the next one's future. */
+    const at0 = (h: { deps: Partial<SignoffDeps> }) => ({ ...h.deps, now: () => 0 });
+    const ranIn = (h: { events: string[] }) => h.events.filter((e) => e.startsWith('run '));
+
+    it('after a failure only the failed step runs, and the note names both', async () => {
+      const over = remembering();
+      const first = harness(over, [{}, FAILS[0]]);
+      expect(await runSignoff(load(TWO), OPTS, at0(first))).toBe(1);
+      const second = harness(over);
+      expect(await runSignoff(load(TWO), OPTS, at0(second))).toBe(0);
+      expect(second.events).toEqual([
+        'open',
+        'run unit',
+        'close',
+        'push',
+        'status h signed off by me@example.com',
+        'note h ["lint","unit"]'
+      ]);
+    });
+
+    it('--full and --base run every step', async () => {
+      const over = remembering();
+      for (const opts of [OPTS, { ...OPTS, full: true }, { ...OPTS, base: 'b' }]) {
+        const h = harness(over);
+        expect(await runSignoff(load(TWO), opts, at0(h))).toBe(0);
+        expect(ranIn(h)).toEqual(['run lint', 'run unit']);
+      }
+    });
+
+    it('a flake that escalated makes the next signoff run the steps again', async () => {
+      const over = remembering();
+      const first = harness(over);
+      const flakeLog = join(mkdtempSync(join(tmpdir(), 'chreode-run-')), 'flakes.jsonl');
+      appendFlakeEvent(EVENT, flakeLog);
+      const open = [{ number: 42, title: TITLE, url: 'https://gh/i/42', labels: ['flake'] }];
+      const ledger = fakeLedger(first.events, { open, prior: 1 });
+      const config = { ...TWO, flakes: FLAKY_CONFIG.flakes };
+      expect(await runSignoff(load(config), OPTS, { ...at0(first), flakeLog, ledger })).toBe(1);
+      expect(ranIn(first)).toEqual(['run lint', 'run unit']);
+      const second = harness(over);
+      expect(await runSignoff(load(config), OPTS, { ...at0(second), flakeLog, ledger })).toBe(0);
+      expect(ranIn(second)).toEqual(['run lint', 'run unit']);
+    });
+  });
+
   it('a failing step exits 1, closes the session, and posts nothing', async () => {
     const h = harness({}, FAILS);
     expect(await runSignoff(load(CONFIG), OPTS, h.deps)).toBe(1);

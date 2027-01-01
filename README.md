@@ -81,7 +81,8 @@ command is killed.
 4. **Plan**: changed paths (both sides of renames, deletions included) → triggers (first
    matching rule; a path no rule matches fires every trigger, unless it is a version-only
    `package.json` / `package-lock.json` bump, which fires `versionBumpTriggers`) → steps
-   (`when`, `if`, `--skip`, `supersededBy`). The plan and every skipped step's reason are printed.
+   (`when`, `if`, `--skip`, `supersededBy`) → minus the steps that
+   [already passed](#steps-that-already-passed). The plan and every skipped step's reason are printed.
 5. **Run** the steps in order. Each step waits for a grant from the machine's scheduler,
    which runs work from every chreode repo side by side when the machine can carry it. A
    step that fails alongside other work is rerun once alone. Each step runs in its own
@@ -95,7 +96,7 @@ command is killed.
 
 | Flag                | Env                      | Effect                                                                                                                       |
 | ------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `--full`            | `CHREODE_FULL=1`         | Ignore the incremental base; run every step                                                                                  |
+| `--full`            | `CHREODE_FULL=1`         | Ignore the incremental base and earlier passes; run every step                                                               |
 | `--dry-run`         |                          | Merge and run `afterMerge`, then print the plan and stop without running steps; add `--no-merge` for a side-effect-free look |
 | `--no-merge`        | `CHREODE_NO_MERGE=1`     | Do not merge `origin/<baseBranch>` first                                                                                     |
 | `--no-push`         | `CHREODE_NO_PUSH=1`      | Do not push (the commit must already be on origin)                                                                           |
@@ -115,6 +116,27 @@ cannot reach a scheduler takes the same lock and runs its steps one at a time, w
 an hour. `CHREODE_LOCK_PATH` moves the lock and, set by itself, also turns the scheduler off;
 it is for test isolation only. `CHREODE_NO_SCHEDULER=1` and a set `CI` turn the scheduler off
 as well. The rest is in [docs/scheduler.md](docs/scheduler.md).
+
+#### Steps that already passed
+
+`signoff` and `check` record each step's pass with the commit it passed on, and skip a planned
+step when all of these hold:
+
+- that commit is an ancestor of HEAD;
+- the step's command is the same;
+- no path changed since then fires one of the step's triggers;
+- the pass is under 24 hours old, since some steps read published data.
+
+So after a failure, a fix reruns the step that failed and only the others its paths trigger.
+Changes that came with a merge of `origin/<baseBranch>` count too. The note and status are those
+of a full run, and the note names the skipped steps.
+
+Only a clean pass is recorded: not one on a rerun, not one with stderr waived, and not one that
+ended with the checkout dirty or HEAD moved. A step's record is dropped when the step starts
+again, and when a flake escalates every step of that signoff must run again. A command that
+changes with each commit, such as one holding the head sha, always runs. `--full` and `--base`
+ignore the records. They are in the worktree's own git directory, at
+`git rev-parse --git-path chreode/passes.json`; deleting the file is safe.
 
 ### `chreode protect`
 

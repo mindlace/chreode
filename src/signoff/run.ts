@@ -28,6 +28,7 @@ import {
   type StepResult
 } from '../scheduler/contract/index.js';
 import { readTelemetry } from '../telemetry/index.js';
+import { passRecorder, passStore, passedSince } from './passes.js';
 import { PlanError, describeSkip, planSignoff, type Plan } from './plan.js';
 import { PreconditionError, checkPreconditions, type Preconditions } from './preconditions.js';
 import { defaultTailEffects, runTail, type TailEffects } from './tail.js';
@@ -128,9 +129,9 @@ export function printPlan(
     log(`[chreode] version-only: ${plan.versionOnly.join(', ')}`);
   }
   log(`[chreode] triggers: ${plan.triggers.length > 0 ? plan.triggers.join(', ') : '(none)'}`);
-  log(
-    `[chreode] plan: ${plan.steps.length > 0 ? plan.steps.map((s) => s.label).join(', ') : '(no steps: a no-op signoff)'}`
-  );
+  const nothing =
+    plan.covered.length > 0 ? '(no steps: each has already passed)' : '(no steps: a no-op signoff)';
+  log(`[chreode] plan: ${plan.steps.map((s) => s.label).join(', ') || nothing}`);
   for (const { label, reason } of plan.skipped) {
     log(`[chreode] skipping ${label} (${describeSkip(reason)})`);
   }
@@ -250,6 +251,7 @@ export async function runSignoffReport(
   }
 
   // 4. Plan
+  const passes = passStore(d.exec, d.warn);
   const paths = committedPaths(base, head, d.exec);
   let plan: Plan;
   try {
@@ -260,7 +262,10 @@ export async function runSignoffReport(
       base,
       head,
       isWorktree: isWorktree(d.exec),
-      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec)
+      versionOnly: opts.full ? [] : versionOnlyPaths(base, head, paths, d.exec),
+      ...(opts.full || opts.base !== null
+        ? {}
+        : { passedSince: passedSince(passes, { head, now: d.now(), exec: d.exec }) })
     });
   } catch (err) {
     if (err instanceof PlanError) {
@@ -283,6 +288,7 @@ export async function runSignoffReport(
   const results: StepResult[] = [];
   let stepsFailed = false;
   if (plan.steps.length > 0) {
+    const recordPass = passRecorder(passes, plan.steps, { head, now: d.now, exec: d.exec });
     const session = await d.openSession({
       origin: 'signoff',
       units: unitsFor(plan.steps, d.repo(), d.cwd())
@@ -298,6 +304,7 @@ export async function runSignoffReport(
         log: d.log,
         onStep: (result) => {
           results.push(result);
+          recordPass(result);
           ctx?.onStep(result);
         }
       });
@@ -335,6 +342,8 @@ export async function runSignoffReport(
     if (failure !== undefined) {
       d.error(failure);
       escalated = true;
+      // The flake came from a step that passed: the next signoff must run it again.
+      passes.forget(plan.covered);
     }
   }
   if (stepsFailed || escalated) return { exitCode: 1, steps: results };
@@ -360,7 +369,7 @@ export async function runSignoffReport(
         sha: head,
         signer: pre.signer,
         noPush: opts.noPush,
-        ranLabels: plan.steps.map((s) => s.label),
+        ranLabels: plan.covered,
         skippedByFlag: plan.skippedByFlag,
         allowedStderr,
         baseFlag: opts.base,
