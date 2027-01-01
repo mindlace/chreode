@@ -16,8 +16,14 @@ import { versionOnlyPaths } from '../git/version-only.js';
 import { repoInfo, type RepoInfo } from '../github/status.js';
 import { defaultExec, runShell, type Exec } from '../run/exec.js';
 import { withGrant } from '../run/granted.js';
-import { failureLine, runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
-import { openSession } from '../scheduler/client/index.js';
+import {
+  failureLine,
+  runScheduledSteps,
+  STEP_MAX_WAIT_MS,
+  stepRunner,
+  unitsFor
+} from '../run/scheduled.js';
+import { openSession, type ClientDeps } from '../scheduler/client/index.js';
 import {
   repoId,
   type RequestSpec,
@@ -47,7 +53,10 @@ export interface SignoffDeps {
   exec: Exec;
   /** Runs afterMerge under its grant. */
   runShell: typeof runShell;
-  openSession: (request: Pick<RequestSpec, 'origin' | 'units'>) => Promise<Session>;
+  openSession: (
+    request: Pick<RequestSpec, 'origin' | 'units'>,
+    over?: Partial<ClientDeps>
+  ) => Promise<Session>;
   runStep: ScheduledRunDeps['runStep'];
   readTelemetry: ScheduledRunDeps['readTelemetry'];
   repo: () => string;
@@ -81,8 +90,11 @@ function defaultDeps(
   return {
     exec: defaultExec,
     runShell,
-    openSession: (request) =>
-      ctx ? openSession(request, { onWait: ctx.onWait, signal: ctx.signal }) : openSession(request),
+    openSession: (request, over) =>
+      openSession(request, {
+        ...(ctx ? { onWait: ctx.onWait, signal: ctx.signal } : {}),
+        ...over
+      }),
     runStep: stepRunner({
       allowStderr: opts.allowStderr,
       allowlist: config.stderrAllowlist,
@@ -291,13 +303,15 @@ export async function runSignoffReport(
   let stepsFailed = false;
   if (plan.steps.length > 0) {
     const recordPass = passRecorder(passes, plan.steps, { head, now: d.now, exec: d.exec });
-    const session = await d.openSession({
-      origin: 'signoff',
-      units: unitsFor(plan.steps, d.repo(), d.cwd())
-    });
+    const repo = d.repo();
     try {
       results = await runScheduledSteps(plan.steps, {
-        session,
+        openSession: (step, onWait) =>
+          d.openSession(
+            { origin: 'signoff', units: unitsFor([step], repo, d.cwd()) },
+            { onWait, quietWaits: true, maxWaitMs: STEP_MAX_WAIT_MS }
+          ),
+        onWait: ctx?.onWait,
         runStep: d.runStep,
         readTelemetry: d.readTelemetry,
         appendFlake: config.flakes !== null ? (event) => appendFlakeEvent(event, d.flakeLog) : null,
@@ -313,8 +327,6 @@ export async function runSignoffReport(
     } catch (err) {
       d.error(`[chreode] ${message(err)}`);
       stepsFailed = true;
-    } finally {
-      await session.close();
     }
   }
   const failures = failureLine(results);
@@ -322,7 +334,7 @@ export async function runSignoffReport(
   const allowedStderr = results.filter((r) => r.outcome === 'allowed-stderr').map((r) => r.label);
 
   // 6. Flakes: after the steps, passed or failed, so a flake is charged to the run that saw
-  //    it. Network, not machine load: the session is already closed.
+  //    it. Network, not machine load: every session is already closed.
   let escalated = false;
   if (config.flakes !== null) {
     const outcome = runFlakePhase({

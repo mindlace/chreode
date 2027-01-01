@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PlannedStep } from '../signoff/plan.js';
+import { keepOutput } from './output.js';
 import {
   runStepAttempt,
   runWithTimeout,
@@ -21,6 +23,7 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   timeoutMs: 10_000,
   holds: [],
   rerun: true,
+  after: [],
   ...over
 });
 const result = (over: Partial<RunResult>): RunResult => ({
@@ -265,5 +268,78 @@ describe('runStepAttempt', () => {
     expect(a.durationMs).toBe(250);
     expect(readsAtRun).toEqual([1]);
     expect(reads).toBe(2);
+  });
+});
+
+describe('runStepAttempt with its output kept apart', () => {
+  /** Runs real commands at once; every line printed, in order, from whichever step. */
+  async function run(steps: PlannedStep[], over: Partial<StepRunOptions> = {}) {
+    let printed = '';
+    const opts: StepRunOptions = {
+      allowStderr: false,
+      allowlist: [],
+      keepOutput: true,
+      log: (m) => void (printed += `${m}\n`),
+      error: (m) => void (printed += `${m}\n`),
+      writeStdout: (b) => void (printed += Buffer.from(b).toString()),
+      writeStderr: (s) => void (printed += s),
+      now: () => 0,
+      ...over
+    };
+    const attempts = await Promise.all(steps.map((s) => runStepAttempt(s, opts, {}, () => {})));
+    const files = [...printed.matchAll(/\(output: (.+)\)/g)].map((m) => m[1]!);
+    return { attempts, printed, files };
+  }
+
+  it('prints each step whole as it ends, with a line as it starts, and deletes the files', async () => {
+    const pipe = join(mkdtempSync(join(tmpdir(), 'chreode-step-')), 'pipe');
+    execFileSync('mkfifo', [pipe]);
+    const a = `echo a1; read x < ${pipe}; echo a2 >&2; printf a3; exit 3`;
+    const b = `echo b1; echo go > ${pipe}; echo b2`;
+    const { attempts, printed, files } = await run([
+      step({ label: 'a', command: a }),
+      step({ label: 'b/x', command: b })
+    ]);
+    expect(attempts.map((x) => x.outcome)).toEqual(['failed', 'passed']);
+    const started =
+      `[chreode] a: started: ${a} (output: ${files[0]})\n` +
+      `[chreode] b/x: started: ${b} (output: ${files[1]})\n`;
+    const blockA = '[chreode] a: failed in 0s\na1\na2\na3\n\n[chreode] FAILED at: a (exit 3)\n';
+    const blockB = '[chreode] b/x: passed in 0s\nb1\nb2\n';
+    expect([started + blockA + blockB, started + blockB + blockA]).toContain(printed);
+    expect(files.filter((f) => existsSync(f))).toEqual([]);
+  });
+
+  it('prints policed stderr after the output, as a failure', async () => {
+    const { printed } = await run([
+      step({ policeStderr: true, command: 'echo out; echo bad >&2' })
+    ]);
+    expect(printed).toMatch(/: failed in 0s\nout\n\n\[chreode\] FAILED at: test: [^]*\nbad\n$/);
+  });
+
+  it('prints what an interrupted step wrote', async () => {
+    const signals = new EventEmitter();
+    const { printed, files } = await run([step({ command: 'echo early; kill -TERM $$' })], {
+      runImpl: async (cmd, ms, o) => ({
+        ...(await runWithTimeout(cmd, ms, { ...o, signals })),
+        interrupted: true
+      })
+    });
+    expect(printed).toMatch(/: interrupted in 0s\nearly\n\n\[chreode\] INTERRUPTED at: test\n$/);
+    expect(existsSync(files[0]!)).toBe(false);
+  });
+
+  it('lets the output straight through when it cannot be kept', async () => {
+    let fd: number | undefined = -1;
+    const { attempts, printed } = await run([step()], {
+      openOutput: (label) => keepOutput(label, '/no/such/dir'),
+      runImpl: async (_cmd, _ms, o) => {
+        fd = o.outputFd;
+        return result({});
+      }
+    });
+    expect(fd).toBeUndefined();
+    expect(attempts[0]!.outcome).toBe('passed');
+    expect(printed).toBe('[chreode] test: started: true\n[chreode] test: passed in 0s\n');
   });
 });

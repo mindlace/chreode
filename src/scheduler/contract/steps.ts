@@ -1,5 +1,6 @@
 import type { AllowlistEntry } from '../../config/types.js';
 import type { FlakeEvent } from '../../flakes/log.js';
+import type { SignalSource } from '../../run/group.js';
 import type { PlannedStep } from '../../signoff/plan.js';
 import type { Session } from './session.js';
 import type { TelemetryRecord } from './telemetry.js';
@@ -19,12 +20,25 @@ export interface StepAttempt {
   durationMs: number;
 }
 
+/** What the run tells one attempt of a step. */
+export interface AttemptOptions {
+  /** Keep the output apart and print it whole when the step ends, since others may be running. */
+  keepOutput: boolean;
+}
+
 export interface ScheduledRunDeps {
-  session: Session;
+  /** Opens a session with one unit, this step. `onWait` hears what it waits for; the session
+   *  must print no wait lines itself. */
+  openSession: (step: PlannedStep, onWait: (text: string | null) => void) => Promise<Session>;
+  /** Hears what the run as a whole waits for: null while any step runs. */
+  onWait?: (text: string | null) => void;
+  /** Where SIGINT/SIGTERM arrive; defaults to the process. */
+  signals?: SignalSource;
   runStep: (
     step: PlannedStep,
     env: Record<string, string>,
-    onSpawn: (pid: number) => void
+    onSpawn: (pid: number) => void,
+    opts: AttemptOptions
   ) => Promise<StepAttempt>;
   readTelemetry: (path: string) => TelemetryRecord[];
   appendFlake: ((event: FlakeEvent) => void) | null;

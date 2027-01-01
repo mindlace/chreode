@@ -32,6 +32,7 @@ function config(
       holds: [],
       rerun: true,
       supersededBy: [],
+      after: [],
       policeStderr: false,
       timeoutMs: 1000,
       ...s
@@ -150,7 +151,8 @@ describe('planSignoff', () => {
         policeStderr: false,
         timeoutMs: 1000,
         holds: ['port:4173'],
-        rerun: true
+        rerun: true,
+        after: []
       }
     ]);
   });
@@ -213,6 +215,15 @@ describe('planSignoff', () => {
       label: 'format',
       reason: { kind: 'superseded', by: 'lint' }
     });
+  });
+
+  it('keeps in after only the steps it runs', () => {
+    const steps = STEPS.map((s) => (s.label === 'unit' ? { ...s, after: ['lint', 'format'] } : s));
+    const plan = planSignoff(
+      { ...cfg, steps: cfg.steps.map((s, i) => ({ ...s, after: steps[i]!.after ?? [] })) },
+      input({ paths: ['src/a.ts'] })
+    );
+    expect(plan.steps.map((s) => s.after)).toEqual([[], ['lint']]);
   });
 
   it('--skip of the superseding step lets the superseded one run, and is reported', () => {

@@ -5,15 +5,20 @@ import { committedPaths, isWorktree, resolveRef } from '../git/change-set.js';
 import { resolveCheckBase, writeCheckNote } from '../git/check-note.js';
 import { versionOnlyPaths } from '../git/version-only.js';
 import { defaultExec, type Exec } from '../run/exec.js';
-import { failureLine, runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
-import { openSession } from '../scheduler/client/index.js';
+import {
+  failureLine,
+  runScheduledSteps,
+  STEP_MAX_WAIT_MS,
+  stepRunner,
+  unitsFor
+} from '../run/scheduled.js';
+import { openSession, type ClientDeps } from '../scheduler/client/index.js';
 import {
   repoId,
   type CheckFlags,
   type CommandFn,
   type RunContext,
   type RunReport,
-  type SessionDeps,
   type StepResult,
   type TelemetryRecord
 } from '../scheduler/contract/index.js';
@@ -167,35 +172,32 @@ export async function runCheck(
   let results: StepResult[] = [];
   if (plan.steps.length > 0) {
     const env = { ...process.env, CHREODE_HEAD: head, CHREODE_FLAKE_LOG: d.flakeLog };
-    const sessionDeps: Partial<SessionDeps> = { log: d.log };
-    if (ctx !== undefined) {
-      sessionDeps.onWait = ctx.onWait;
-      sessionDeps.signal = ctx.signal;
-    }
-    const units = d.unitsFor(plan.steps, d.repo(), d.cwd());
+    const sessionDeps: Partial<ClientDeps> = { log: d.log };
+    if (ctx !== undefined) sessionDeps.signal = ctx.signal;
+    const repo = d.repo();
     const recordPass = passRecorder(passes, plan.steps, { head, now: d.now, exec: d.exec });
-    const session = await d.openSession({ origin: 'check', units }, sessionDeps);
-    try {
-      results = await d.runScheduledSteps(plan.steps, {
-        session,
-        runStep: d.stepRunner({
-          allowStderr: opts.allowStderr,
-          allowlist: config.stderrAllowlist,
-          env
-        }),
-        readTelemetry: d.readTelemetry,
-        appendFlake: config.flakes !== null ? (event) => d.appendFlake(event, d.flakeLog) : null,
-        sha: head,
-        now: d.now,
-        log: d.log,
-        onStep: (result) => {
-          recordPass(result);
-          ctx?.onStep(result);
-        }
-      });
-    } finally {
-      await session.close();
-    }
+    results = await d.runScheduledSteps(plan.steps, {
+      openSession: (step, onWait) =>
+        d.openSession(
+          { origin: 'check', units: d.unitsFor([step], repo, d.cwd()) },
+          { ...sessionDeps, onWait, quietWaits: true, maxWaitMs: STEP_MAX_WAIT_MS }
+        ),
+      onWait: ctx?.onWait,
+      runStep: d.stepRunner({
+        allowStderr: opts.allowStderr,
+        allowlist: config.stderrAllowlist,
+        env
+      }),
+      readTelemetry: d.readTelemetry,
+      appendFlake: config.flakes !== null ? (event) => d.appendFlake(event, d.flakeLog) : null,
+      sha: head,
+      now: d.now,
+      log: d.log,
+      onStep: (result) => {
+        recordPass(result);
+        ctx?.onStep(result);
+      }
+    });
   }
 
   // 6. A failed step

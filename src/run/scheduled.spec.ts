@@ -1,8 +1,10 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { PlannedStep } from '../signoff/plan.js';
 import { SchedulerCancelled, SchedulerWaitTimeout } from '../scheduler/contract/index.js';
 import type {
   ScheduledRunDeps,
+  SessionMode,
   StepAttempt,
   StepResult,
   TelemetryRecord
@@ -18,6 +20,7 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   timeoutMs: 1000,
   holds: [],
   rerun: true,
+  after: [],
   ...over
 });
 const attempt = (over: Partial<StepAttempt> = {}): StepAttempt => ({
@@ -29,14 +32,15 @@ const attempt = (over: Partial<StepAttempt> = {}): StepAttempt => ({
 const T0 = 1_800_000_000_000;
 const TELEMETRY = { CHREODE_GRANT: 'g', CHREODE_TELEMETRY: '/t/1' };
 
-/** Every acquire, granted or rejected, takes 30 ms of the rig's clock. */
+/** A run with no scheduler, so one step at a time, its sessions all the one fake. Every acquire,
+ *  granted or rejected, takes 30 ms of the rig's clock. */
 function rig(
   attempts: StepAttempt[],
   opts: FakeSessionOptions = {},
   over: Partial<ScheduledRunDeps> = {}
 ) {
   const clock = { t: T0 };
-  const session = fakeSession(opts);
+  const session = fakeSession({ mode: 'serial-fallback', ...opts });
   const acquire = session.acquire.bind(session);
   session.acquire = async (...args) => {
     clock.t += 30;
@@ -47,7 +51,7 @@ function rig(
   const results: StepResult[] = [];
   const read: string[] = [];
   const deps: ScheduledRunDeps = {
-    session,
+    openSession: async () => session,
     runStep: async (s, env, onSpawn) => {
       ran.push({ label: s.label, env });
       onSpawn(100 + ran.length);
@@ -101,7 +105,7 @@ describe('runScheduledSteps', () => {
     expect(r.session.acquired).toEqual([]);
   });
 
-  it('runs every passing step under its own grant and leaves the session open', async () => {
+  it('runs every passing step under its own grant, its output live, and closes the session', async () => {
     const r = rig([attempt(), attempt({ outcome: 'allowed-stderr' })], { env: TELEMETRY });
     const out = await runScheduledSteps([A, B], r.deps);
     expect(out).toEqual([
@@ -109,7 +113,7 @@ describe('runScheduledSteps', () => {
       { label: 'b', outcome: 'allowed-stderr', exitCode: 0, durationMs: 5, waitMs: 30, rerun: null }
     ]);
     expect(r.results).toEqual(out);
-    expect(r.session.acquired.map((a) => a.unitIndex)).toEqual([0, 1]);
+    expect(r.session.acquired.map((a) => a.unitIndex)).toEqual([0, 0]);
     expect(r.ran).toEqual([
       { label: 'a', env: TELEMETRY },
       { label: 'b', env: TELEMETRY }
@@ -123,7 +127,7 @@ describe('runScheduledSteps', () => {
       { grantId: 'g2', outcome: { state: 'passed', exitCode: 0, durationMs: 5 } }
     ]);
     expect(r.read).toEqual([]);
-    expect(r.session.closed).toBe(false);
+    expect(r.session.closed).toBe(true);
   });
 
   it.each(['failed', 'failed-stderr', 'timed-out'] as const)(
@@ -506,6 +510,252 @@ describe('the rerun', () => {
   it('passes on rerun with a null appendFlake', async () => {
     const r = rig([FAILED, attempt()], { coRan: [true] });
     expect((await runScheduledSteps([A], r.deps))[0].outcome).toBe('passed-on-rerun');
+  });
+});
+
+/** A run with a scheduler whose grants and steps end only when the test says so. */
+function sideBySide(
+  steps: PlannedStep[],
+  opts: { mode?: SessionMode; held?: boolean; coRan?: boolean } = {},
+  over: Partial<ScheduledRunDeps> = {}
+) {
+  const events: string[] = [];
+  const logs: string[] = [];
+  const waits: (string | null)[] = [];
+  const results: string[] = [];
+  const kept: boolean[] = [];
+  const signals = new EventEmitter();
+  const grants = new Map<string, () => void>();
+  const ends = new Map<string, (a: StepAttempt | Error) => void>();
+  const hears = new Map<string, (text: string | null) => void>();
+  const deps: ScheduledRunDeps = {
+    signals,
+    openSession: async ({ label }, onWait) => {
+      events.push(`open ${label}`);
+      hears.set(label, onWait);
+      let refuse: (e: Error) => void = () => {};
+      return {
+        mode: opts.mode ?? 'scheduled',
+        acquire: (_, o) =>
+          new Promise((resolve, reject) => {
+            events.push(`want ${label}${o?.attempt === 2 ? ' again' : ''}`);
+            refuse = reject;
+            const grant = () =>
+              resolve({
+                id: label,
+                env: {},
+                started: () => {},
+                release: async ({ state }) => {
+                  events.push(`release ${label} ${state}`);
+                  return { coRan: opts.coRan ?? false };
+                }
+              });
+            if (opts.held) grants.set(label, grant);
+            else grant();
+          }),
+        close: async () => {
+          events.push(`close ${label}`);
+          refuse(new SchedulerCancelled('the run was cancelled'));
+        }
+      };
+    },
+    runStep: (s, _env, _onSpawn, { keepOutput }) =>
+      new Promise((resolve, reject) => {
+        events.push(`run ${s.label}`);
+        kept.push(keepOutput);
+        ends.set(s.label, (a) => (a instanceof Error ? reject(a) : resolve(a)));
+      }),
+    readTelemetry: () => [],
+    appendFlake: null,
+    sha: null,
+    now: () => T0,
+    log: (m) => void logs.push(m),
+    onWait: (text) => void waits.push(text),
+    onStep: (r) => void results.push(`${r.label} ${r.outcome}`),
+    ...over
+  };
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  return {
+    events,
+    logs,
+    waits,
+    results,
+    kept,
+    signals,
+    done: runScheduledSteps(steps, deps),
+    settled,
+    started: () => events.filter((e) => e.startsWith('run ')).map((e) => e.slice(4)),
+    async grant(label: string) {
+      hears.get(label)!(null);
+      grants.get(label)!();
+      await settled();
+    },
+    hear: (label: string, text: string) => hears.get(label)!(text),
+    async end(label: string, how: StepAttempt | Error = attempt()) {
+      ends.get(label)!(how);
+      await settled();
+    }
+  };
+}
+const C = step({ label: 'c' });
+const FAIL = attempt({ outcome: 'failed', exitCode: 1 });
+const INTERRUPTED = attempt({ outcome: 'interrupted', exitCode: null });
+
+describe('a run with a scheduler', () => {
+  it('asks for every free step at once, each in a session of its own, the first opened first', async () => {
+    const r = sideBySide([A, B, C]);
+    await r.settled();
+    expect(r.events.slice(0, 2)).toEqual(['open a', 'want a']);
+    expect(r.started()).toEqual(['a', 'b', 'c']);
+    await r.end('c');
+    await r.end('a');
+    await r.end('b');
+    expect((await r.done).map((s) => s.label)).toEqual(['a', 'b', 'c']);
+    expect(r.results).toEqual(['c passed', 'a passed', 'b passed']);
+    expect(r.kept).toEqual([true, true, true]);
+    expect(r.events.filter((e) => e.startsWith('close'))).toEqual([
+      'close c',
+      'close a',
+      'close b'
+    ]);
+  });
+
+  it.each([attempt(), FAIL])('a step waits for those it comes after: %j', async (how) => {
+    const r = sideBySide([step({ label: 'a', after: ['b', 'c', 'not-planned'] }), B, C]);
+    await r.settled();
+    expect(r.started()).toEqual(['b', 'c']);
+    await r.end('b', how);
+    expect(r.started()).toEqual(['b', 'c']);
+    await r.end('c');
+    expect(r.events).toContain('run a');
+    await r.end('a');
+    expect((await r.done).map((s) => s.label)).toEqual(['a', 'b', 'c']);
+  });
+
+  it.each(['serial-fallback', 'inherited'] as const)(
+    'runs one step at a time in a %s session, each closed before the next opens',
+    async (mode) => {
+      const r = sideBySide([step({ label: 'a', after: ['c'] }), B, C], { mode });
+      await r.settled();
+      for (const label of ['c', 'a', 'b']) await r.end(label);
+      await r.done;
+      expect(r.events).toEqual(
+        ['c', 'a', 'b'].flatMap((l) => [
+          `open ${l}`,
+          `want ${l}`,
+          `run ${l}`,
+          `release ${l} passed`,
+          `close ${l}`
+        ])
+      );
+      expect(r.kept).toEqual([false, false, false]);
+    }
+  );
+
+  it('leaves the output of a lone step live', async () => {
+    const r = sideBySide([A]);
+    await r.settled();
+    await r.end('a');
+    await r.done;
+    expect(r.kept).toEqual([false]);
+  });
+
+  it('reruns after every first attempt, one at a time in plan order, in new sessions', async () => {
+    const r = sideBySide([A, B, C], { coRan: true });
+    await r.settled();
+    await r.end('b', FAIL);
+    await r.end('a', FAIL);
+    expect(r.started()).toEqual(['a', 'b', 'c']);
+    const before = r.events.length;
+    await r.end('c');
+    await r.end('a');
+    await r.end('b', FAIL);
+    const out = await r.done;
+    expect(r.events.slice(before)).toEqual([
+      'release c passed',
+      'close c',
+      ...['a passed', 'b failed'].flatMap((end) => {
+        const label = end[0];
+        return [
+          `open ${label}`,
+          `want ${label} again`,
+          `run ${label}`,
+          `release ${end}`,
+          `close ${label}`
+        ];
+      })
+    ]);
+    expect(out.map((s) => s.outcome)).toEqual(['passed-on-rerun', 'failed', 'passed']);
+    expect(r.results).toEqual(['c passed', 'a passed-on-rerun', 'b failed']);
+  });
+
+  it('a signal refuses the waiting steps at once and waits for the running one', async () => {
+    const r = sideBySide([A, B, step({ label: 'c', after: ['a'] })], { held: true });
+    await r.settled();
+    await r.grant('a');
+    r.signals.emit('SIGINT');
+    await r.settled();
+    expect(r.events).toContain('close b');
+    await r.end('a', INTERRUPTED);
+    const out = await r.done;
+    expect(r.started()).toEqual(['a']);
+    expect(out.map((s) => [s.label, s.outcome])).toEqual([
+      ['a', 'interrupted'],
+      ['b', 'interrupted']
+    ]);
+    expect(r.events).not.toContain('open c');
+    expect(r.signals.listenerCount('SIGINT')).toBe(0);
+  });
+
+  it('a signal as the last running step passes still leaves the run interrupted', async () => {
+    const r = sideBySide([A, step({ label: 'b', after: ['a'] })]);
+    await r.settled();
+    r.signals.emit('SIGTERM');
+    await r.end('a');
+    expect((await r.done).map((s) => s.outcome)).toEqual(['passed', 'interrupted']);
+  });
+
+  it('a step that throws starts nothing more, waits for the others, then rethrows', async () => {
+    const boom = new Error('boom');
+    const r = sideBySide([A, B, step({ label: 'c', after: ['a'] })]);
+    await r.settled();
+    let over = false;
+    const thrown = r.done.catch((e: unknown) => ((over = true), e));
+    await r.end('a', boom);
+    expect(over).toBe(false);
+    await r.end('b');
+    expect(await thrown).toBe(boom);
+    expect(r.started()).toEqual(['a', 'b']);
+    expect(r.results).toEqual(['b passed']);
+    expect(r.events).toContain('release a failed');
+  });
+
+  it('passes on one wait: none while a step runs, else that of the first waiting step', async () => {
+    const r = sideBySide([A, B, C], { held: true });
+    await r.settled();
+    r.hear('b', 'waiting for memory');
+    r.hear('b', 'waiting for memory');
+    r.hear('a', 'waiting for cores');
+    await r.grant('a');
+    r.hear('c', 'waiting for cores');
+    await r.end('a');
+    await r.grant('b');
+    await r.grant('c');
+    await r.end('b');
+    await r.end('c');
+    await r.done;
+    expect(r.waits).toEqual([
+      'waiting for memory',
+      'waiting for cores',
+      null,
+      'waiting for memory',
+      null
+    ]);
+    expect(r.logs).toEqual([
+      '[chreode] b: waiting for memory',
+      '[chreode] a: waiting for cores',
+      '[chreode] b: waiting for memory'
+    ]);
   });
 });
 

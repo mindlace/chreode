@@ -15,6 +15,8 @@ export interface ClientDeps extends SessionDeps {
   newId: () => string;
   pid: number;
   chreodeVersion: string;
+  /** Stops the session printing why it waits; `onWait` still hears it. */
+  quietWaits?: boolean;
 }
 
 /** The installed package's version; `0.0.0` when its package file cannot be read or parsed. */

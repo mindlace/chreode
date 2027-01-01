@@ -26,6 +26,9 @@ export interface StepConfig {
   if?: (ctx: StepContext) => boolean;
   /** Dropped when any listed step label is also going to run. */
   supersededBy?: string[];
+  /** Waits until each of these steps that is planned has ended, passed or failed. Steps run side
+   *  by side, so those that write the same files need it. */
+  after?: string[];
   /** Capture stderr; a clean exit with non-allowlisted stderr fails the step. */
   policeStderr?: boolean;
   /** Hard wall-clock ceiling; the step's process group is SIGKILLed past it. */
@@ -153,6 +156,7 @@ export interface ChreodeConfig {
 export interface ResolvedStep extends StepConfig {
   holds: string[];
   supersededBy: string[];
+  after: string[];
   policeStderr: boolean;
   timeoutMs: number;
   rerun: boolean;

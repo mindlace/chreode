@@ -52,6 +52,7 @@ const STEP_KEYS = new Set([
   'when',
   'if',
   'supersededBy',
+  'after',
   'policeStderr',
   'timeoutMs',
   'holds',
@@ -176,6 +177,9 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
     if (step.supersededBy !== undefined && !isStringArray(step.supersededBy)) {
       problems.push(`${where}.supersededBy: must be an array of step labels`);
     }
+    if (step.after !== undefined && !isStringArray(step.after)) {
+      problems.push(`${where}.after: must be an array of step labels`);
+    }
     if (step.policeStderr !== undefined && typeof step.policeStderr !== 'boolean') {
       problems.push(`${where}.policeStderr: must be a boolean`);
     }
@@ -200,6 +204,7 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
     out.push({
       ...(step as unknown as StepConfig),
       supersededBy: isStringArray(step.supersededBy) ? step.supersededBy : [],
+      after: isStringArray(step.after) ? step.after : [],
       policeStderr: step.policeStderr === true,
       rerun: step.rerun !== false,
       holds:
@@ -208,15 +213,42 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
     });
   });
   for (const step of out) {
-    for (const target of step.supersededBy) {
-      if (target === step.label) {
-        problems.push(`step "${step.label}": supersededBy names itself`);
-      } else if (!labels.has(target)) {
-        problems.push(`step "${step.label}": supersededBy names unknown step "${target}"`);
+    for (const field of ['supersededBy', 'after'] as const) {
+      for (const target of step[field]) {
+        if (target === step.label) {
+          problems.push(`step "${step.label}": ${field} names itself`);
+        } else if (!labels.has(target)) {
+          problems.push(`step "${step.label}": ${field} names unknown step "${target}"`);
+        }
       }
     }
   }
+  const cycle = afterCycle(out);
+  if (cycle !== null) problems.push(`steps: after makes a cycle: ${cycle.join(' -> ')}`);
   return out;
+}
+
+/** The labels of one cycle in `after`, its first label repeated at the end; null without one.
+ *  A step that names itself is reported on its own. */
+function afterCycle(steps: readonly ResolvedStep[]): string[] | null {
+  const byLabel = new Map(steps.map((step) => [step.label, step]));
+  const clear = new Set<string>();
+  const walk = (label: string, trail: readonly string[]): string[] | null => {
+    const at = trail.indexOf(label);
+    if (at >= 0) return [...trail.slice(at), label];
+    if (clear.has(label)) return null;
+    for (const next of byLabel.get(label)?.after ?? []) {
+      const found = next === label ? null : walk(next, [...trail, label]);
+      if (found !== null) return found;
+    }
+    clear.add(label);
+    return null;
+  };
+  for (const { label } of steps) {
+    const found = walk(label, []);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 function validateAllowlist(raw: unknown, problems: string[]): AllowlistEntry[] {

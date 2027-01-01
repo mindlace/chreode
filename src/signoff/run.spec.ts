@@ -42,6 +42,7 @@ const CONFIG: ResolvedConfig = {
       run: 'npm run lint',
       when: ['lint'],
       supersededBy: [],
+      after: [],
       policeStderr: false,
       timeoutMs: 1000,
       holds: [],
@@ -150,6 +151,8 @@ function harness(
   };
   return { events, errors, calls, deps, sessions, requests, clock, shells };
 }
+/** Sessions that got no scheduler. */
+const ONE_AT_A_TIME: FakeSessionOptions = { mode: 'serial-fallback' };
 const FAILS = [{ outcome: 'failed', exitCode: 1 }] as const;
 
 const FLAKY_CONFIG: ResolvedConfig = {
@@ -194,9 +197,9 @@ function flaky(
   const h = harness(IGNORED, attempts);
   const flakeLog = join(mkdtempSync(join(tmpdir(), 'chreode-run-')), 'flakes.jsonl');
   const runStep = h.deps.runStep!;
-  h.deps.runStep = async (s, env, onSpawn) => {
+  h.deps.runStep = async (s, env, onSpawn, o) => {
     appendFlakeEvent(EVENT, flakeLog);
-    return runStep(s, env, onSpawn);
+    return runStep(s, env, onSpawn, o);
   };
   h.deps.flakeLog = flakeLog;
   h.deps.ledger = fakeLedger(h.events, ledger);
@@ -696,7 +699,7 @@ describe('runSignoffReport', () => {
   });
 
   it('names every failure at the end, and posts nothing though the last step passed', async () => {
-    const h = harness({}, [FAILS[0], { outcome: 'failed', exitCode: 2 }, {}]);
+    const h = harness({}, [FAILS[0], { outcome: 'failed', exitCode: 2 }, {}], ONE_AT_A_TIME);
     const three = {
       ...TWO,
       steps: [...TWO.steps, { ...TWO.steps[1]!, label: 'e2e', run: 'npm run e2e' }]
@@ -704,16 +707,18 @@ describe('runSignoffReport', () => {
     const report = await runSignoffReport(load(three), OPTS, h.deps);
     expect(report.exitCode).toBe(1);
     expect(report.steps.map((s) => s.outcome)).toEqual(['failed', 'failed', 'passed']);
-    expect(h.events).toEqual(['open', 'run lint', 'run unit', 'run e2e', 'close']);
+    expect(h.events).toEqual(
+      ['lint', 'unit', 'e2e'].flatMap((label) => ['open', `run ${label}`, 'close'])
+    );
     expect(h.errors).toEqual(['\n[chreode] FAILED at: lint (exit 1), unit (exit 2)']);
   });
 
   it('a runStep that throws closes the session, exits 1 with one error line', async () => {
-    const h = harness();
+    const h = harness({}, [], ONE_AT_A_TIME);
     const passing = h.deps.runStep!;
-    h.deps.runStep = async (s, env, onSpawn) => {
+    h.deps.runStep = async (s, env, onSpawn, o) => {
       if (s.label === 'unit') throw new Error('boom');
-      return passing(s, env, onSpawn);
+      return passing(s, env, onSpawn, o);
     };
     expect(await runSignoffReport(load(TWO), OPTS, h.deps)).toEqual({
       exitCode: 1,
@@ -722,9 +727,32 @@ describe('runSignoffReport', () => {
       ]
     });
     expect(h.errors).toEqual(['[chreode] boom']);
-    expect(h.sessions[0]!.closed).toBe(true);
-    expect(h.sessions[0]!.released.map((x) => x.outcome.state)).toEqual(['passed', 'failed']);
-    expect(h.events).toEqual(['open', 'run lint', 'close']);
+    expect(h.sessions.flatMap((x) => x.released.map((y) => y.outcome.state))).toEqual([
+      'passed',
+      'failed'
+    ]);
+    expect(h.events).toEqual(['open', 'run lint', 'close', 'open', 'close']);
+  });
+
+  it('opens one session per step, which print no waits', async () => {
+    const h = harness();
+    const overs: unknown[] = [];
+    const open = h.deps.openSession!;
+    h.deps.openSession = (request, over) => {
+      overs.push(over);
+      return open(request);
+    };
+    const report = await runSignoffReport(load(TWO), OPTS, h.deps);
+    expect(report.steps.map((s) => s.label)).toEqual(['lint', 'unit']);
+    expect(h.requests.map((r) => r.units.map((u) => u.key.label))).toEqual([['lint'], ['unit']]);
+    expect(overs).toEqual(
+      [1, 2].map(() => ({
+        onWait: expect.any(Function),
+        quietWaits: true,
+        maxWaitMs: 4 * 60 * 60_000
+      }))
+    );
+    expect(h.sessions.every((s) => s.closed)).toBe(true);
   });
 
   it('a rerun that ends allowed-stderr reaches the tail as waived', async () => {
@@ -735,6 +763,8 @@ describe('runSignoffReport', () => {
     expect(h.events).toEqual([
       'open',
       'run lint',
+      'close',
+      'open',
       'run lint',
       'close',
       'push',
@@ -752,6 +782,8 @@ describe('runSignoffReport', () => {
     expect(h.events).toEqual([
       'open',
       'run lint',
+      'close',
+      'open',
       'run lint',
       'close',
       'file flake(load): lint › failed under load, passed alone',

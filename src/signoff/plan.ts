@@ -40,6 +40,8 @@ export interface PlannedStep {
   timeoutMs: number;
   holds: string[];
   rerun: boolean;
+  /** The steps of this plan that must end before this one starts. */
+  after: string[];
 }
 
 export type SkipReason =
@@ -196,9 +198,12 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
       policeStderr: step.policeStderr,
       timeoutMs: step.timeoutMs,
       holds: step.holds,
-      rerun: step.rerun
+      rerun: step.rerun,
+      after: step.after
     });
   }
+  const planned = new Set(steps.map((s) => s.label));
+  for (const step of steps) step.after = step.after.filter((label) => planned.has(label));
   return { triggers, unmatched, versionOnly, steps, skipped, covered, skippedByFlag };
 }
 

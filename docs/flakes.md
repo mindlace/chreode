@@ -42,7 +42,7 @@ Labelling the issue `flake-snoozed` (`flakes.snoozeLabel`)
 defers escalation. Like a stderr allowlist entry, a snooze is a reviewed decision, never a
 reflex. A snoozed flake still runs and still records.
 
-**Burn-in.** The `burn-in` step (`burnInStep({ when })`, with a `burnIn` config block naming how to run
+**Burn-in.** The `burn-in` step (`burnInStep({ when, after })`, with a `burnIn` config block naming how to run
 each kind of test file) runs every test file added or changed on the
 branch 5 times (`burnIn.repeats`) with retries off, up to 12 files (`burnIn.maxFiles`; the
 overflow is listed, never silently dropped). Any failure fails signoff: a test that flakes at

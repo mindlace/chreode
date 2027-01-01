@@ -21,6 +21,8 @@ const config: ChreodeConfig = {
     // chreode is not installed in its own node_modules; `npm run signoff` builds dist/ first.
     {
       ...timingStep({ when: ['test'] }),
+      // `npm test` rebuilds dist/, which this runs from.
+      after: ['test'],
       run: ({ head }) => `node dist/cli.js timing-check --head ${head}`
     },
     { label: 'lint:workflows', run: 'actionlint', when: ['workflows'] }

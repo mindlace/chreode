@@ -83,8 +83,11 @@ the same worktree, or edits while nobody is watching cancel it.
    `package.json` / `package-lock.json` bump, which fires `versionBumpTriggers`) → steps
    (`when`, `if`, `--skip`, `supersededBy`) → minus the steps that
    [already passed](#steps-that-already-passed). The plan and every skipped step's reason are printed.
-5. **Run** the steps in order. Each step waits for a grant from the machine's scheduler,
-   which runs work from every chreode repo side by side when the machine can carry it. A
+5. **Run** the steps side by side. Every step asks the machine's scheduler for a grant at once,
+   unless it must come [`after`](#steps-that-must-take-turns) another, and the scheduler runs work
+   from every chreode repo together when the machine can carry it. Each step's output is kept in
+   a temporary file and printed whole when the step ends, with one line as it starts. A lone step,
+   and steps run one at a time for want of a scheduler, print as they go. A
    failed step does not stop the others: the run ends by naming every failure in one line,
    `[chreode] FAILED at: lint (exit 1), test (exit 1)`. A step that fails alongside other
    work is rerun once, after the run's other steps, unless it says `rerun: false`. Each step
@@ -118,6 +121,31 @@ cannot reach a scheduler takes the same lock and runs its steps one at a time, w
 an hour. `CHREODE_LOCK_PATH` moves the lock and, set by itself, also turns the scheduler off;
 it is for test isolation only. `CHREODE_NO_SCHEDULER=1` and a set `CI` turn the scheduler off
 as well. The rest is in [docs/scheduler.md](docs/scheduler.md).
+
+#### Steps that must take turns
+
+Steps of one run start at the same time, and their order in the config says nothing about the order
+they run in. Two steps that write the same files, such as two that build into `dist/`, or that use
+what another builds, break each other unless one comes `after` the other:
+
+```ts
+steps: [
+  { label: 'build', run: 'npm run build', when: ['src'] },
+  { label: 'test:dist', run: 'npm run test:dist', when: ['src'], after: ['build'] }
+];
+```
+
+A step waits until each step in its `after` has ended, passed or failed. A step this run does not
+plan is not waited for. For a port or anything else shared with other worktrees, use `holds`.
+
+#### Upgrading to 1.0
+
+**Steps now run at the same time.** Any two steps that write the same files, or where one uses what
+the other builds, need `after`; order in the config no longer matters. Check in particular:
+
+- steps that run a build, alone or as part of a test script;
+- `burnInStep`, which was placed after the test steps: pass it their labels,
+  `burnInStep({ when, after: ['test:unit', 'test:e2e'] })`.
 
 #### Steps that already passed
 
@@ -205,9 +233,10 @@ commit status is posted), until the flake is fixed or its issue is labelled `sno
 warning: the events not yet recorded stay in the log for the next run.
 `chreode flake-report` runs the same report outside signoff and exits 1 on escalation.
 
-**3. Burn-in.** `burnInStep({ when, timeoutMs? })` adds a step that runs every test file changed since the base
+**3. Burn-in.** `burnInStep({ when, after?, timeoutMs? })` adds a step that runs every test file changed since the base
 `repeats` times with retries off, so a new flake fails before it lands rather than after three
-victims. Pass your test steps' triggers as `when`, and place it after them. Its stderr is policed like a
+victims. Pass your test steps' triggers as `when` and their labels as
+`after`, so that it does not run beside them on the same ports and files. Its stderr is policed like a
 test step's, so it needs the same `stderrAllowlist` entries:
 
 ```ts
@@ -217,7 +246,7 @@ export default defineConfig({
   steps: [
     { label: 'test:unit', run: 'npm run test:unit', when: ['unit'], policeStderr: true },
     { label: 'test:e2e', run: 'npm run test:e2e', when: ['e2e'], policeStderr: true },
-    burnInStep({ when: ['unit', 'e2e'] }) // timeoutMs defaults to 10 minutes
+    burnInStep({ when: ['unit', 'e2e'], after: ['test:unit', 'test:e2e'] }) // timeoutMs defaults to 10 minutes
   ],
   flakes: {}, // threshold: 3, snoozeLabel: 'flake-snoozed', playbookUrl: chreode's docs/flakes.md on GitHub
   burnIn: {
@@ -249,8 +278,7 @@ runner takes are not burned in, and deleted files never are. Commands run from t
 with inherited output; the first failure fails the step and names the files and the command.
 
 **4. Timing check.** `timingStep({ when, timeoutMs? })` adds a step (label `timing`, stderr policed)
-that fails when a branch adds a timing crutch to a test. Place it with the test steps; it runs only
-when there is a range to check, and is never rerun. It reads the lines added in
+that fails when a branch adds a timing crutch to a test. It runs only when there is a range to check, and is never rerun. It reads the lines added in
 `origin/<baseBranch>...HEAD`, so legacy code never blocks a merge and an edit that only reformats a line is quiet. It runs no tests. Four
 rules, each with a stable id:
 
@@ -352,7 +380,7 @@ release commit that only bumps the version runs nothing. The plan prints such pa
 it (or an added, deleted or unparseable file) fires everything as before, and `--full`
 ignores the distinction.
 
-**Steps** run in config order.
+**Steps** run side by side; see [Steps that must take turns](#steps-that-must-take-turns).
 
 | Field          | Type                        | Meaning                                                                                                                                  |
 | -------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -361,6 +389,7 @@ ignores the distinction.
 | `when`         | string[]                    | Planned if any listed trigger fired.                                                                                                     |
 | `if`           | `(ctx) => boolean`          | Extra predicate, e.g. only in a worktree.                                                                                                |
 | `supersededBy` | string[]                    | Dropped when any listed step will also run.                                                                                              |
+| `after`        | string[]                    | Waits until each listed step that is planned has ended, passed or failed.                                                                |
 | `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                                                                                     |
 | `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                                                                                        |
 | `holds`        | string[]                    | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together.                                           |
@@ -385,7 +414,8 @@ An explicit `reporters: ['default']` (plus `VitestFlakeReporter` when flakes is 
 run show that output, so a stray `console.error` fails signoff whoever runs it. Assert expected
 logs in the test (`vi.spyOn(console, 'error')`) rather than allowlisting them.
 
-Unknown keys, duplicate labels, and `supersededBy` naming a missing step are load errors.
+Unknown keys, duplicate labels, `supersededBy` or `after` naming a missing step, and a cycle in `after`
+are load errors.
 
 **`flakes`** (presence turns flake tracking on), **`burnIn`** and **`timing`** are described under
 [Flakes](#flakes). `threshold`, `repeats` and `maxFiles` must be positive integers, and

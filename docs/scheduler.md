@@ -145,6 +145,8 @@ mediate: [
 ]
 ```
 
+The steps of a `signoff` or `check` are asked for at once, each as a request of its own, so they run side by side when the machine can carry them. `holds` keeps apart steps anywhere on the machine; `after` keeps apart steps of one run that write the same files. See [Steps that must take turns](../README.md#steps-that-must-take-turns).
+
 Each `holds` entry is a non-empty string with no whitespace. A `match` is a program name or `npm run <script>`, and no two entries share one.
 
 Then set the repo up in one command:
@@ -298,7 +300,7 @@ Only the scheduler writes the log, one file per UTC day. While any unit is runni
 
 ## When it goes wrong
 
-- **No scheduler.** When the scheduler cannot be reached or started, a command prints one line saying so and runs its units one at a time under the machine lock, waiting up to an hour for it. The gate warns once and returns, so a direct run is never blocked by a broken scheduler.
+- **No scheduler.** When the scheduler cannot be reached or started, a command prints one line saying so for each of its steps and runs them one at a time under the machine lock, waiting up to an hour for it. The lock is given up between steps. The gate warns once and returns, so a direct run is never blocked by a broken scheduler.
 - **Bypass it.** `CHREODE_NO_SCHEDULER=1` sends every session straight to serial running and makes the gate return at once.
 - **Restart it.** `npx chreode scheduler stop` sends SIGTERM to a running scheduler, or prints `[chreode] no scheduler is running`. Running units are not touched; their sessions carry on without it. The next command starts a fresh one, which reads `policy.json` again.
 - **A lost job.** When a job's runner is gone and left no final state, watching it prints `[chreode] job <id> was lost: its runner is gone. Its output so far is above.` and exits 1. Submit the work again.
