@@ -27,16 +27,20 @@ export function readPolicyFile(read: () => string, error: (m: string) => void): 
   return parsed as PolicyFile;
 }
 
+const DEFAULT_POLICY = 'throughput';
+
 export function choosePolicy(
   file: PolicyFile,
   get: (name: string) => Policy,
   error: (m: string) => void
 ): Policy {
-  const name = file.policy ?? 'fit-fifo';
+  const name = file.policy ?? DEFAULT_POLICY;
   try {
     return get(name);
   } catch (err) {
-    error(`[chreode] scheduler: policy '${name}' unavailable, using fit-fifo: ${describe(err)}`);
-    return get('fit-fifo');
+    error(
+      `[chreode] scheduler: policy '${name}' unavailable, using ${DEFAULT_POLICY}: ${describe(err)}`
+    );
+    return get(DEFAULT_POLICY);
   }
 }

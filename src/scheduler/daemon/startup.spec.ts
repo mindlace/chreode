@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fakePolicy } from '../contract/fakes.js';
+import { getPolicy } from '../policy/index.js';
 import { choosePolicy, readPolicyFile } from './startup.js';
 
 function enoent(): Error {
@@ -7,14 +8,14 @@ function enoent(): Error {
 }
 
 describe('startup helpers', () => {
-  it('falls back to fit-fifo for an unknown policy name and reports it', () => {
+  it('falls back to throughput for an unknown policy name and reports it', () => {
     const errors: string[] = [];
-    const fifo = fakePolicy(() => ({}));
+    const chosen = fakePolicy(() => ({}));
     const get = (name: string) => {
-      if (name !== 'fit-fifo') throw new Error('unknown');
-      return fifo;
+      if (name !== 'throughput') throw new Error('unknown');
+      return chosen;
     };
-    expect(choosePolicy({ policy: 'nope' }, get, (m) => errors.push(m))).toBe(fifo);
+    expect(choosePolicy({ policy: 'nope' }, get, (m) => errors.push(m))).toBe(chosen);
     expect(errors).toEqual([expect.stringMatching(/^\[chreode\] .*nope/)]);
   });
 
@@ -68,16 +69,21 @@ describe('startup helpers', () => {
     });
   });
 
-  it('defaults the policy name to fit-fifo', () => {
+  it('defaults the policy name to throughput', () => {
     const errors: string[] = [];
     const asked: string[] = [];
-    const fifo = fakePolicy(() => ({}));
+    const chosen = fakePolicy(() => ({}));
     const get = (name: string) => {
       asked.push(name);
-      return fifo;
+      return chosen;
     };
-    expect(choosePolicy({}, get, (m) => errors.push(m))).toBe(fifo);
-    expect(asked).toEqual(['fit-fifo']);
+    expect(choosePolicy({}, get, (m) => errors.push(m))).toBe(chosen);
+    expect(asked).toEqual(['throughput']);
     expect(errors).toEqual([]);
+  });
+
+  it('still gives fit-fifo to a file that names it', () => {
+    expect(choosePolicy({ policy: 'fit-fifo' }, getPolicy, () => {}).name).toBe('fit-fifo');
+    expect(choosePolicy({}, getPolicy, () => {}).name).toBe('throughput');
   });
 });

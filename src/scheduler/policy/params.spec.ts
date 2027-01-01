@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULTS, resolveParams } from './params.js';
+import { DEFAULTS, resolveParams, resolveThroughputParams, THROUGHPUT_DEFAULTS } from './params.js';
 
 describe('fit-fifo params', () => {
   it('holds exactly the five defaults', () => {
@@ -73,5 +73,16 @@ describe('fit-fifo params', () => {
     const p = resolveParams({ shortUnitMs: -1, brakeSwapInPagesPerSec: 1e12 });
     expect(p.shortUnitMs).toBe(-1);
     expect(p.brakeSwapInPagesPerSec).toBe(1e12);
+  });
+});
+
+describe('throughput params', () => {
+  it('has passLimitMs beside the shared ones, and ignores shortUnitMs', () => {
+    const { shortUnitMs: _, ...shared } = DEFAULTS;
+    expect(THROUGHPUT_DEFAULTS).toEqual({ ...shared, passLimitMs: 300_000 });
+    expect(resolveThroughputParams({ shortUnitMs: 1, passLimitMs: 0, memFraction: NaN })).toEqual({
+      ...shared,
+      passLimitMs: 0
+    });
   });
 });

@@ -65,6 +65,7 @@ describe('runHelper', () => {
           requestId: 'r1',
           origin: 'direct',
           jobId: null,
+          worktree: '/repo',
           units: [
             {
               key: { repo: 'me/repo', label: 'unit', variant: variantOf(['run', 'a.spec.ts']) },

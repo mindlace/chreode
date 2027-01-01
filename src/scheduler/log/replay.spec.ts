@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LogRecord, PolicyInput } from '../contract/index.js';
 import { fakePolicy } from '../contract/fakes.js';
 import { fitFifo } from '../policy/fit-fifo.js';
+import { throughput } from '../policy/throughput.js';
 import { replay } from './replay.js';
 
 function decision(admit: string | null, params: Record<string, number> = { old: 1 }): LogRecord {
@@ -25,6 +26,8 @@ function decision(admit: string | null, params: Record<string, number> = { old: 
 
 const stop: LogRecord = { v: 1, at: 2, type: 'scheduler-stop', reason: 'idle' };
 const records = (): LogRecord[] => [decision('a'), stop, decision(null), decision('b')];
+
+const policies = [fitFifo, throughput];
 
 describe('replay', () => {
   it('a policy that agrees', () => {
@@ -78,7 +81,7 @@ describe('replay', () => {
     }
   });
 
-  it('a 0.4.x decision record, with none of the CPU fields, replays under today’s fit-fifo', () => {
+  it.each(policies)('a 0.4.x decision record replays under today’s $name', (policy) => {
     const old = decision('w1') as Extract<LogRecord, { type: 'decision' }>;
     const unit = (label: string) => ({
       key: { repo: 'r', label, variant: '' },
@@ -120,8 +123,8 @@ describe('replay', () => {
     } satisfies PolicyInput['sample'];
     const empty: LogRecord = { ...old, input: { ...old.input, sample, waiting } };
     const beside: LogRecord = { ...old, input: { ...old.input, sample, waiting, running } };
-    expect(replay([empty, beside], fitFifo, {})).toEqual({
-      policy: 'fit-fifo',
+    expect(replay([empty, beside], policy, {})).toEqual({
+      policy: policy.name,
       decisions: 2,
       same: 2,
       admittedOther: 0,
@@ -130,7 +133,7 @@ describe('replay', () => {
     });
   });
 
-  it('a 0.5 decision braked by a removed rule replays, with no swapInPages to read', () => {
+  it.each(policies)('a 0.5 decision braked by a removed rule replays under $name', (policy) => {
     const old = decision(null) as Extract<LogRecord, { type: 'decision' }>;
     const unit = { key: { repo: 'r', label: 'a', variant: '' }, cwd: '/', command: 'x', holds: [] };
     const estimate = {
@@ -173,7 +176,7 @@ describe('replay', () => {
       decision: { ...old.decision, braked: ['pressure', 'swap', 'kernel', 'load'] }
     };
     const params = { brakePressureLevel: 2, brakeLoadPerCore: 1.5 };
-    expect(replay([record], fitFifo, params)).toMatchObject({
+    expect(replay([record], policy, params)).toMatchObject({
       decisions: 1,
       admittedWhereRecordedWaited: 1
     });

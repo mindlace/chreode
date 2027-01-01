@@ -19,6 +19,8 @@ export interface RunningUnit {
   tree: TreeSample | null;
   /** The cores it used between its last two samples; null until measured. */
   liveCores?: number | null;
+  /** The worktree its request named; absent when it named none. */
+  worktree?: string;
 }
 
 export interface WaitingUnit {
@@ -29,6 +31,10 @@ export interface WaitingUnit {
   wantedAt: number;
   /** Only in logs from before 0.6: how long its request had waited on purpose for CPU. */
   busyWaitedMs?: number;
+  /** The worktree its request named; absent when it named none. */
+  worktree?: string;
+  /** When the policy first held it back for memory; null until then, absent in older logs. */
+  noRoomSince?: number | null;
   estimate: UnitEstimate | null;
 }
 

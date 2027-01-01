@@ -13,6 +13,7 @@ import type { ClientDeps } from './deps.js';
 import { serialSession } from './serial.js';
 import { aborted, TIMED_OUT, within } from './timing.js';
 import type { Channel } from './transport.js';
+import { worktreeRoot } from './worktree.js';
 
 export const RELEASE_LIMIT_MS = 5_000;
 
@@ -44,11 +45,13 @@ export async function establish(
     throw cancelled();
   }
   const job = deps.env[ENV.job];
+  const cwd = request.units[0]?.cwd;
   const spec: RequestSpec = {
     requestId: deps.newId(),
     origin: request.origin,
     jobId: job === undefined || job === '' ? null : job,
-    units: request.units
+    units: request.units,
+    ...(cwd === undefined ? {} : { worktree: worktreeRoot(cwd) })
   };
   connected.channel.send({ type: 'enqueue', request: spec });
   return { connected, request: spec };

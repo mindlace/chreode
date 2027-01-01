@@ -77,6 +77,7 @@ function isRequest(v: unknown): v is RequestSpec {
     typeof v['origin'] === 'string' &&
     ORIGINS.includes(v['origin']) &&
     (v['jobId'] === null || typeof v['jobId'] === 'string') &&
+    (v['worktree'] === undefined || typeof v['worktree'] === 'string') &&
     Array.isArray(v['units']) &&
     v['units'].length > 0 &&
     v['units'].every(isUnit)
@@ -401,8 +402,10 @@ export function createCore(deps: CoreDeps): Core {
           exclusive: message.exclusive && message.attempt === 1,
           holderPid: message.holderPid,
           wantedAt: deps.now(),
+          noRoomSince: null,
           reason: null,
-          told: null
+          told: null,
+          toldKind: null
         };
         changed();
         return;

@@ -4,15 +4,17 @@
 
 chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
-**An empty machine never waits.** When chreode is running nothing, the first unit in the queue starts at once, whatever the machine shows. Two signoffs take turns: when a step ends, a unit that is already waiting is offered the room before the next step of the same signoff asks for it.
+**An empty machine never waits.** When chreode is running nothing, the first unit in the queue starts at once, whatever the machine shows.
 
-**Beside other work**, the next unit starts as soon as its memory fits and the running units use fewer than all but one of the cores. There is no pause between starts and no limit on how many units run. A running unit counts as the cores it uses now; until that has been read, a few seconds after it starts, it counts as what its earlier runs used, or 1 with no history. CPU used by other programs is not counted, so it never holds a unit back. Nothing throttles a unit, so together the running units can use more than the machine has for a time.
+**Who goes first.** Worktrees share the machine. The next unit comes from the worktree whose running units hold the least of it, counting whichever they use more of, memory or cores; a tie goes to the one that has waited longest. A worktree that is alone gets everything that fits. Within a worktree, a single command (`chreode run`, or a test runner started directly) goes before the steps of a signoff or check, because someone is waiting for it. Among steps, the one expected to take longest goes first, and one that has never run goes before those. Past durations decide this order and nothing else. A worktree is the nearest directory above the command's that holds `.git`.
+
+**Beside other work**, a unit starts as soon as its memory fits and the running units use fewer than all but one of the cores. There is no pause between starts and no limit on how many units run. A running unit counts as the cores it uses now; until that has been read, a few seconds after it starts, it counts as what its earlier runs used, or 1 with no history. CPU used by other programs is not counted, so it never holds a unit back. Nothing throttles a unit, so together the running units can use more than the machine has for a time.
 
 **When memory thrashes**, nothing new starts beside running work. That is when, for ten seconds without a break, macOS reports critical memory pressure, or reports a warning while pages are read back from swap faster than 8 MB a second. The first calm sample ends it. Swap in use, pages written to swap, kernel CPU and the load average play no part. Where memory pressure is not measured, as on Linux, this never holds a unit back.
 
 **How much memory a unit needs.** A command that has run before is taken to need the most any of its last ten runs used. A command line not seen before is sized from every run under its label, at the 90th percentile, so that one huge run does not make each new focused test look huge.
 
-**Passing a blocked unit.** When the first unit in the queue does not fit, a later one that fits may start if it should end before the first running unit does. One that should take no more than 30 seconds (`shortUnitMs`) may start whatever the running units' ends, as long as longer work is what holds the first unit back. Once only such short units do, no more pass, so they cannot starve it.
+**Passing a blocked unit.** When memory does not fit a unit, others that fit may start before it, for five minutes (`passLimitMs`). After that nothing else starts until it does, so the running units end and make room. One unit at a time can claim the machine this way, the one held longest. A unit that needs more than the whole memory budget counts as all of it, so it runs by itself.
 
 ## Commands
 
@@ -228,10 +230,10 @@ A pass on the rerun makes the step's outcome `passed-on-rerun`, which counts as 
 
 ## Tuning
 
-Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the scheduler directory, not in `chreode.config.ts`. The scheduler reads the file once, when it starts. A missing file means the `fit-fifo` policy with its defaults; a file that does not parse is reported in `daemon.log` and ignored.
+Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the scheduler directory, not in `chreode.config.ts`. The scheduler reads the file once, when it starts. A missing file means the `throughput` policy with its defaults; a file that does not parse is reported in `daemon.log` and ignored.
 
 ```json
-{ "policy": "fit-fifo", "params": { "memFraction": 0.5 } }
+{ "policy": "throughput", "params": { "memFraction": 0.5 } }
 ```
 
 | Parameter                | Default | Meaning                                                                                                     |
@@ -240,15 +242,17 @@ Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the
 | `unknownBytes`           | 6e9     | Assumed peak of a unit with no history.                                                                     |
 | `brakeSwapInPagesPerSec` | 500     | At a memory pressure warning, pages read back from swap each second above which memory counts as thrashing. |
 | `brakeAfterMs`           | 10000   | How long memory must thrash before nothing new starts.                                                      |
-| `shortUnitMs`            | 30000   | A unit expected to take no longer may pass a blocked one while longer work holds that one back.             |
+| `passLimitMs`            | 300000  | How long others may pass a unit that memory does not fit, before it goes next.                              |
 
 A name that is not in this table is ignored, so a file that still sets a parameter of an older version keeps working.
+
+`"policy": "fit-fifo"` selects the earlier policy. It starts units in arrival order, whatever their worktree, and takes the same parameters except `passLimitMs`. When the first unit does not fit, a later one may start if it should end before the first running unit does, or if it should take no more than `shortUnitMs` (default 30000) while longer work is what holds the first one back.
 
 These defaults are starting guesses for a 24 GB machine. Change them from evidence:
 
 ```sh
 npx chreode scheduler report --since 7d
-npx chreode scheduler replay --policy fit-fifo --params ./candidate.json --since 7d
+npx chreode scheduler replay --policy throughput --params ./candidate.json --since 7d
 ```
 
 `scheduler report` prints, for the period (default 7 days), units and test files completed per busy hour, median wait, median slowdown of co-run units against their solo duration, reruns and how many passed, forced admissions, and time spent braked by each signal. It also prints the cores the whole machine used (median, 95th percentile, and the share of samples above 80% of its cores) and, for each label, the median of the cores its runs stayed within for nine tenths of their samples:

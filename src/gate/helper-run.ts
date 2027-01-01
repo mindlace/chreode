@@ -4,6 +4,7 @@ import { connectScheduler, SchedulerUnavailable } from '../scheduler/client/conn
 import { waitLine } from '../scheduler/client/scheduled.js';
 import { TIMED_OUT, within } from '../scheduler/client/timing.js';
 import type { Channel } from '../scheduler/client/transport.js';
+import { worktreeRoot } from '../scheduler/client/worktree.js';
 import { repoId, variantOf } from '../scheduler/contract/units.js';
 import { describeWait } from '../scheduler/contract/wait.js';
 import { GATE_EXIT, type GateGrant, type GateRequest } from './protocol.js';
@@ -64,6 +65,7 @@ async function wait(
       requestId,
       origin: 'direct',
       jobId: null,
+      worktree: worktreeRoot(request.cwd),
       units: [
         {
           key: {

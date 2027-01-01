@@ -20,22 +20,38 @@ export function cancelRecheck(ctx: CoreCtx): void {
   ctx.state.recheck = null;
 }
 
-/** Free cores move with every sample; a waiting client hears of whole ones only. */
-function inWholeCores(reason: WaitReason): WaitReason {
+/**
+ * Free cores and free memory move with every sample; a waiting client hears of whole cores and
+ * whole gigabytes only.
+ */
+function inRoundFigures(reason: WaitReason): WaitReason {
+  if (reason.kind === 'no-room') {
+    return { ...reason, freeBytes: Math.floor(reason.freeBytes / 1e9) * 1e9 };
+  }
   if (reason.kind !== 'no-cores') return reason;
   const { kind, neededCores, freeCores } = reason;
   return { kind, neededCores: Math.floor(neededCores), freeCores: Math.floor(freeCores) };
 }
 
-/** Gives a pending want a reason and tells its connection when it is new. */
-function giveReason(ctx: CoreCtx, request: RequestEntry, reason: WaitReason): void {
+/**
+ * The order of the queue moves with every sample, and with it each place and which unit is first
+ * in line for a core. So a place in the queue is no news to a client that has one or was first.
+ */
+function onlyMoved(toldKind: WaitReason['kind'] | null, reason: WaitReason): boolean {
+  return reason.kind === 'ahead' && (toldKind === 'ahead' || toldKind === 'no-cores');
+}
+
+/** Gives a pending want a reason and, with `tell`, tells its connection when it is new. */
+function giveReason(ctx: CoreCtx, request: RequestEntry, reason: WaitReason, tell = true): void {
   const want = request.want;
   if (want === null) return;
   want.reason = reason;
+  if (!tell || onlyMoved(want.toldKind, reason)) return;
   const shown = reasonFor(request.conn, reason);
-  const told = inWholeCores(shown);
+  const told = inRoundFigures(shown);
   if (isDeepStrictEqual(want.told, told)) return;
   want.told = told;
+  want.toldKind = reason.kind;
   ctx.send(request.conn, {
     type: 'queued',
     requestId: request.spec.requestId,
@@ -56,6 +72,11 @@ function sharedHold(ctx: CoreCtx, request: RequestEntry): WaitReason | null {
     }
   }
   return null;
+}
+
+function worktreeOf(request: RequestEntry): { worktree?: string } {
+  const { worktree } = request.spec;
+  return worktree === undefined ? {} : { worktree };
 }
 
 export function admissionStep(ctx: CoreCtx): void {
@@ -115,7 +136,8 @@ export function admissionStep(ctx: CoreCtx): void {
     exclusive: g.exclusive,
     estimate: history.estimate(g.unit.key),
     tree: g.tree,
-    liveCores: g.liveCores
+    liveCores: g.liveCores,
+    ...worktreeOf(g.request)
   }));
   const waiting: WaitingUnit[] = candidates.map((c) => {
     const want = c.request.want as NonNullable<RequestEntry['want']>;
@@ -126,6 +148,8 @@ export function admissionStep(ctx: CoreCtx): void {
       origin: c.request.spec.origin,
       enqueuedAt: c.request.enqueuedAt,
       wantedAt: want.wantedAt,
+      ...worktreeOf(c.request),
+      noRoomSince: want.noRoomSince,
       estimate: history.estimate(unit.key)
     };
   });
@@ -167,9 +191,15 @@ export function admissionStep(ctx: CoreCtx): void {
       deps.log.append({ v: 1, at: deps.now(), type: 'decision', input, decision });
       state.lastDecision = { admit: decision.admit, braked: [...decision.braked], ids };
     }
+    // The step that follows an admission at once sees the machine with the new unit on it, so
+    // what this one says is out of date before it could be read.
+    const tell = decision.admit === null || decision.recheckInMs > 0;
     for (const c of candidates) {
       const reason = decision.reasons[c.id];
-      if (c.id !== decision.admit && reason !== undefined) giveReason(ctx, c.request, reason);
+      if (c.id === decision.admit || reason === undefined) continue;
+      const want = c.request.want;
+      if (want !== null && reason.kind === 'no-room') want.noRoomSince ??= input.now;
+      giveReason(ctx, c.request, reason, tell);
     }
     // Step 9: grant the named unit.
     const chosen = candidates.find((c) => c.id === decision?.admit);
