@@ -142,9 +142,9 @@
         planned has ended, passed or failed. This is for steps in one worktree that write the same
         files. A cycle or an unknown label is a config error.</p>
       <pre><code data-lang="ts">{ label: 'burn-in', run: '…', when: ['unit', 'e2e'], after: ['test:e2e'] }</code></pre>
-      <aside data-kind="warning"><strong>Warning</strong> Steps that run one at a time today can hide
-        shared files. Existing configs must not change behaviour on an upgrade, so a config opts in
-        with <code>parallel: true</code>. Without it, each step comes after the one before.</aside>
+      <aside data-kind="warning"><strong>Warning</strong> This is the default from 1.0, a breaking change. Steps
+        that ran one at a time can hide shared files, so a repo that upgrades must name them with
+        <code>after</code>. Order in the config no longer matters.</aside>
     </section>
 
     <section id="sec-failures">
@@ -255,7 +255,7 @@
     <p>chreode has no idea what a port is. <code>port:4173</code> is a label sfhousing supplies so that
       two runs never share it, and it means only one worktree on the machine can run browser tests at a
       time. Choosing a free port is the repo's job, and sfhousing's tests are being reworked
-      separately. Once no config uses holds, the feature goes from chreode.</p>
+      separately. The feature goes from chreode in 1.0, with no support for older versions: their worktrees merge main first.</p>
   </section>
 
   <section id="sec-compat">
@@ -275,8 +275,7 @@
     <ul>
       <li><strong>A fixture repo, signed off both ways.</strong> Its steps use known time and memory and
         need none of each other's files. Side by side, the run should take about as long as its longest
-        step when everything fits in memory. The gain on a real repo shows in the report once one turns
-        <code>parallel</code> on.</li>
+        step when everything fits in memory. The gain on a real repo shows in the report once one is on 1.0.</li>
       <li><strong><code>chreode scheduler report</code></strong> gains three figures: cores in use while
         work waits, waiting time by reason, and each run's total time beside its longest step.</li>
       <li><strong>The four promises</strong> are unit tests of the policy.</li>
@@ -299,22 +298,21 @@
         <tr><th scope="row">3</th><td>Skip steps that already passed.</td></tr>
         <tr><th scope="row">4</th><td>Report every failure. Rerun a failed step beside other work.</td></tr>
         <tr><th scope="row">5</th><td>Drop work nobody wants.</td></tr>
-        <tr><th scope="row">6</th><td>Steps side by side: a request per step, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
+        <tr><th scope="row">6</th><td>Steps side by side: a request per step, <code>after</code> and separate output.</td></tr>
         <tr><th scope="row">7</th><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
         <tr><th scope="row">8</th><td>Stop and requeue.</td></tr>
         <tr><th scope="row">9</th><td>Memory budget to 75%.</td></tr>
-        <tr><th scope="row">10</th><td>Remove named holds, once no worktree uses them.</td></tr>
+        <tr><th scope="row">10</th><td>Remove named holds, a breaking change.</td></tr>
       </tbody>
     </table>
     <p>PRs 1 to 5 help at once and go out as one release. PR 6 is the largest. It brings most of the
-      gain for a lone agent, in each repo that turns <code>parallel</code> on.</p>
+      gain for a lone agent, in each repo that moves to 1.0.</p>
   </section>
 
   <section id="sec-out">
     <h2>Left out</h2>
     <ul>
-      <li>Changes to sfhousing. Another agent is reworking its tests. To gain from PR 6 it must turn on
-        <code>parallel</code> and name the steps that share files.</li>
+      <li>Changes to sfhousing. Another agent is reworking its tests. To move to 1.0 it must drop <code>holds</code> and name the steps that share files.</li>
       <li>Moving work to other machines.</li>
       <li>Changing a job's worker count once it has started.</li>
       <li>Making individual suites use less memory. It is the real limit, so it is the next place to
