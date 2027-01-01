@@ -120,7 +120,7 @@ describe('replay', () => {
     } satisfies PolicyInput['sample'];
     const empty: LogRecord = { ...old, input: { ...old.input, sample, waiting } };
     const beside: LogRecord = { ...old, input: { ...old.input, sample, waiting, running } };
-    expect(fitFifo.version).toBe(2);
+    expect(fitFifo.version).toBe(3);
     expect(replay([empty, beside], fitFifo, {})).toEqual({
       policy: 'fit-fifo',
       decisions: 2,

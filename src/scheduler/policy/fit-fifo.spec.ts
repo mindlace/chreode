@@ -250,7 +250,7 @@ const cases: PolicyInput[] = [
 describe('fitFifo', () => {
   it('identifies itself', () => {
     expect(fitFifo.name).toBe('fit-fifo');
-    expect(fitFifo.version).toBe(2);
+    expect(fitFifo.version).toBe(3);
     expect(fitFifo.defaults).toEqual(DEFAULTS);
   });
 
@@ -443,7 +443,7 @@ describe('fitFifo', () => {
         decide(
           input({
             running: [running('r1', { tree: tree('r1', { footprintBytes: 30 * GB }) })],
-            waiting: [waiting('a', est(31 * GB, 1000)), waiting('b', est(1 * GB, 1))]
+            waiting: [waiting('a', est(31 * GB, 1000)), waiting('b', est(1 * GB, 30_001))]
           })
         )
       ).toEqual({
@@ -490,11 +490,43 @@ describe('fitFifo', () => {
       const d = decide(
         input({
           running: [running('r1', { grantedAt: NOW - 90_000, estimate: est(30 * GB, 60_000) })],
-          waiting: [waiting('a', est(31 * GB, 1000)), waiting('b', est(1 * GB, 1))]
+          waiting: [waiting('a', est(31 * GB, 1000)), waiting('b', est(1 * GB, 30_001))]
         })
       );
       expect(d.admit).toBeNull();
       expect(d.reasons.b).toEqual({ kind: 'ahead', units: 1 });
+    });
+
+    describe('a short unit behind a head that does not fit', () => {
+      const overrun = running('r1', { grantedAt: NOW - 90_000, estimate: est(30 * GB, 60_000) });
+      const head = waiting('a', est(31 * GB, 1000));
+      const short = waiting('b', est(1 * GB, 30_000));
+
+      it('passes while long work holds the head back, whatever that work was due to end', () => {
+        expect(decide(input({ running: [overrun], waiting: [head, short] })).admit).toBe('b');
+        const unknown = running('r1', { tree: tree('r1', { footprintBytes: 30 * GB }) });
+        expect(decide(input({ running: [unknown], waiting: [head, short] })).admit).toBe('b');
+      });
+
+      it('does not pass when it does not fit itself', () => {
+        const big = waiting('b', est(31 * GB, 1000));
+        expect(decide(input({ running: [overrun], waiting: [head, big] })).admit).toBeNull();
+      });
+
+      it('does not pass once only short units hold the head back, so they cannot starve it', () => {
+        const long = running('r1', { estimate: est(28 * GB, 600_000) });
+        const passed = running('r2', {
+          grantedAt: NOW - 29_000,
+          estimate: est(2 * GB, 30_000)
+        });
+        expect(decide(input({ running: [long, passed], waiting: [head, short] })).admit).toBeNull();
+      });
+
+      it('follows shortUnitMs', () => {
+        const params = { shortUnitMs: 0 };
+        const d = decide(input({ running: [overrun], waiting: [head, short], params }));
+        expect(d.admit).toBeNull();
+      });
     });
 
     it('live footprint above the estimate reduces the room, floored at zero in the reason', () => {

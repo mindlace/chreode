@@ -10,6 +10,7 @@ export interface FitFifoParams {
   cpuFraction: number;
   unknownCores: number;
   busyWaitMs: number;
+  shortUnitMs: number;
 }
 
 export const DEFAULTS: Readonly<FitFifoParams> = Object.freeze({
@@ -23,7 +24,8 @@ export const DEFAULTS: Readonly<FitFifoParams> = Object.freeze({
   brakeLoadPerCore: 1.5,
   cpuFraction: 0.8,
   unknownCores: 4,
-  busyWaitMs: 300_000
+  busyWaitMs: 300_000,
+  shortUnitMs: 30_000
 });
 
 export function resolveParams(params: Record<string, number>): FitFifoParams {

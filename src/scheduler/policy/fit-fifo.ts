@@ -111,9 +111,20 @@ function decide(input: PolicyInput): PolicyDecision {
   // 6. head fits
   let used = 0;
   let usedCores = input.outsideCores ?? 0;
+  // What the short running units use: they are soon gone.
+  let shortUsed = 0;
+  let shortCores = 0;
+  const isShort = (unit: WaitingUnit | RunningUnit): boolean =>
+    unit.estimate !== null && unit.estimate.durationMs <= params.shortUnitMs;
   for (const unit of running) {
-    used += Math.max(unit.estimate?.peakBytes ?? params.unknownBytes, liveBytes(unit));
-    usedCores += Math.max(neededCores(unit), unit.liveCores ?? 0);
+    const bytes = Math.max(unit.estimate?.peakBytes ?? params.unknownBytes, liveBytes(unit));
+    const cores = Math.max(neededCores(unit), unit.liveCores ?? 0);
+    used += bytes;
+    usedCores += cores;
+    if (isShort(unit)) {
+      shortUsed += bytes;
+      shortCores += cores;
+    }
   }
   const room = input.machine.totalMemBytes * params.memFraction - used;
   const coreRoom = cpuBudget - usedCores;
@@ -130,22 +141,21 @@ function decide(input: PolicyInput): PolicyDecision {
 
   // 7-9. backfill behind the head
   const end = earliestEnd(running);
-  let admit: string | null = null;
-  if (end !== null) {
-    for (const unit of waiting.slice(1)) {
-      if (unit.estimate !== null && fits(unit) && now + unit.estimate.durationMs <= end) {
-        admit = unit.id;
-        break;
-      }
-    }
-  }
+  // A short unit may pass whatever the running units' ends, but only while longer work holds the
+  // head back. Once short units alone do, no more pass, so a stream of them cannot starve the head.
+  const heldByLong =
+    needed(head) > room + shortUsed || !coresFit(neededCores(head), coreRoom + shortCores);
+  const mayPass = (unit: WaitingUnit): boolean =>
+    unit.estimate !== null &&
+    ((end !== null && now + unit.estimate.durationMs <= end) || (heldByLong && isShort(unit)));
+  const admit = waiting.slice(1).find((unit) => mayPass(unit) && fits(unit))?.id ?? null;
   markAhead(admit);
   return admit === null ? decision(null, RECHECK_MS) : admission(admit, coreRoom);
 }
 
 export const fitFifo: Policy = {
   name: 'fit-fifo',
-  version: 2,
+  version: 3,
   defaults: { ...DEFAULTS },
   decide
 };
