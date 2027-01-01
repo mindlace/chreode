@@ -24,13 +24,6 @@ describe('describeWait', () => {
     );
   });
 
-  it('holds', () => {
-    const heldBy = { repo: 'mindlace/chreode', label: 'test:e2e', variant: '' };
-    expect(describeWait({ kind: 'holds', resource: 'port:4173', heldBy })).toBe(
-      'waiting for port:4173, held by test:e2e in mindlace/chreode'
-    );
-  });
-
   it('exclusive, both roles', () => {
     expect(describeWait({ kind: 'exclusive', role: 'self', running: 2 })).toBe(
       'waiting for 2 running unit(s) to finish, to run alone'

@@ -236,24 +236,24 @@ describe('validateConfig', () => {
 });
 
 describe('holds and mediate', () => {
-  const HOLDS = 'steps[0].holds: must be an array of resource names (non-empty, no whitespace)';
+  const HOLDS =
+    'steps[0].holds: removed in 1.0. Let the command pick a free port; ' +
+    'for steps that share files, use "after"';
   const tsc = { match: 'tsc', use: 'npm run typecheck' };
 
-  it('defaults both to empty arrays', () => {
+  it('defaults mediate to an empty array', () => {
     const config = validateConfig({ steps: [lint] });
     expect(config.mediate).toEqual([]);
-    expect(config.steps[0]!.holds).toEqual([]);
   });
 
-  it('accepts holds and mediate as given', () => {
+  it('accepts mediate as given', () => {
     const mediate = [tsc, { match: 'npm run build', use: 'npx chreode run -- npm run build' }];
-    const config = validateConfig({ steps: [{ ...lint, holds: ['port:4173'] }], mediate });
-    expect(config.steps[0]!.holds).toEqual(['port:4173']);
+    const config = validateConfig({ steps: [lint], mediate });
     expect(config.mediate).toEqual(mediate);
   });
 
-  it('rejects whitespace, emptiness and the wrong shape in holds', () => {
-    for (const holds of [['port 4173'], [''], [4173], 'port:4173']) {
+  it('says what to use instead of holds, whatever its value', () => {
+    for (const holds of [['port:4173'], [], 'port:4173']) {
       expect(problems({ steps: [{ ...lint, holds }] })).toEqual([HOLDS]);
     }
   });

@@ -90,8 +90,7 @@ export async function runBurnIn(
       unit: {
         key: { repo: d.repo(), label: 'burn-in', variant: '' },
         cwd: d.cwd(),
-        command: commands.map((c) => c.command).join(' && '),
-        holds: []
+        command: commands.map((c) => c.command).join(' && ')
       }
     },
     process.env,

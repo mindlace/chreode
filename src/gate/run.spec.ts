@@ -57,7 +57,6 @@ describe('runGate', () => {
     expect(args[0]).toBe('/pkg/dist/gate/helper.js');
     expect(JSON.parse(args[1])).toEqual({
       label: 'unit',
-      holds: [],
       holderPid: 321,
       cwd: '/repo',
       argv: ['run', '--coverage']
@@ -66,9 +65,13 @@ describe('runGate', () => {
     expect(options).toEqual({ stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
   });
 
-  it('passes holds through', () => {
-    runGate({ label: 'e2e', holds: ['db'] }, d);
-    expect(JSON.parse(spawned[0][1][1])).toMatchObject({ label: 'e2e', holds: ['db'] });
+  it('ignores, in silence, a holds left in an untyped config', () => {
+    result = { status: 0, stdout: '{"grantId":"g5","telemetryPath":"/t/g5.jsonl"}\n' };
+    const options = { label: 'e2e', holds: ['port:4173'] };
+    runGate(options, d);
+    expect(JSON.parse(spawned[0][1][1])).not.toHaveProperty('holds');
+    expect(d.env.CHREODE_GRANT).toBe('g5');
+    expect(warned).toEqual([]);
   });
 
   it('sets the grant in the environment', () => {

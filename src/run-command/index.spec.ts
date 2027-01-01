@@ -139,21 +139,19 @@ describe('runCommand', () => {
         {
           key: { repo: 'o/r', label: 'run:npm', variant: variantOf(command) },
           cwd: '/repo/pkg',
-          command: '/usr/bin/npm run build',
-          holds: []
+          command: '/usr/bin/npm run build'
         }
       ]
     });
   });
 
-  it('takes the label and holds from the flags', async () => {
+  it('takes the label from the flags', async () => {
     const t = setup();
-    const done = runCommand(flags({ label: 'build', holds: ['port:1'] }), null, t.deps);
+    const done = runCommand(flags({ label: 'build' }), null, t.deps);
     (await started(t)).emit('exit', 0, null);
     await done;
     const unit = t.requests[0].request.units[0];
     expect(unit.key.label).toBe('build');
-    expect(unit.holds).toEqual(['port:1']);
   });
 
   it('starts the command without a shell, in its own group', async () => {

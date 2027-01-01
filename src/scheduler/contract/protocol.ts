@@ -1,5 +1,5 @@
 import type { MachineSample } from './probe.js';
-import type { Origin, RequestSpec, UnitKey, UnitSpec } from './units.js';
+import type { Origin, RequestSpec, UnitSpec } from './units.js';
 
 export const PROTOCOL = 1;
 
@@ -62,7 +62,6 @@ export type WaitReason =
   | { kind: 'no-room'; neededBytes: number; freeBytes: number }
   | { kind: 'no-cores'; neededCores: number; freeCores: number }
   | { kind: 'ceiling'; running: number; max: number }
-  | { kind: 'holds'; resource: string; heldBy: UnitKey }
   | { kind: 'exclusive'; role: 'self' | 'other'; running: number }
   | { kind: 'brake'; signals: string[] }
   | { kind: 'settling'; ms: number };

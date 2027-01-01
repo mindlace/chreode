@@ -86,8 +86,7 @@ describe('replay', () => {
     const unit = (label: string) => ({
       key: { repo: 'r', label, variant: '' },
       cwd: '/',
-      command: 'true',
-      holds: []
+      command: 'true'
     });
     const estimate = {
       samples: 3,
@@ -135,7 +134,7 @@ describe('replay', () => {
 
   it.each(policies)('a 0.5 decision braked by a removed rule replays under $name', (policy) => {
     const old = decision(null) as Extract<LogRecord, { type: 'decision' }>;
-    const unit = { key: { repo: 'r', label: 'a', variant: '' }, cwd: '/', command: 'x', holds: [] };
+    const unit = { key: { repo: 'r', label: 'a', variant: '' }, cwd: '/', command: 'x' };
     const estimate = {
       samples: 3,
       peakBytes: 1e9,

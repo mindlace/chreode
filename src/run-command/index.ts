@@ -71,8 +71,7 @@ export const runCommand: CommandFn<RunFlags, RunCommandDeps> = async (flags, ctx
       variant: variantOf(flags.command)
     },
     cwd: d.cwd(),
-    command: flags.command.join(' '),
-    holds: flags.holds ?? []
+    command: flags.command.join(' ')
   };
 
   const session = await d.openSession(

@@ -21,7 +21,6 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   command: 'true',
   policeStderr: false,
   timeoutMs: 10_000,
-  holds: [],
   rerun: true,
   after: [],
   ...over

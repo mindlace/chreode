@@ -138,8 +138,7 @@ describe('runBurnIn', () => {
           {
             key: { repo: 'o/r', label: 'burn-in', variant: '' },
             cwd: '/r',
-            command: 'vitest#0 src/a.spec.ts && vitest#1 src/a.spec.ts',
-            holds: []
+            command: 'vitest#0 src/a.spec.ts && vitest#1 src/a.spec.ts'
           }
         ]
       }

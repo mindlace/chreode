@@ -17,7 +17,6 @@ const step = (label: string, when: string, supersededBy: string[] = []): Resolve
   after: [],
   policeStderr: false,
   timeoutMs: 1000,
-  holds: [],
   rerun: true
 });
 

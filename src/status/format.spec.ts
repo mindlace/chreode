@@ -8,8 +8,7 @@ const now = 1_000_000_000_000;
 const unit = (repo: string, label: string, cwd: string): UnitSpec => ({
   key: { repo, label, variant: 'default' },
   cwd,
-  command: 'true',
-  holds: []
+  command: 'true'
 });
 
 const sample = (over: Partial<MachineSample> = {}): MachineSample => ({

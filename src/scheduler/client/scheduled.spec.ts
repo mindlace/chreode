@@ -13,8 +13,7 @@ function unit(label: string): UnitSpec {
   return {
     key: { repo: 'acme/app', label, variant: '' },
     cwd: '/work/app',
-    command: `npm run ${label}`,
-    holds: []
+    command: `npm run ${label}`
   };
 }
 

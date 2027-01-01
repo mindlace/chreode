@@ -205,7 +205,6 @@ export function harness(
                 key: { repo: 'r', label: `u${units}`, variant: '' },
                 cwd: '/w',
                 command: 'cmd',
-                holds: [],
                 ...spec
               };
             })

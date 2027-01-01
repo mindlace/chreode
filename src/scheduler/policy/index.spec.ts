@@ -13,7 +13,7 @@ const input: PolicyInput = {
   waiting: [
     {
       id: 'a',
-      unit: { key: { repo: 'r', label: 'a', variant: '' }, cwd: '/', command: 'true', holds: [] },
+      unit: { key: { repo: 'r', label: 'a', variant: '' }, cwd: '/', command: 'true' },
       origin: 'signoff',
       enqueuedAt: 0,
       wantedAt: 0,

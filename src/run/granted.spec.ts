@@ -10,8 +10,7 @@ import { withGrant, type GrantedDeps } from './granted.js';
 const UNIT = {
   key: { repo: 'o/r', label: 'afterMerge', variant: '' },
   cwd: '/r',
-  command: 'x',
-  holds: []
+  command: 'x'
 };
 const GRANT_ENV = { CHREODE_GRANT: 'g', CHREODE_TELEMETRY: '/t/1' };
 

@@ -47,8 +47,7 @@ describe('statusCommand', () => {
           unit: {
             key: { repo: 'a/b', label: 'x', variant: 'default' },
             cwd: '/x',
-            command: 'true',
-            holds: []
+            command: 'true'
           },
           origin: 'direct',
           jobId: null,

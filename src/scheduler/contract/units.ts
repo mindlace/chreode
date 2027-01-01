@@ -14,7 +14,6 @@ export interface UnitSpec {
   key: UnitKey;
   cwd: string;
   command: string;
-  holds: string[];
 }
 
 export interface RequestSpec {

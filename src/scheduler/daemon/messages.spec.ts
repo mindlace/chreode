@@ -102,6 +102,16 @@ describe('core messages', () => {
     expect(later.closed).toBe(true);
   });
 
+  it('ignores the holds an older client sends', () => {
+    const h = harness();
+    const c = h.client();
+    c.send({ type: 'hello', protocol: 1, chreodeVersion: '0.6.0', pid: 7 });
+    const old = { command: 'cmd', holds: ['port:4173'] };
+    const id = c.enqueue([old]);
+    c.want(id, 0);
+    expect(c.sent.map((m) => m.type)).toEqual(['welcome', 'grant']);
+  });
+
   it('logs an enqueue with the client pid', () => {
     const h = harness();
     const c = h.client();

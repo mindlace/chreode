@@ -44,6 +44,9 @@ const POLICY = `{
 }
 `;
 
+/** Under it no unit fits beside another, so a second one waits. */
+const ONE_AT_A_TIME = POLICY.replace('"unknownBytes": 1,', '"unknownBytes": 1e15,');
+
 const config = (stepRun: string) => `export default {
   rules: [{ match: 'src/**', triggers: ['unit'] }],
   steps: [{ label: 'unit', run: ${JSON.stringify(stepRun)}, when: ['unit'] }],
@@ -224,10 +227,10 @@ function listen(path: string): Promise<Release> {
 /** The sandbox of the running case, torn down by the file's `afterEach`. */
 let current: Sandbox | undefined;
 
-async function setup(stepRun = 'echo unit >> "$RAN_LOG"'): Promise<Sandbox> {
+async function setup(stepRun = 'echo unit >> "$RAN_LOG"', policy = POLICY): Promise<Sandbox> {
   const sched = mkdtempSync(join(tmpdir(), 'chs-'));
   expect(Buffer.byteLength(join(sched, 'sock'))).toBeLessThan(100);
-  writeFileSync(join(sched, 'policy.json'), POLICY);
+  writeFileSync(join(sched, 'policy.json'), policy);
 
   const dir = mkdtempSync(join(tmpdir(), 'chreode-it-'));
   const origin = join(dir, 'origin.git');
@@ -499,21 +502,20 @@ describe('chreode scheduler, end to end: run jobs', { timeout: 60_000 }, () => {
     expect(releases.flatMap((r) => r.coRanWith.map((k) => k.label)).sort()).toEqual(['a', 'b']);
   });
 
-  it('a run job waits with a holds reason until the job holding the resource ends', async () => {
-    const sb = await setup();
-    const hold = ['--holds', 'port:4173'];
-    const a = start(sb, ['run', '--label', 'a', ...hold, '--', ...block(sb, 'a')]);
+  it('a run job with no room beside another waits, with the reason, until that one ends', async () => {
+    const sb = await setup(undefined, ONE_AT_A_TIME);
+    const a = start(sb, ['run', '--label', 'a', '--', ...block(sb, 'a')]);
     await sb.release.connected('a', a);
-    const b = start(sb, ['run', '--label', 'b', ...hold, '--', ...block(sb, 'b')]);
-    await shows(b, 'stdout', /^\[chreode\] b: waiting for port:4173, held by a in /m);
+    const b = start(sb, ['run', '--label', 'b', '--', ...block(sb, 'b')]);
+    await shows(b, 'stdout', /^\[chreode\] b: waiting for memory: needs /m);
 
     const st = status(sb);
     expect(st.running.map((r) => r.unit.key.label)).toEqual(['a']);
     expect(st.waiting).toHaveLength(1);
     expect(st.waiting[0]).toMatchObject({
       origin: 'run',
-      unit: { key: { label: 'b' }, holds: ['port:4173'] },
-      reason: { kind: 'holds', resource: 'port:4173', heldBy: { label: 'a' } }
+      unit: { key: { label: 'b' } },
+      reason: { kind: 'no-room' }
     });
 
     sb.release.release('a');
@@ -549,14 +551,13 @@ describe('chreode scheduler, end to end: run jobs', { timeout: 60_000 }, () => {
     });
   });
 
-  it('cancel ends a job blocked by holds as cancelled, and its command never runs', async () => {
-    const sb = await setup();
-    const hold = ['--holds', 'port:4173'];
-    const a = start(sb, ['run', '--label', 'a', ...hold, '--', ...block(sb, 'a')]);
+  it('cancel ends a waiting job as cancelled, and its command never runs', async () => {
+    const sb = await setup(undefined, ONE_AT_A_TIME);
+    const a = start(sb, ['run', '--label', 'a', '--', ...block(sb, 'a')]);
     await sb.release.connected('a', a);
-    const b = start(sb, ['run', '--label', 'b', ...hold, '--', 'node', TOUCH, sb.path('touched')]);
+    const b = start(sb, ['run', '--label', 'b', '--', 'node', TOUCH, sb.path('touched')]);
     const [, id] = await shows(b, 'stderr', /^\[chreode\] job ([0-9a-f]{8}) submitted; /m);
-    await shows(b, 'stdout', /^\[chreode\] b: waiting for port:4173, held by a in /m);
+    await shows(b, 'stdout', /^\[chreode\] b: waiting for memory: needs /m);
 
     const cancelled = cli(sb, ['cancel', id!]);
     expect(cancelled.status, cancelled.out).toBe(0);
@@ -577,9 +578,8 @@ describe('chreode scheduler, end to end: run jobs', { timeout: 60_000 }, () => {
   });
 
   it('--wait 1s on a blocked job exits 75 with the pending message', async () => {
-    const sb = await setup();
-    const hold = ['--holds', 'port:4173'];
-    const a = start(sb, ['run', '--label', 'a', ...hold, '--', ...block(sb, 'a')]);
+    const sb = await setup(undefined, ONE_AT_A_TIME);
+    const a = start(sb, ['run', '--label', 'a', '--', ...block(sb, 'a')]);
     await sb.release.connected('a', a);
 
     const b = cli(sb, [
@@ -588,7 +588,6 @@ describe('chreode scheduler, end to end: run jobs', { timeout: 60_000 }, () => {
       '1s',
       '--label',
       'b',
-      ...hold,
       '--',
       'node',
       TOUCH,
@@ -825,7 +824,7 @@ describe('chreode scheduler, end to end: the gate', { timeout: 60_000 }, () => {
     expect(st.running[0]).toMatchObject({
       origin: 'direct',
       jobId: null,
-      unit: { key: { label: 'gated' }, holds: [] }
+      unit: { key: { label: 'gated' } }
     });
 
     sb.release.release('gated');

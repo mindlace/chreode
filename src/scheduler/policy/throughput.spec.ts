@@ -29,8 +29,7 @@ const est = (gb: number, durationMs = 60_000, peakCores = 1): UnitEstimate => ({
 const spec = (label: string, cwd = '/'): UnitSpec => ({
   key: { repo: 'r', label, variant: '' },
   cwd,
-  command: 'true',
-  holds: []
+  command: 'true'
 });
 const waiting = (id: string, over: Partial<WaitingUnit> = {}): WaitingUnit => ({
   id,

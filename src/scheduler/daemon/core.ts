@@ -64,9 +64,7 @@ function isUnit(v: unknown): v is UnitSpec {
     typeof key['label'] === 'string' &&
     typeof key['variant'] === 'string' &&
     typeof v['cwd'] === 'string' &&
-    typeof v['command'] === 'string' &&
-    Array.isArray(v['holds']) &&
-    v['holds'].every((h) => typeof h === 'string')
+    typeof v['command'] === 'string'
   );
 }
 

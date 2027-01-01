@@ -50,7 +50,8 @@ export async function establish(
     requestId: deps.newId(),
     origin: request.origin,
     jobId: job === undefined || job === '' ? null : job,
-    units: request.units,
+    // A scheduler from before 1.0 refuses a unit without `holds`, and every later one ignores it.
+    units: request.units.map((unit) => ({ ...unit, holds: [] })),
     ...(cwd === undefined ? {} : { worktree: worktreeRoot(cwd) })
   };
   connected.channel.send({ type: 'enqueue', request: spec });

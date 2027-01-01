@@ -29,7 +29,6 @@ function config(
     rules,
     steps: steps.map((s) => ({
       run: `run ${s.label}`,
-      holds: [],
       rerun: true,
       supersededBy: [],
       after: [],
@@ -138,24 +137,6 @@ describe('fireTriggers', () => {
 
 describe('planSignoff', () => {
   const cfg = config(RULES, STEPS);
-
-  it('copies holds from the resolved step', () => {
-    const held = config(
-      [{ match: 'src/**', triggers: ['e2e'] }],
-      [{ label: 'e2e', when: ['e2e'], holds: ['port:4173'] }]
-    );
-    expect(planSignoff(held, input({ paths: ['src/a.ts'] })).steps).toEqual([
-      {
-        label: 'e2e',
-        command: 'run e2e',
-        policeStderr: false,
-        timeoutMs: 1000,
-        holds: ['port:4173'],
-        rerun: true,
-        after: []
-      }
-    ]);
-  });
 
   it('plans steps whose triggers fired, in config order', () => {
     expect(labels(cfg, input({ paths: ['.github/workflows/ci.yml', 'src/a.ts'] }))).toEqual([

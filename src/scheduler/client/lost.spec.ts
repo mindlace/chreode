@@ -11,12 +11,13 @@ function unit(label: string): UnitSpec {
   return {
     key: { repo: 'acme/app', label, variant: '' },
     cwd: '/work/app',
-    command: `npm run ${label}`,
-    holds: []
+    command: `npm run ${label}`
   };
 }
 
 const request = { origin: 'signoff' as const, units: [unit('unit'), unit('e2e'), unit('lint')] };
+// What an older scheduler needs beside each unit.
+const sentUnits = request.units.map((u) => ({ ...u, holds: [] }));
 
 function grantFor(
   i: number,
@@ -65,7 +66,7 @@ describe('losing the scheduler while an acquire is pending', () => {
           requestId: 'r2',
           origin: 'signoff',
           jobId: null,
-          units: request.units,
+          units: sentUnits,
           worktree: '/work/app'
         }
       },
@@ -257,7 +258,7 @@ describe('losing the scheduler while idle', () => {
           requestId: 'r2',
           origin: 'signoff',
           jobId: null,
-          units: request.units,
+          units: sentUnits,
           worktree: '/work/app'
         }
       },
@@ -280,7 +281,7 @@ describe('losing the scheduler while idle', () => {
           requestId: 'r3',
           origin: 'signoff',
           jobId: null,
-          units: request.units,
+          units: sentUnits,
           worktree: '/work/app'
         }
       },

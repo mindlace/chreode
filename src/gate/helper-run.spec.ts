@@ -16,7 +16,6 @@ import type { GateRequest } from './protocol.js';
 
 const request: GateRequest = {
   label: 'unit',
-  holds: ['db'],
   holderPid: 321,
   cwd: '/repo',
   argv: ['run', 'a.spec.ts']
@@ -70,8 +69,7 @@ describe('runHelper', () => {
             {
               key: { repo: 'me/repo', label: 'unit', variant: variantOf(['run', 'a.spec.ts']) },
               cwd: '/repo',
-              command: 'run a.spec.ts',
-              holds: ['db']
+              command: 'run a.spec.ts'
             }
           ]
         }

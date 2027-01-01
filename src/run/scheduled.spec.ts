@@ -18,7 +18,6 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   command: 'npm run lint',
   policeStderr: false,
   timeoutMs: 1000,
-  holds: [],
   rerun: true,
   after: [],
   ...over
@@ -75,26 +74,20 @@ const B = step({ label: 'b' });
 
 describe('unitsFor', () => {
   it('makes one unit per step, in order', () => {
-    expect(
-      unitsFor(
-        [step(), step({ label: 'e2e', command: 'npm run e2e', holds: ['port:4173'] })],
-        'o/r',
-        '/w'
-      )
-    ).toEqual([
-      {
-        key: { repo: 'o/r', label: 'lint', variant: '' },
-        cwd: '/w',
-        command: 'npm run lint',
-        holds: []
-      },
-      {
-        key: { repo: 'o/r', label: 'e2e', variant: '' },
-        cwd: '/w',
-        command: 'npm run e2e',
-        holds: ['port:4173']
-      }
-    ]);
+    expect(unitsFor([step(), step({ label: 'e2e', command: 'npm run e2e' })], 'o/r', '/w')).toEqual(
+      [
+        {
+          key: { repo: 'o/r', label: 'lint', variant: '' },
+          cwd: '/w',
+          command: 'npm run lint'
+        },
+        {
+          key: { repo: 'o/r', label: 'e2e', variant: '' },
+          cwd: '/w',
+          command: 'npm run e2e'
+        }
+      ]
+    );
   });
 });
 

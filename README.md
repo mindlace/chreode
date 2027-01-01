@@ -136,7 +136,8 @@ steps: [
 ```
 
 A step waits until each step in its `after` has ended, passed or failed. A step this run does not
-plan is not waited for. For a port or anything else shared with other worktrees, use `holds`.
+plan is not waited for. Other worktrees may run the same
+step at the same time, so a server should take a free port.
 
 #### Upgrading to 1.0
 
@@ -146,6 +147,12 @@ the other builds, need `after`; order in the config no longer matters. Check in 
 - steps that run a build, alone or as part of a test script;
 - `burnInStep`, which was placed after the test steps: pass it their labels,
   `burnInStep({ when, after: ['test:unit', 'test:e2e'] })`.
+
+**Named holds, such as `port:4173`, are gone.** `holds` on a step and `--holds` on `chreode run` are
+errors, and `gate()` ignores `holds`. Let the command pick a free port. chreode no longer stops two
+separate commands in one worktree from overlapping, so a command that may be started twice there
+needs its own files, or its own lock. The scheduler ignores holds sent by an older chreode, so merge
+the update into older worktrees too.
 
 #### Steps that already passed
 
@@ -352,7 +359,6 @@ export default defineConfig({
       label: 'test:e2e',
       run: 'npm run test:e2e',
       when: ['e2e'],
-      holds: ['port:4173'],
       policeStderr: true,
       timeoutMs: 15 * 60_000
     }
@@ -392,7 +398,6 @@ ignores the distinction.
 | `after`        | string[]                    | Waits until each listed step that is planned has ended, passed or failed.                                                                |
 | `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                                                                                     |
 | `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                                                                                        |
-| `holds`        | string[]                    | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together.                                           |
 | `rerun`        | boolean                     | Rerun once after a failure alongside other work; default true. Say false for a step that gives the same answer every time, such as lint. |
 
 **`afterMerge`** runs only when merging `origin/<baseBranch>` changed the branch. It must
