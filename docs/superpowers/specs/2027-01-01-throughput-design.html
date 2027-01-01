@@ -83,14 +83,15 @@
       <li><strong>Choose its next job.</strong> A single command (<code>chreode run</code> or a direct
         run) goes before signoff and check steps, because an agent is waiting on it. Among steps, the
         one expected to take longest goes first, so that it is not left to run by itself at the end.
-        A step with no history counts as longest.</li>
+        A step with no history counts as longest. Past durations are used only for this order, so a
+        wrong one costs a little time and can never hold a job back.</li>
       <li><strong>Start it if nothing is running.</strong> No other test applies.</li>
       <li><strong>Otherwise start it if it fits.</strong> Its expected memory must fit the budget, and
         chreode's own jobs must be using fewer than all but one of the cores.</li>
-      <li><strong>If memory does not fit it, hold its place.</strong> Work out when enough memory will
-        be free from the running jobs' expected ends. Another job may start meanwhile only if it
-        should end by then, or if it fits in what will be left over. One job holds a place at a time,
-        and keeps it until it starts.</li>
+      <li><strong>If memory does not fit it, let others pass, but not for ever.</strong> Jobs that fit
+        may start ahead of it until it has been held for memory for 5 minutes. After that nothing else
+        starts until it does, so running jobs end and make room. One job can claim this at a time, the
+        one held longest. No guess about when a job will end is involved.</li>
     </ol>
 
     <section id="sec-memory">
@@ -275,7 +276,7 @@
         <tr><th scope="row">5</th><td>chreode</td><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
         <tr><th scope="row">6</th><td>sfhousing</td><td>A free port for each browser test run.</td></tr>
         <tr><th scope="row">7</th><td>sfhousing</td><td>Turn on <code>parallel</code>, with <code>after</code> where steps share files. Includes the timed comparison.</td></tr>
-        <tr><th scope="row">8</th><td>chreode</td><td>Share between worktrees, longest step first, and hold a place for a large job.</td></tr>
+        <tr><th scope="row">8</th><td>chreode</td><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
         <tr><th scope="row">9</th><td>chreode</td><td>Stop and requeue.</td></tr>
         <tr><th scope="row">10</th><td>chreode</td><td>Memory budget to 75%.</td></tr>
         <tr><th scope="row">11</th><td>chreode</td><td>Remove named holds, once no worktree uses them.</td></tr>
