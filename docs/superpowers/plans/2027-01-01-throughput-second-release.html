@@ -1,0 +1,138 @@
+<article>
+  <header>
+    <h1>Throughput first: the second release</h1>
+    <p>PRs 6 to 9 of the spec and its report figures, released together as 0.7.0.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> Each task is one branch and one PR. Steps
+      are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <dl>
+      <dt>Goal</dt><dd>A lone agent's signoff fills the machine, several agents share it fairly, and memory can be used closer to its limit because a step can be stopped and run again.</dd>
+      <dt>Architecture</dt><dd>Each step of a parallel run opens its own session with one unit, so the scheduler sees several ordinary requests and its protocol needs nothing new for it. The policy stays a pure function of its input. Requests gain two optional fields: <code>worktree</code> and <code>mayRequeue</code>.</dd>
+      <dt>Tech Stack</dt><dd>TypeScript (ESM), Vitest, colocated <code>*.spec.ts</code>. No new dependency.</dd>
+      <dt>Spec</dt><dd><code>docs/superpowers/specs/2027-01-01-throughput-design.html</code></dd>
+    </dl>
+    <p>Tasks 1, 2 and 3 can be built at the same time. Task 4 follows 1 and 2. Task 5 follows 4. Task 6 follows 1.
+      PR 10, removing named holds, waits until no worktree uses them: sfhousing still does.</p>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>One PR, one change. Anything else found goes on a follow-up list in the report.</li>
+      <li>Old and new versions share one scheduler. Messages, requests and log records may gain optional fields; nothing is renamed or removed. A missing field means the old behaviour.</li>
+      <li>A config without <code>parallel: true</code> runs and prints exactly as in 0.6.</li>
+      <li>An unknown name in <code>policy.json</code> is ignored. <code>fit-fifo</code> stays selectable by name.</li>
+      <li>Each PR updates <code>docs/scheduler.md</code> and <code>README.md</code> where they describe what it changes.</li>
+      <li>Node 24 (<code>nvm use</code>). Run only the spec files touched or that pin what changed: <code>npm test -- &lt;files&gt;</code>. Signoff runs the rest.</li>
+      <li>Conventional Commits. No Claude attribution anywhere.</li>
+    </ul>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review focus</h2>
+    <ul>
+      <li>Ctrl-C or <code>chreode cancel</code> during a parallel run ends every running step's process group and starts nothing more (Task 1).</li>
+      <li>Twelve steps at once cause no Node "possible memory leak" warning about listeners on <code>process</code> or the abort signal: it goes to stderr (Task 1).</li>
+      <li>With no scheduler, or inside another grant, a parallel run still runs one step at a time and cannot deadlock on the machine lock (Task 1).</li>
+      <li>A steady stream of small jobs cannot hold a large one back for more than about five minutes plus the running jobs' time (Task 2).</li>
+      <li>A step that ends by itself just as it is asked to stop keeps its real result (Task 4).</li>
+    </ul>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Steps side by side</h2>
+    <p>Branch <code>feat/parallel-steps</code>. Files: <code>src/config/{types,validate}.ts</code>,
+      <code>src/signoff/{plan,run}.ts</code>, <code>src/check/index.ts</code>,
+      <code>src/run/{scheduled,step}.ts</code>, new <code>src/run/output.ts</code>,
+      <code>src/scheduler/contract/steps.ts</code>, <code>src/scheduler/client/{deps,scheduled}.ts</code> and specs.</p>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Config: <code>parallel?: boolean</code> at the top level (default false) and <code>after?: string[]</code> on a step. An unknown label, the step itself or a cycle in <code>after</code> is a config problem, reported like <code>supersededBy</code>'s. <code>PlannedStep</code> gains <code>after: string[]</code>, kept to the labels this plan runs, and <code>Plan</code> gains nothing else.</li>
+      <li id="t1-s2"><input type="checkbox"> <code>ScheduledRunDeps</code> replaces <code>session</code> with <code>openSession(steps: readonly PlannedStep[]): Promise&lt;Session&gt;</code> and gains <code>parallel: boolean</code>. <code>runScheduledSteps</code> opens and closes its own sessions. Without <code>parallel</code> it opens one session for all the steps and behaves as now.</li>
+      <li id="t1-s3"><input type="checkbox"> With <code>parallel</code>, each step gets a session of its own with one unit, opened once its <code>after</code> steps have ended, whatever their result, and closed when its attempt ends. The first session is opened before the others, so that one scheduler is started, not many. If the first session's mode is not <code>scheduled</code>, the steps run one at a time, each session closed before the next opens. A session that falls back to serial later needs no special case.</li>
+      <li id="t1-s4"><input type="checkbox"> Reruns come after every first attempt has ended, one at a time in plan order, each in a new session with <code>attempt: 2</code>. Results are returned in plan order; <code>onStep</code> hears each once, when final. An interrupt or a refused grant starts nothing more, and steps already running are waited for. A step that throws does the same, then the error is rethrown.</li>
+      <li id="t1-s5"><input type="checkbox"> Output in a parallel run: a step's stdout, and its stderr when that is not policed, go to one temporary file. Its start prints <code>[chreode] &lt;label&gt;: started: &lt;command&gt; (output: &lt;file&gt;)</code>. Its end prints, as one uninterrupted block, <code>[chreode] &lt;label&gt;: &lt;outcome&gt; in &lt;duration&gt;</code>, the file's contents, then what a failure prints today. The file is then deleted. Output that cannot be kept apart (no temporary file) goes straight through instead of failing the step.</li>
+      <li id="t1-s6"><input type="checkbox"> Waiting in a parallel run: <code>ClientDeps</code> gains <code>quietWaits?: boolean</code>, which stops the session printing wait lines; its <code>onWait</code> is still called. The run passes one combined text on: null while any of its steps is running, otherwise the first waiting step's text, printed when it changes.</li>
+      <li id="t1-s7"><input type="checkbox"> Unit tests with a fake session: <code>asks for every free step at once</code>; <code>a step waits for those it comes after, passed or failed</code>; <code>an after step that is not planned is ignored</code>; <code>serial and inherited sessions run one step at a time</code>; <code>reruns wait for every first attempt</code>; <code>an interrupt starts nothing more</code>; <code>each step's output is printed whole</code>; and every existing test for the one-at-a-time run unchanged but for <code>openSession</code>.</li>
+      <li id="t1-s8"><input type="checkbox"> The proof, in <code>test/integration/signoff.spec.ts</code> with a real scheduler: two steps that each wait for a file the other writes both pass with <code>parallel: true</code>. This shows they overlap without measuring time.</li>
+      <li id="t1-s9"><input type="checkbox"> Docs: <code>parallel</code> and <code>after</code>, with the warning that steps sharing files, such as two that build into <code>dist/</code>, need <code>after</code>. Commit: <code>feat: run steps side by side</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Share between worktrees</h2>
+    <p>Branch <code>feat/throughput-policy</code>. Create <code>src/scheduler/policy/throughput.ts</code> and its
+      spec. Modify <code>src/scheduler/policy/{index,params}.ts</code>,
+      <code>src/scheduler/contract/{units,policy}.ts</code>, <code>src/scheduler/client/scheduled.ts</code>,
+      <code>src/scheduler/daemon/{admission,state,core,startup}.ts</code> and specs.</p>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> <code>RequestSpec</code> gains <code>worktree?: string</code>: the nearest directory at or above the first unit's <code>cwd</code> that holds a <code>.git</code> entry, or that <code>cwd</code> when there is none. <code>establish</code> sets it. <code>RunningUnit</code> and <code>WaitingUnit</code> gain the same field; the policy falls back to <code>unit.cwd</code>.</li>
+      <li id="t2-s2"><input type="checkbox"> <code>WaitingUnit</code> gains <code>noRoomSince?: number | null</code>. The daemon sets it on the pending want the first time the policy gives that want the reason <code>no-room</code>, and keeps it until the want is granted or withdrawn.</li>
+      <li id="t2-s3"><input type="checkbox"> The policy <code>throughput</code>, version 1, shares memory fit, core use, the allowance and the thrashing guard with <code>fit-fifo</code> through a common module. It orders the waiting units:
+        <ol>
+          <li>by their worktree's share, smallest first: the larger of its running units' memory over the budget and their cores over the machine's. Ties go to the worktree whose oldest want is oldest;</li>
+          <li>within a worktree, origins <code>run</code> and <code>direct</code> before the rest, oldest first;</li>
+          <li>then the other units by expected duration, longest first, no history first of all, ties oldest first.</li>
+        </ol>
+      </li>
+      <li id="t2-s4"><input type="checkbox"> It starts the first unit of that order when nothing is running. Otherwise it starts the first that fits, unless a unit has been held for memory for <code>passLimitMs</code> (300,000): then only the one held longest may start. A unit that does not fit gets <code>no-room</code>; with the cores full, the first that fits gets <code>no-cores</code>; every other gets <code>ahead</code> with its place in the order.</li>
+      <li id="t2-s5"><input type="checkbox"> A unit larger than the whole budget counts as the budget, so it starts when the machine empties.</li>
+      <li id="t2-s6"><input type="checkbox"> <code>throughput</code> becomes the default policy. A <code>policy.json</code> that names <code>fit-fifo</code> still gets it.</li>
+      <li id="t2-s7"><input type="checkbox"> Policy tests, the spec's four promises first: <code>an empty machine never waits</code>; <code>every wait has a real reason</code>; <code>a lone worktree gets everything that fits</code>; <code>serves the worktree with the smaller share</code>; <code>a single command goes before steps</code>; <code>the longest step goes first, and one with no history before it</code>; <code>lets others pass a unit that does not fit, for five minutes</code>; <code>one claim at a time, the longest held</code>.</li>
+      <li id="t2-s8"><input type="checkbox"> Daemon tests: <code>noRoomSince</code> is kept while the reason changes and is gone after the grant; a request from an older client, with no <code>worktree</code>, is shared by <code>cwd</code>.</li>
+      <li id="t2-s9"><input type="checkbox"> Docs, then commit: <code>feat: share the machine between worktrees</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Report figures</h2>
+    <p>Branch <code>feat/report-throughput</code>. Files: <code>src/scheduler/log/report.ts</code> and its spec,
+      <code>docs/scheduler.md</code>.</p>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> <code>Report</code> gains <code>coresWhileWaiting: number | null</code>: the median, over samples taken while any unit waited, of the running units' cores added together (<code>trees[].cores</code>). It prints as <code>cores in use while work waits, median 3.9 of 15</code>.</li>
+      <li id="t3-s2"><input type="checkbox"> <code>Report</code> gains <code>waitMsByReason: Record&lt;string, number&gt;</code>. Each decision's reasons count, per waiting unit, until the next decision or scheduler stop. It prints one line per reason, largest first.</li>
+      <li id="t3-s3"><input type="checkbox"> <code>Report</code> gains <code>runs: { count: number; medianMs: number; medianLongestStepMs: number } | null</code>, over jobs of origin <code>signoff</code> or <code>check</code> that had two units or more: from the first enqueue to the last release, beside the longest unit. Requests are joined by <code>jobId</code>; those with none are left out.</li>
+      <li id="t3-s4"><input type="checkbox"> Tests on small hand-written logs, one per figure, and one showing that a log without these fields prints <code>n/a</code>. Docs, then commit: <code>feat: report idle cores, waits by reason and run times</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Stop and requeue</h2>
+    <p>Branch <code>feat/requeue</code>, after Tasks 1 and 2. Files: <code>src/scheduler/contract/{protocol,units,session,steps,policy,log}.ts</code>,
+      <code>src/scheduler/daemon/*</code>, <code>src/scheduler/client/scheduled.ts</code>, <code>src/run/{step,scheduled}.ts</code>, the policies and specs.</p>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> <code>RequestSpec</code> gains <code>mayRequeue?: boolean</code>, set only by <code>runScheduledSteps</code>. It is absent for <code>chreode run</code>, <code>afterMerge</code>, the gate and older clients, and a unit of such a request is never stopped.</li>
+      <li id="t4-s2"><input type="checkbox"> The daemon keeps <code>criticalSince</code>, by the same rules as <code>thrashingSince</code> but for pressure level 4 alone. After ten seconds it picks the newest grant that may be requeued and has not been before, if at least one other grant would be left running. It sends <code>{ type: 'requeue', grantId }</code>, logs <code>{ type: 'requeue', grantId, footprintBytes }</code>, and starts the ten seconds again. It picks no second grant while one is still stopping, for up to 10 seconds.</li>
+      <li id="t4-s3"><input type="checkbox"> <code>Grant</code> gains <code>onRequeue(fn: () =&gt; void): void</code>, and <code>runStep</code> takes an abort signal as its fourth argument. When it aborts, the step's group gets SIGTERM, then SIGKILL after <code>INTERRUPT_GRACE_MS</code>, and the attempt's outcome is <code>requeued</code>. A step that had already ended keeps its own outcome.</li>
+      <li id="t4-s4"><input type="checkbox"> The client releases the grant with the state <code>requeued</code>, prints <code>[chreode] &lt;label&gt;: stopped to free memory; it will run again</code>, drops the output kept for that attempt, and asks for the same unit and attempt again. It is neither a failure nor a flake, and no pass is recorded for the stopped attempt.</li>
+      <li id="t4-s5"><input type="checkbox"> The daemon remembers, per request and unit, that it was requeued and the most memory it had reached. <code>RunningUnit</code> and <code>WaitingUnit</code> gain <code>minBytes?: number</code>, and the policies expect at least that. The history ignores releases in the state <code>requeued</code>.</li>
+      <li id="t4-s6"><input type="checkbox"> The report counts them: <code>requeued 3 of 410 steps</code>.</li>
+      <li id="t4-s7"><input type="checkbox"> Tests: <code>stops the newest step after ten seconds of critical pressure</code>; <code>never stops a run, an older client's step or the only job</code>; <code>stops a step at most once</code>; <code>asks again with the memory it had reached</code>; <code>a step that ended first keeps its result</code>; and, with a real process, that the whole group is gone before the release.</li>
+      <li id="t4-s8"><input type="checkbox"> Docs, then commit: <code>feat: stop and requeue a step when memory runs out</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Memory budget to 75%</h2>
+    <p>Branch <code>feat/memory-budget</code>, after Task 4. <code>memFraction</code> becomes 0.75 in
+      <code>src/scheduler/policy/params.ts</code>, its specs and docs. It is kept only if the report shows steps are
+      rarely stopped; <code>policy.json</code> can set it back on one machine without a release.
+      Commit: <code>feat: let jobs use three quarters of memory</code>.</p>
+  </section>
+
+  <section id="sec-task-6">
+    <h2>Task 6: chreode's own steps side by side</h2>
+    <p>Branch <code>chore/parallel-signoff</code>, after Task 1. <code>chreode.config.ts</code> sets
+      <code>parallel: true</code>, and the timing step, which runs from <code>dist/</code>, comes after
+      <code>test</code>, which rebuilds it. Its signoff before and after is the one real-repo comparison.
+      Commit: <code>chore: run signoff steps side by side</code>.</p>
+  </section>
+
+  <section id="sec-release">
+    <h2>Release</h2>
+    <p>After all have merged: <code>release/v0.7.0</code> with the version bump, signoff, merge, then the annotated
+      tag <code>v0.7.0</code>, which publishes to npm.</p>
+  </section>
+</article>
