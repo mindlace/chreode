@@ -30,8 +30,8 @@ export function unitsFor(steps: readonly PlannedStep[], repo: string, cwd: strin
 }
 
 export function stepRunner(opts: StepRunnerOptions): ScheduledRunDeps['runStep'] {
-  return (step, env, onSpawn, { keepOutput }) =>
-    runStepAttempt(step, { ...opts, keepOutput }, env, onSpawn);
+  return (step, env, onSpawn, attempt) =>
+    runStepAttempt(step, { ...opts, ...attempt }, env, onSpawn);
 }
 
 function releaseState(outcome: StepAttempt['outcome']): UnitOutcome['state'] {
@@ -47,7 +47,7 @@ function releaseState(outcome: StepAttempt['outcome']): UnitOutcome['state'] {
   }
 }
 
-interface TryOptions extends AttemptOptions {
+interface TryOptions extends Pick<AttemptOptions, 'keepOutput'> {
   /** Whether the failures the reporters recorded are wanted. */
   readFailures: boolean;
 }
@@ -64,10 +64,13 @@ async function runUnderGrant(
   failures: TelemetryRecord[];
 }> {
   const began = deps.now();
+  const stopping = new AbortController();
+  grant.onRequeue(() => stopping.abort());
   let attempt: StepAttempt;
   try {
     attempt = await deps.runStep(step, grant.env, (pid) => grant.started(pid, pid), {
-      keepOutput: opts.keepOutput
+      keepOutput: opts.keepOutput,
+      stop: stopping.signal
     });
   } catch (err) {
     await grant.release({ state: 'failed', exitCode: null, durationMs: deps.now() - began });
@@ -149,32 +152,43 @@ interface Rerun {
   result: StepResult;
 }
 
-const shownOutcome = (outcome: StepAttempt['outcome']): StepResult['outcome'] =>
+/** An attempt that says something about its step: it was not stopped to run again. */
+type EndedAttempt = StepAttempt & { outcome: Exclude<StepAttempt['outcome'], 'requeued'> };
+
+const hasEnded = (attempt: StepAttempt): attempt is EndedAttempt => attempt.outcome !== 'requeued';
+
+const shownOutcome = (outcome: EndedAttempt['outcome']): StepResult['outcome'] =>
   outcome === 'failed-stderr' ? 'failed' : outcome;
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** One attempt of one step: how long it waited, and what came of it or why it got no grant. */
 type Tried = { waitMs: number } & (
-  | ({ kind: 'ran' } & Awaited<ReturnType<typeof runUnderGrant>>)
+  | ({ kind: 'ran' } & Awaited<ReturnType<typeof runUnderGrant>> & { attempt: EndedAttempt })
   | { kind: 'refused'; error: unknown }
 );
 
+/** Runs the attempt under a grant from `acquire`; stopped to free memory, under another one. */
 async function tryStep(
   step: PlannedStep,
   acquire: () => Promise<Grant>,
   deps: ScheduledRunDeps,
   opts: TryOptions
 ): Promise<Tried> {
-  const asked = deps.now();
-  let grant: Grant;
-  try {
-    grant = await acquire();
-  } catch (error) {
-    return { kind: 'refused', error, waitMs: deps.now() - asked };
+  let waitMs = 0;
+  for (;;) {
+    const asked = deps.now();
+    let grant: Grant;
+    try {
+      grant = await acquire();
+    } catch (error) {
+      return { kind: 'refused', error, waitMs: waitMs + deps.now() - asked };
+    }
+    waitMs += deps.now() - asked;
+    const { attempt, ...rest } = await runUnderGrant(step, grant, deps, opts);
+    if (hasEnded(attempt)) return { kind: 'ran', waitMs, attempt, ...rest };
+    deps.log(`[chreode] ${step.label}: stopped to free memory; it will run again`);
   }
-  const waitMs = deps.now() - asked;
-  return { kind: 'ran', waitMs, ...(await runUnderGrant(step, grant, deps, opts)) };
 }
 
 /** The result of a step's first attempt. */
@@ -305,7 +319,10 @@ export async function runScheduledSteps(
     runStep: async (...args) => {
       const unlisten = onInterrupt(signals, stop);
       try {
-        return await deps.runStep(...args);
+        const attempt = await deps.runStep(...args);
+        // Nothing starts any more, so a step stopped to run again will not.
+        if (stopped && !hasEnded(attempt)) return { ...attempt, outcome: 'interrupted' };
+        return attempt;
       } finally {
         unlisten();
       }
@@ -321,6 +338,8 @@ export async function runScheduledSteps(
     const session = opened ?? (await open(index));
     const acquire = async (): Promise<Grant> => {
       if (stopped) throw stoppedError();
+      // A step that was stopped to run again waits once more.
+      waits.ended(index);
       waiting.add(session);
       let grant: Grant;
       try {

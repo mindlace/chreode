@@ -90,7 +90,8 @@ the same worktree, or edits while nobody is watching cancel it.
    and steps run one at a time for want of a scheduler, print as they go. A
    failed step does not stop the others: the run ends by naming every failure in one line,
    `[chreode] FAILED at: lint (exit 1), test (exit 1)`. A step that fails alongside other
-   work is rerun once, after the run's other steps, unless it says `rerun: false`. Each step
+   work is rerun once, after the run's other steps, unless it says `rerun: false`. A step may be
+   [stopped and run again](docs/scheduler.md#when-memory-runs-out) when memory runs out. Each step
    runs in its own process group with a hard timeout; policed steps fail on unexpected
    stderr. Children see `CHREODE_SIGNOFF=1`.
 6. **Tail**: refuse if the steps changed the checkout; push; post `<statusContext>` = success

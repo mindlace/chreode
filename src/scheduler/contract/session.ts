@@ -6,6 +6,9 @@ export interface Grant {
   id: string;
   env: Record<string, string>;
   started(rootPid: number, pgid: number | null): void;
+  /** Calls `fn` when the scheduler asks for the unit to be stopped and run again, at once if it
+   *  already has. Never called without a scheduler or inside another grant. */
+  onRequeue(fn: () => void): void;
   release(outcome: UnitOutcome): Promise<{ coRan: boolean }>;
 }
 

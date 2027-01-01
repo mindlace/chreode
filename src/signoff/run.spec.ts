@@ -655,6 +655,7 @@ describe('runSignoffReport', () => {
     expect(h.requests).toEqual([
       {
         origin: 'signoff',
+        mayRequeue: true,
         units: [
           {
             key: { repo: 'o/r', label: 'lint', variant: '' },

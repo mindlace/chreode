@@ -44,6 +44,9 @@ export type SchedulerMessage =
       cores?: number;
     }
   | { type: 'released'; grantId: string; coRan: boolean }
+  /** Memory has run out: stop the unit, release it as `requeued`, and ask for it again. Sent
+   *  only for a request that says `mayRequeue`. */
+  | { type: 'requeue'; grantId: string }
   | { type: 'status'; status: SchedulerStatus }
   | {
       type: 'error';
@@ -52,7 +55,7 @@ export type SchedulerMessage =
     };
 
 export interface UnitOutcome {
-  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited';
+  state: 'passed' | 'failed' | 'timed-out' | 'interrupted' | 'abandoned' | 'exited' | 'requeued';
   exitCode: number | null;
   durationMs: number;
 }

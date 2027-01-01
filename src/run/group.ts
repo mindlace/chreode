@@ -43,11 +43,14 @@ export type ForwardTarget = 'group' | 'process';
 
 export interface GroupForwarding {
   /** Signal the target (the child's whole process group, or the child alone); a target
-   *  already gone is ignored. */
-  killGroup(signal: NodeJS.Signals): void;
+   *  already gone is ignored. False when there was none to signal. */
+  killGroup(signal: NodeJS.Signals): boolean;
+  /** End the target as an interrupt does: SIGTERM, then SIGKILL after INTERRUPT_GRACE_MS. False
+   *  when it was already gone. */
+  end(): boolean;
   /** Whether a SIGINT/SIGTERM has been forwarded. */
   interrupted(): boolean;
-  /** Stop forwarding: clear the grace timer, reap the group's survivors if interrupted (target
+  /** Stop forwarding: clear the grace timer, reap the group's survivors if it was ended (target
    *  `group` only; a process alone is not signalled after it exits), remove listeners. */
   dispose(): void;
 }
@@ -63,17 +66,25 @@ export function forwardToGroup(
   signals: SignalSource,
   target: ForwardTarget = 'group'
 ): GroupForwarding {
-  const killGroup = (signal: NodeJS.Signals) => {
+  const killGroup = (signal: NodeJS.Signals): boolean => {
+    if (child.pid === undefined) return false;
     try {
-      if (child.pid !== undefined) {
-        process.kill(target === 'group' ? -child.pid : child.pid, signal);
-      }
+      return process.kill(target === 'group' ? -child.pid : child.pid, signal);
     } catch {
       // Target already gone.
+      return false;
     }
   };
   let interrupted = false;
   let graceTimer: NodeJS.Timeout | undefined;
+  const end = (): boolean => {
+    const reached = killGroup('SIGTERM');
+    if (graceTimer === undefined) {
+      graceTimer = setTimeout(() => killGroup('SIGKILL'), INTERRUPT_GRACE_MS);
+      graceTimer.unref();
+    }
+    return reached;
+  };
   const onSignal = () => {
     if (interrupted) {
       // A second Ctrl-C means "now".
@@ -81,19 +92,18 @@ export function forwardToGroup(
       return;
     }
     interrupted = true;
-    killGroup('SIGTERM');
-    graceTimer = setTimeout(() => killGroup('SIGKILL'), INTERRUPT_GRACE_MS);
-    graceTimer.unref();
+    end();
   };
   const unlisten = onInterrupt(signals, onSignal);
   return {
     killGroup,
+    end,
     interrupted: () => interrupted,
     dispose() {
       clearTimeout(graceTimer);
       // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren). A process
       // alone has no survivors once it has exited, and its pid may already be reused.
-      if (interrupted && target === 'group') killGroup('SIGKILL');
+      if (graceTimer !== undefined && target === 'group') killGroup('SIGKILL');
       unlisten();
     }
   };

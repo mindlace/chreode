@@ -65,10 +65,19 @@ function worktreeOf(request: RequestEntry): { worktree?: string } {
   return worktree === undefined ? {} : { worktree };
 }
 
+/** What the unit is known to need from the time it was stopped to free memory. */
+function minBytesOf(request: RequestEntry, unitIndex: number): { minBytes?: number } {
+  const minBytes = request.requeued.get(unitIndex) ?? null;
+  return minBytes === null ? {} : { minBytes };
+}
+
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   // Work that starts on an empty machine is not blamed for pressure from before it.
-  if (state.grants.size === 0) state.thrashingSince = null;
+  if (state.grants.size === 0) {
+    state.thrashingSince = null;
+    state.criticalSince = null;
+  }
   const history = state.history;
   if (history === null || state.stopped) return;
 
@@ -115,7 +124,8 @@ export function admissionStep(ctx: CoreCtx): void {
     estimate: history.estimate(g.unit.key),
     tree: g.tree,
     liveCores: g.liveCores,
-    ...worktreeOf(g.request)
+    ...worktreeOf(g.request),
+    ...minBytesOf(g.request, g.unitIndex)
   }));
   const waiting: WaitingUnit[] = candidates.map((c) => {
     const want = c.request.want as NonNullable<RequestEntry['want']>;
@@ -127,6 +137,7 @@ export function admissionStep(ctx: CoreCtx): void {
       enqueuedAt: c.request.enqueuedAt,
       wantedAt: want.wantedAt,
       ...worktreeOf(c.request),
+      ...minBytesOf(c.request, want.unitIndex),
       noRoomSince: want.noRoomSince,
       estimate: history.estimate(unit.key)
     };

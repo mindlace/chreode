@@ -8,7 +8,7 @@ import { inheritedSession, serialSession } from './serial.js';
  * scheduler is disabled or unavailable, scheduled otherwise. It never rejects.
  */
 export async function openSession(
-  request: Pick<RequestSpec, 'origin' | 'units'>,
+  request: Pick<RequestSpec, 'origin' | 'units' | 'mayRequeue'>,
   over: Partial<ClientDeps> = {}
 ): Promise<Session> {
   const deps = resolveDeps(over);

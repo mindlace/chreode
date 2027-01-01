@@ -283,7 +283,7 @@ describe('runCheck run', () => {
     const h = await harness();
     expect(h.report).toEqual({ exitCode: 0, steps: [result('lint'), result('unit')] });
     expect(h.opened.map((o) => o.request)).toEqual(
-      h.units.map((unit) => ({ origin: 'check', units: [unit] }))
+      h.units.map((unit) => ({ origin: 'check', units: [unit], mayRequeue: true }))
     );
     const planSteps = h.runCalls[0]?.steps;
     expect(planSteps?.map((s) => s.label)).toEqual(['lint', 'unit']);

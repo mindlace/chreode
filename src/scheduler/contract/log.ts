@@ -44,6 +44,8 @@ export type LogRecord = { v: 1; at: number } & (
       /** The cores it stayed at or under for nine tenths of its samples. */
       peakCores?: number | null;
     }
+  /** The unit was asked to stop because memory had run out. */
+  | { type: 'requeue'; grantId: string; footprintBytes: number | null }
   | { type: 'telemetry'; grantId: string; records: TelemetryRecord[] }
   | { type: 'cancel'; requestId: string; cause: 'client' | 'disconnect' }
 );

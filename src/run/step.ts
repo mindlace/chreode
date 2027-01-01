@@ -14,6 +14,8 @@ export interface RunResult {
   code: number | null;
   timedOut: boolean;
   interrupted: boolean;
+  /** Ended because `stop` was aborted, and its whole process group is gone. */
+  stopped?: boolean;
   /** Present only when captureStderr was set. */
   stderr?: string;
 }
@@ -27,6 +29,8 @@ export interface RunOptions {
   cwd?: string;
   /** Where SIGINT/SIGTERM arrive; defaults to the process. Injectable for tests. */
   signals?: SignalSource;
+  /** When aborted, ends the command as an interrupt does, unless it has already ended. */
+  stop?: AbortSignal;
   /** Called once with the child's pid as soon as it has been spawned. */
   onSpawn?: (pid: number) => void;
 }
@@ -34,6 +38,24 @@ export interface RunOptions {
 /** After exit, how long to wait for a captured stderr pipe to drain. A grandchild that
  *  inherited the pipe can hold it open; this bounds the wait. */
 const STDERR_DRAIN_MS = 2_000;
+
+/** How long to wait for the processes of a stopped step to be gone once they have SIGKILL, and
+ *  how often to look. */
+const GONE_LIMIT_MS = 2_000;
+const GONE_CHECK_MS = 10;
+
+/** Resolves when the group has no process left, so that its memory is free. */
+async function groupGone(pid: number): Promise<void> {
+  for (const until = Date.now() + GONE_LIMIT_MS; Date.now() < until;) {
+    try {
+      process.kill(-pid, 0);
+    } catch (err) {
+      // macOS answers EPERM for a group whose last processes are still ending.
+      if ((err as NodeJS.ErrnoException).code === 'ESRCH') return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, GONE_CHECK_MS));
+  }
+}
 
 /**
  * Run a shell command with a hard wall-clock timeout. The command runs in its OWN process
@@ -63,6 +85,7 @@ export function runWithTimeout(
     let exitCode: number | null | undefined;
     let timedOut = false;
     let settled = false;
+    let stopped = false;
 
     const group = forwardToGroup(child, signals);
     const timer = setTimeout(() => {
@@ -70,17 +93,35 @@ export function runWithTimeout(
       group.killGroup('SIGKILL');
     }, timeoutMs);
 
+    const onStop = () => {
+      // Two turns of the event loop, so that an exit Node has not told of yet is heard first: a
+      // step that ended by itself keeps its result.
+      setImmediate(() =>
+        setImmediate(() => {
+          if (settled || exitCode !== undefined || timedOut || group.interrupted()) return;
+          stopped = group.end();
+          if (stopped) clearTimeout(timer);
+        })
+      );
+    };
+    opts.stop?.addEventListener('abort', onStop, { once: true });
+    if (opts.stop?.aborted) onStop();
+
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      opts.stop?.removeEventListener('abort', onStop);
       group.dispose();
-      resolve({
+      const result: RunResult = {
         code,
         timedOut,
         interrupted: group.interrupted(),
+        stopped,
         stderr: capture ? stderrBuf : undefined
-      });
+      };
+      if (stopped && child.pid !== undefined) void groupGone(child.pid).then(() => resolve(result));
+      else resolve(result);
     };
 
     if (capture && child.stderr) {
@@ -126,6 +167,8 @@ export interface StepRunOptions {
   now?: () => number;
   /** Keep the step's output apart and print it whole when the step ends. */
   keepOutput?: boolean;
+  /** When aborted, the step is stopped, its outcome is `requeued` and nothing is printed of it. */
+  stop?: AbortSignal;
   writeStdout?: (chunk: Uint8Array) => void;
   openOutput?: (label: string) => KeptOutput | null;
 }
@@ -155,6 +198,7 @@ function judge(
 
   // First: a run that was cancelled stops, even when the step then outlived its timeout.
   if (r.interrupted) return withStderr('interrupted', `\n[chreode] INTERRUPTED at: ${step.label}`);
+  if (r.stopped) return { outcome: 'requeued', print: () => {} };
   if (r.timedOut) return withStderr('timed-out', timeoutMessage(step.label, step.timeoutMs));
   if (!step.policeStderr) {
     return r.code === 0 ? passed : { outcome: 'failed', print: () => error(failedExit) };
@@ -217,11 +261,12 @@ export async function runStepAttempt(
       captureStderr: step.policeStderr,
       env: underGrant({ ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1' }, env),
       onSpawn,
+      stop: opts.stop,
       ...(kept === null ? {} : { outputFd: kept.fd })
     });
     const durationMs = now() - startedAt;
     const { outcome, print } = judge(step, r, opts, error, writeStderr);
-    if (apart) {
+    if (apart && outcome !== 'requeued') {
       // Nothing here waits, so no other step's lines fall inside the block.
       const shown = outcome === 'failed-stderr' ? 'failed' : outcome;
       log(`[chreode] ${step.label}: ${shown} in ${formatDuration(durationMs)}`);

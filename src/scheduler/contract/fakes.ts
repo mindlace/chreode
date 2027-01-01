@@ -142,6 +142,7 @@ export function fakeSession(opts: FakeSessionOptions = {}): FakeSession {
         started: (rootPid, pgid) => {
           session.started.push({ grantId: id, rootPid, pgid });
         },
+        onRequeue: () => {},
         release: (outcome) => {
           session.released.push({ grantId: id, outcome });
           const coRan = opts.coRan?.[releases] ?? false;
