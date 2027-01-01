@@ -58,23 +58,6 @@ function sharedHold(ctx: CoreCtx, request: RequestEntry): WaitReason | null {
   return null;
 }
 
-/** Step 1: the first pending attempt-2 want runs alone, and is never a candidate. */
-function rerunStep(ctx: CoreCtx, rerun: RequestEntry): void {
-  const { state } = ctx;
-  if (state.grants.size === 0) {
-    // Its grant is exclusive, whatever the want said.
-    (rerun.want as NonNullable<RequestEntry['want']>).exclusive = true;
-    makeGrant(ctx, rerun);
-  }
-  const running = state.grants.size;
-  const first = state.requests.find((r) => r.want?.attempt === 2);
-  for (const r of state.requests) {
-    if (r.want === null) continue;
-    const role = r === first ? 'self' : 'other';
-    giveReason(ctx, r, { kind: 'exclusive', role, running });
-  }
-}
-
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   // Work that starts on an empty machine is not blamed for pressure from before it.
@@ -83,19 +66,13 @@ export function admissionStep(ctx: CoreCtx): void {
   if (history === null || state.stopped) return;
 
   cancelRecheck(ctx);
-  let candidates: Candidate[] = [];
-  const rerun = state.requests.find((r) => r.want?.attempt === 2);
-  if (rerun !== undefined) {
-    // Step 1: the core follows the rerun itself; it leaves no candidate.
-    rerunStep(ctx, rerun);
-  } else {
-    candidates = state.requests
-      .filter((r) => r.want !== null)
-      .map((r) => {
-        const want = r.want as NonNullable<RequestEntry['want']>;
-        return { id: waitingId(r.spec.requestId, want.unitIndex, want.attempt), request: r };
-      });
-  }
+  // Step 1: every pending want, a rerun like any other.
+  let candidates: Candidate[] = state.requests
+    .filter((r) => r.want !== null)
+    .map((r) => {
+      const want = r.want as NonNullable<RequestEntry['want']>;
+      return { id: waitingId(r.spec.requestId, want.unitIndex, want.attempt), request: r };
+    });
 
   const held = state.grants.size;
   const others: WaitReason = { kind: 'exclusive', role: 'other', running: held };

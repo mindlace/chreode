@@ -18,6 +18,7 @@ describe('timingStep', () => {
       label: 'timing',
       when: ['unit', 'e2e'],
       policeStderr: true,
+      rerun: false,
       timeoutMs: 600_000
     });
     expect(typeof step.run === 'function' && step.run(ctx('b1', 'h1'))).toBe(
@@ -34,6 +35,10 @@ describe('timingStep', () => {
   it('takes a timeout and validates as a step', () => {
     const step = timingStep({ when: ['unit'], timeoutMs: 20 * 60_000 });
     const config = validateConfig({ steps: [step] });
-    expect(config.steps[0]).toMatchObject({ label: 'timing', timeoutMs: 1_200_000 });
+    expect(config.steps[0]).toMatchObject({
+      label: 'timing',
+      timeoutMs: 1_200_000,
+      rerun: false
+    });
   });
 });

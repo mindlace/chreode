@@ -47,7 +47,8 @@ const CONFIG: ResolvedConfig = {
       supersededBy: [],
       policeStderr: false,
       timeoutMs: 1000,
-      holds: []
+      holds: [],
+      rerun: true
     },
     {
       label: 'unit',
@@ -56,7 +57,8 @@ const CONFIG: ResolvedConfig = {
       supersededBy: [],
       policeStderr: false,
       timeoutMs: 1000,
-      holds: []
+      holds: [],
+      rerun: true
     }
   ]
 };
@@ -333,6 +335,14 @@ describe('runCheck run', () => {
     expect(h.report).toEqual({ exitCode: 1, steps: results });
     expect(h.session.closed).toBe(true);
     expect(h.noted).toEqual([]);
+  });
+
+  it('fails on any failed step, and names them all at the end', async () => {
+    const results = [result('lint', 'timed-out'), result('unit', 'failed'), result('e2e')];
+    const h = await harness({}, { results: () => results });
+    expect(h.report).toEqual({ exitCode: 1, steps: results });
+    expect(h.noted).toEqual([]);
+    expect(h.errors).toEqual(['\n[chreode] FAILED at: lint (timed out), unit (unexpected stderr)']);
   });
 
   it('fails when an acquire was interrupted', async () => {

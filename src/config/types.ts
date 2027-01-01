@@ -32,6 +32,9 @@ export interface StepConfig {
   timeoutMs?: number;
   /** Resources this step holds while it runs, e.g. `port:4173`. No whitespace. */
   holds?: string[];
+  /** Whether a failure beside other work is rerun once; default true. False suits a step that
+   *  gives the same answer every time, such as lint. */
+  rerun?: boolean;
 }
 
 export interface AllowlistEntry {
@@ -152,6 +155,7 @@ export interface ResolvedStep extends StepConfig {
   supersededBy: string[];
   policeStderr: boolean;
   timeoutMs: number;
+  rerun: boolean;
 }
 
 export interface ResolvedConfig {

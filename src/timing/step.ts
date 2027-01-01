@@ -16,6 +16,8 @@ export function timingStep(opts: TimingStepOptions): StepConfig {
     when: [...opts.when],
     if: ({ base, head }) => base !== head,
     policeStderr: true,
+    // It reads the diff: the answer is the same every time.
+    rerun: false,
     timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
   };
 }

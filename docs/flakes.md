@@ -2,7 +2,7 @@
 
 A flaky test is a gate that is not deterministic: the same change gets a different verdict on a
 re-run. There are two kinds: a test that fails and then passes on a retry, and a step that fails
-alongside other work and passes when it runs alone. Re-running is cheaper than fixing, so a suite
+alongside other work and passes when it is rerun. Re-running is cheaper than fixing, so a suite
 that "usually passes" quietly stops selecting anything. Flakes are bugs, not noise. This doc
 covers the machinery chreode provides to make them visible and the playbook for killing them.
 
@@ -16,17 +16,17 @@ with `'on-first-retry'` only the passing retry is traced, so nothing is logged).
 none, and they cannot tell that retries are off. Turn them on. Keep pure-logic suites at zero retries; they must not flake
 at all.
 
-**Load flakes.** A step that fails or times out while other work was running is rerun once
-alone. If the rerun passes, the step passes and the failure is recorded as a flake. When the
-reporters recorded which tests failed in the first attempt, each of those tests gets a flake
-event of its usual kind, so it joins that test's existing issue. When they recorded none, one
-event is written for the step, and its issue is titled
-`flake(load): <step label> › failed under load, passed alone`. These events go to the same
-`.chreode/flakes.jsonl`, and the ledger and escalation treat them like any other flake. A load
-flake needs no retry setting in the runner. It is recorded only when the repo has a `flakes`
-block. `chreode check` records these events too. It files nothing; the next signoff or
-`chreode flake-report` does. A step that fails when it ran alone is never rerun. The scheduler
-itself is described in [scheduler.md](scheduler.md).
+**Load flakes.** A step that fails or times out while other work was running is rerun once, after
+the run's other steps and beside whatever else the machine is running. If the rerun passes, the
+step passes and the failure is recorded as a flake. When the reporters recorded which tests failed
+in the first attempt, each of those tests gets a flake event of its usual kind, so it joins that
+test's existing issue. When they recorded none, one event is written for the step, and its issue
+is titled `flake(load): <step label> › failed under load, passed alone`. These events go to the
+same `.chreode/flakes.jsonl`, and the ledger and escalation treat them like any other flake. A
+load flake needs no retry setting in the runner. It is recorded only when the repo has a `flakes`
+block. `chreode check` records these events too. It files nothing; the next signoff or `chreode
+flake-report` does. A step that fails when it ran alone, or that says `rerun: false`, is never
+rerun. The scheduler itself is described in [scheduler.md](scheduler.md).
 
 **The ledger.** With `flakes: {}` in `chreode.config.ts`, signoff reads the log after its steps,
 whether they passed or failed, and gives each flaking test exactly one open GitHub issue

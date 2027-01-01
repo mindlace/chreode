@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlannedStep } from '../signoff/plan.js';
-import {
-  RERUN_DRAIN_MS,
-  SchedulerCancelled,
-  SchedulerWaitTimeout
-} from '../scheduler/contract/index.js';
+import { SchedulerCancelled, SchedulerWaitTimeout } from '../scheduler/contract/index.js';
 import type {
   ScheduledRunDeps,
   StepAttempt,
@@ -13,7 +9,7 @@ import type {
 } from '../scheduler/contract/index.js';
 import type { FlakeEvent } from '../flakes/log.js';
 import { fakeSession, type FakeSessionOptions } from '../scheduler/contract/fakes.js';
-import { runScheduledSteps, unitsFor } from './scheduled.js';
+import { failureLine, runScheduledSteps, unitsFor } from './scheduled.js';
 
 const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   label: 'lint',
@@ -21,6 +17,7 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   policeStderr: false,
   timeoutMs: 1000,
   holds: [],
+  rerun: true,
   ...over
 });
 const attempt = (over: Partial<StepAttempt> = {}): StepAttempt => ({
@@ -129,12 +126,26 @@ describe('runScheduledSteps', () => {
     expect(r.session.closed).toBe(false);
   });
 
-  it('stops at the first step that does not pass', async () => {
-    const r = rig([attempt({ outcome: 'failed', exitCode: 1 })]);
+  it.each(['failed', 'failed-stderr', 'timed-out'] as const)(
+    'goes on after a %s step',
+    async (outcome) => {
+      const r = rig([attempt({ outcome, exitCode: 1 })]);
+      const out = await runScheduledSteps([A, B], r.deps);
+      expect(out.map((s) => s.outcome)).toEqual([
+        outcome === 'timed-out' ? 'timed-out' : 'failed',
+        'passed'
+      ]);
+      expect(r.ran.map((x) => x.label)).toEqual(['a', 'b']);
+      expect(r.results).toEqual(out);
+    }
+  );
+
+  it('stops at an interrupted step', async () => {
+    const r = rig([attempt({ outcome: 'interrupted', exitCode: null })]);
     const out = await runScheduledSteps([A, B], r.deps);
-    expect(out.map((s) => s.outcome)).toEqual(['failed']);
+    expect(out.map((s) => s.outcome)).toEqual(['interrupted']);
     expect(r.ran.map((x) => x.label)).toEqual(['a']);
-    expect(r.results).toHaveLength(1);
+    expect(r.session.acquired).toHaveLength(1);
   });
 
   it.each([
@@ -145,7 +156,7 @@ describe('runScheduledSteps', () => {
     'releases a $outcome attempt as $state and shows $shown',
     async ({ outcome, exitCode, state, shown }) => {
       const r = rig([attempt({ outcome, exitCode, durationMs: 9 })]);
-      const out = await runScheduledSteps([A, B], r.deps);
+      const out = await runScheduledSteps([A], r.deps);
       expect(r.session.released).toEqual([
         { grantId: 'g1', outcome: { state, exitCode, durationMs: 9 } }
       ]);
@@ -216,9 +227,9 @@ describe('runScheduledSteps', () => {
 
 describe('the rerun', () => {
   const FAILED = attempt({ outcome: 'failed', exitCode: 1, durationMs: 50 });
-  const LINE_1 = '[chreode] a failed while other work was running; rerunning it alone';
-  const LINE_2 = '[chreode] a passed alone: recorded as a flake';
-  const LINE_3 = '[chreode] a could not be rerun alone within 10m; keeping its failure';
+  const LINE_1 =
+    '[chreode] a failed while other work was running; rerunning it after the other steps';
+  const LINE_2 = '[chreode] a passed on the rerun: recorded as a flake';
   const E1: FlakeEvent = {
     kind: 'unit',
     runner: 'vitest',
@@ -257,8 +268,11 @@ describe('the rerun', () => {
     };
   };
 
-  it('treats a co-run failure that passes alone as passed-on-rerun and goes on', async () => {
-    const r = rig([FAILED, attempt({ durationMs: 20 })], { coRan: [true], env: TELEMETRY });
+  it('reruns a co-run failure after the other steps, sharing the machine', async () => {
+    const r = rig([FAILED, attempt(), attempt({ durationMs: 20 })], {
+      coRan: [true],
+      env: TELEMETRY
+    });
     const out = await runScheduledSteps([A, B], r.deps);
     expect(out[0]).toEqual({
       label: 'a',
@@ -269,20 +283,22 @@ describe('the rerun', () => {
       rerun: { passed: true, exitCode: 0, durationMs: 20 }
     });
     expect(out.map((s) => s.label)).toEqual(['a', 'b']);
-    expect(r.session.acquired[1]).toEqual({
+    expect(r.ran.map((x) => x.label)).toEqual(['a', 'b', 'a']);
+    expect(r.session.acquired[2]).toEqual({
       unitIndex: 0,
       attempt: 2,
-      exclusive: true,
-      maxWaitMs: RERUN_DRAIN_MS
+      exclusive: false,
+      maxWaitMs: null
     });
     expect(r.session.started.map((s) => s.grantId)).toEqual(['g1', 'g2', 'g3']);
     expect(r.session.released).toEqual([
       { grantId: 'g1', outcome: { state: 'failed', exitCode: 1, durationMs: 50 } },
-      { grantId: 'g2', outcome: { state: 'passed', exitCode: 0, durationMs: 20 } },
-      { grantId: 'g3', outcome: { state: 'passed', exitCode: 0, durationMs: 5 } }
+      { grantId: 'g2', outcome: { state: 'passed', exitCode: 0, durationMs: 5 } },
+      { grantId: 'g3', outcome: { state: 'passed', exitCode: 0, durationMs: 20 } }
     ]);
     expect(r.logs).toEqual([LINE_1, LINE_2]);
-    expect(r.results).toEqual(out);
+    // Once per step, when its result is final.
+    expect(r.results).toEqual([out[1], out[0]]);
     expect(r.read).toEqual(['/t/1']);
   });
 
@@ -296,14 +312,14 @@ describe('the rerun', () => {
     });
   });
 
-  it('gives a failing rerun outcome to the step and stops the run', async () => {
+  it('gives a failing rerun outcome to the step', async () => {
     const flake = flakes([{ type: 'failure', event: E1 }], 'h');
     const r = rig(
       [FAILED, attempt({ outcome: 'timed-out', exitCode: null, durationMs: 70 })],
       { coRan: [true], env: TELEMETRY },
       flake.over
     );
-    const out = await runScheduledSteps([A, B], r.deps);
+    const out = await runScheduledSteps([A], r.deps);
     expect(out).toEqual([
       {
         label: 'a',
@@ -325,30 +341,61 @@ describe('the rerun', () => {
   it('fails the step when the rerun exits 0 with unexpected stderr', async () => {
     const flake = flakes([], 'h');
     const r = rig([FAILED, attempt({ outcome: 'failed-stderr' })], { coRan: [true] }, flake.over);
-    const out = await runScheduledSteps([A, B], r.deps);
-    expect(out).toHaveLength(1);
+    const out = await runScheduledSteps([A], r.deps);
     expect(out[0]).toMatchObject({ outcome: 'failed', rerun: { passed: false, exitCode: 0 } });
     expect(flake.events).toEqual([]);
   });
 
-  it.each([
-    [new SchedulerWaitTimeout('drain'), LINE_3],
-    [new SchedulerCancelled('cancelled'), '[chreode] cancelled']
-  ])('keeps the first failure when the rerun acquire rejects with %s', async (error, line) => {
-    const r = rig([FAILED], { coRan: [true], rejectAcquire: { at: 1, error } });
+  it.each([new SchedulerWaitTimeout('no grant'), new SchedulerCancelled('cancelled')])(
+    'keeps every first failure and asks no more when a rerun acquire rejects with %s',
+    async (error) => {
+      const r = rig([FAILED, FAILED], { coRan: [true, true], rejectAcquire: { at: 2, error } });
+      const out = await runScheduledSteps([A, B], r.deps);
+      expect(out).toEqual([
+        { label: 'a', outcome: 'failed', exitCode: 1, durationMs: 50, waitMs: 60, rerun: null },
+        { label: 'b', outcome: 'failed', exitCode: 1, durationMs: 50, waitMs: 30, rerun: null }
+      ]);
+      expect(r.logs.at(-1)).toBe(
+        `[chreode] a could not be rerun (${error.message}); keeping its failure`
+      );
+      expect(r.ran).toHaveLength(2);
+      expect(r.session.acquired).toHaveLength(3);
+      expect(r.results).toEqual(out);
+    }
+  );
+
+  it('an interrupted step drops the reruns and keeps their failures', async () => {
+    const r = rig([FAILED, attempt({ outcome: 'interrupted', exitCode: null })], {
+      coRan: [true]
+    });
     const out = await runScheduledSteps([A, B], r.deps);
-    expect(out).toEqual([
-      { label: 'a', outcome: 'failed', exitCode: 1, durationMs: 50, waitMs: 60, rerun: null }
-    ]);
-    expect(r.logs).toEqual([LINE_1, line]);
-    expect(r.ran).toHaveLength(1);
+    expect(out.map((s) => s.outcome)).toEqual(['failed', 'interrupted']);
+    expect(r.session.acquired).toHaveLength(2);
+    expect(r.results).toEqual([out[1], out[0]]);
+  });
+
+  it('an interrupted rerun starts no other', async () => {
+    const r = rig([FAILED, FAILED, attempt({ outcome: 'interrupted', exitCode: null })], {
+      coRan: [true, true]
+    });
+    const out = await runScheduledSteps([A, B], r.deps);
+    expect(out.map((s) => s.outcome)).toEqual(['interrupted', 'failed']);
+    expect(r.ran).toHaveLength(3);
     expect(r.results).toEqual(out);
+  });
+
+  it('does not rerun a step with rerun: false', async () => {
+    const r = rig([FAILED], { coRan: [true] });
+    const out = await runScheduledSteps([step({ label: 'a', rerun: false }), B], r.deps);
+    expect(out.map((s) => s.outcome)).toEqual(['failed', 'passed']);
+    expect(r.ran.map((x) => x.label)).toEqual(['a', 'b']);
+    expect(r.logs).toEqual([]);
   });
 
   it('ends allowed-stderr when the rerun does, with its rerun passed and the flake recorded', async () => {
     const flake = flakes([], 'h');
     const r = rig(
-      [FAILED, attempt({ outcome: 'allowed-stderr', durationMs: 20 })],
+      [FAILED, attempt(), attempt({ outcome: 'allowed-stderr', durationMs: 20 })],
       { coRan: [true] },
       flake.over
     );
@@ -377,12 +424,13 @@ describe('the rerun', () => {
       r.clock.t += 7;
       throw boom;
     };
-    await expect(runScheduledSteps([A, B], r.deps)).rejects.toBe(boom);
+    await expect(runScheduledSteps([A], r.deps)).rejects.toBe(boom);
     expect(r.session.released).toEqual([
       { grantId: 'g1', outcome: { state: 'failed', exitCode: 1, durationMs: 50 } },
       { grantId: 'g2', outcome: { state: 'failed', exitCode: null, durationMs: 7 } }
     ]);
-    expect(r.results).toEqual([]);
+    // The failure it had is still reported.
+    expect(r.results.map((s) => [s.outcome, s.rerun])).toEqual([['failed', null]]);
     expect(flake.events).toEqual([]);
   });
 
@@ -458,5 +506,44 @@ describe('the rerun', () => {
   it('passes on rerun with a null appendFlake', async () => {
     const r = rig([FAILED, attempt()], { coRan: [true] });
     expect((await runScheduledSteps([A], r.deps))[0].outcome).toBe('passed-on-rerun');
+  });
+});
+
+describe('failureLine', () => {
+  const res = (label: string, over: Partial<StepResult> = {}): StepResult => ({
+    label,
+    outcome: 'failed',
+    exitCode: 1,
+    durationMs: 1,
+    waitMs: 0,
+    rerun: null,
+    ...over
+  });
+
+  it('is null when every step passed', () => {
+    expect(
+      failureLine([
+        res('a', { outcome: 'passed', exitCode: 0 }),
+        res('b', { outcome: 'allowed-stderr', exitCode: 0 }),
+        res('c', { outcome: 'passed-on-rerun' })
+      ])
+    ).toBeNull();
+  });
+
+  it('names every failure in one line, each as its last attempt ended', () => {
+    expect(
+      failureLine([
+        res('lint'),
+        res('ok', { outcome: 'passed', exitCode: 0 }),
+        res('unit', { exitCode: 0 }),
+        res('e2e', { outcome: 'timed-out', exitCode: null }),
+        res('db', { rerun: { passed: false, exitCode: 3, durationMs: 1 } }),
+        res('oom', { exitCode: null }),
+        res('last', { outcome: 'interrupted', exitCode: null })
+      ])
+    ).toBe(
+      '[chreode] FAILED at: lint (exit 1), unit (unexpected stderr), e2e (timed out), ' +
+        'db (exit 3), oom (killed), last (interrupted)'
+    );
   });
 });

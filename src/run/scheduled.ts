@@ -1,5 +1,5 @@
 import type { PlannedStep } from '../signoff/plan.js';
-import { ENV, RERUN_DRAIN_MS, SchedulerWaitTimeout } from '../scheduler/contract/index.js';
+import { ENV } from '../scheduler/contract/index.js';
 import type {
   Grant,
   ScheduledRunDeps,
@@ -89,6 +89,7 @@ function recordFlake(
       runner: 'step',
       project: '',
       file: step.label,
+      // Part of the title its GitHub issue is found by, so it stays though the rerun is not alone.
       title: 'failed under load, passed alone',
       firstAttemptError:
         first.outcome === 'timed-out' ? 'timed out' : `exit code ${first.exitCode}`,
@@ -102,85 +103,132 @@ function recordFlake(
     deps.appendFlake({ ...event, ...(deps.sha ? { sha: deps.sha } : {}) });
 }
 
+const PASSES: ReadonlySet<StepResult['outcome']> = new Set([
+  'passed',
+  'allowed-stderr',
+  'passed-on-rerun'
+]);
+
+/** The last line of a run that failed, naming every step that did; null when none did. */
+export function failureLine(results: readonly StepResult[]): string | null {
+  const failed = results.filter((r) => !PASSES.has(r.outcome));
+  if (failed.length === 0) return null;
+  return `[chreode] FAILED at: ${failed.map((r) => `${r.label} (${failureReason(r)})`).join(', ')}`;
+}
+
+function failureReason(result: StepResult): string {
+  if (result.outcome === 'timed-out') return 'timed out';
+  if (result.outcome === 'interrupted') return 'interrupted';
+  const { exitCode } = result.rerun ?? result;
+  if (exitCode === null) return 'killed';
+  return exitCode === 0 ? 'unexpected stderr' : `exit ${exitCode}`;
+}
+
+/** A step that failed beside other work and waits for its one rerun. */
+interface Rerun {
+  index: number;
+  step: PlannedStep;
+  first: StepAttempt;
+  failures: TelemetryRecord[];
+  /** The failure, until the rerun replaces it. */
+  result: StepResult;
+}
+
+const shownOutcome = (outcome: StepAttempt['outcome']): StepResult['outcome'] =>
+  outcome === 'failed-stderr' ? 'failed' : outcome;
+
+/** Runs a failed step again and puts what came of it in its result. False when the run must
+ *  start nothing more: it was interrupted, or no grant can be had. */
+async function rerunStep(rerun: Rerun, deps: ScheduledRunDeps): Promise<boolean> {
+  const { index, step, first, failures, result } = rerun;
+  const asked = deps.now();
+  let grant: Grant;
+  try {
+    grant = await deps.session.acquire(index, { attempt: 2, exclusive: false });
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    deps.log(`[chreode] ${step.label} could not be rerun (${why}); keeping its failure`);
+    return false;
+  } finally {
+    result.waitMs += deps.now() - asked;
+  }
+  const { attempt: again } = await runUnderGrant(step, grant, deps, false);
+  const passed = again.outcome === 'passed' || again.outcome === 'allowed-stderr';
+  result.rerun = { passed, exitCode: again.exitCode, durationMs: again.durationMs };
+  result.outcome = again.outcome === 'passed' ? 'passed-on-rerun' : shownOutcome(again.outcome);
+  if (passed) {
+    deps.log(`[chreode] ${step.label} passed on the rerun: recorded as a flake`);
+    recordFlake(step, first, failures, deps);
+  }
+  return again.outcome !== 'interrupted';
+}
+
+/**
+ * Runs every step, whatever fails, then once more each that failed beside other work. Stops
+ * only when it is interrupted or cannot get a grant. `onStep` hears each step once, when its
+ * result is final; the results returned are in the order of `steps`.
+ */
 export async function runScheduledSteps(
   steps: readonly PlannedStep[],
   deps: ScheduledRunDeps
 ): Promise<StepResult[]> {
   const results: StepResult[] = [];
-  for (const [i, step] of steps.entries()) {
-    const asked = deps.now();
-    let grant: Grant;
-    try {
-      grant = await deps.session.acquire(i);
-    } catch (err) {
-      const result: StepResult = {
-        label: step.label,
-        outcome: 'interrupted',
-        exitCode: null,
-        durationMs: 0,
-        waitMs: deps.now() - asked,
-        rerun: null
-      };
-      deps.log(`[chreode] ${err instanceof Error ? err.message : String(err)}`);
-      results.push(result);
-      deps.onStep(result);
-      return results;
-    }
-    const waitMs = deps.now() - asked;
-    const first = await runUnderGrant(step, grant, deps);
-    const attempt = first.attempt;
-    const result: StepResult = {
-      label: step.label,
-      outcome: attempt.outcome === 'failed-stderr' ? 'failed' : attempt.outcome,
-      exitCode: attempt.exitCode,
-      durationMs: attempt.durationMs,
-      waitMs,
-      rerun: null
-    };
-    if ((attempt.outcome === 'failed' || attempt.outcome === 'timed-out') && first.released.coRan) {
-      deps.log(`[chreode] ${step.label} failed while other work was running; rerunning it alone`);
-      const rerunAsked = deps.now();
-      let second: Grant | null = null;
+  const reruns: Rerun[] = [];
+  let stopped = false;
+  try {
+    for (const [index, step] of steps.entries()) {
+      const asked = deps.now();
+      let grant: Grant;
       try {
-        second = await deps.session.acquire(i, {
-          attempt: 2,
-          exclusive: true,
-          maxWaitMs: RERUN_DRAIN_MS
-        });
+        grant = await deps.session.acquire(index);
       } catch (err) {
-        result.waitMs += deps.now() - rerunAsked;
-        deps.log(
-          err instanceof SchedulerWaitTimeout
-            ? `[chreode] ${step.label} could not be rerun alone within 10m; keeping its failure`
-            : `[chreode] ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-      if (!second) {
+        const result: StepResult = {
+          label: step.label,
+          outcome: 'interrupted',
+          exitCode: null,
+          durationMs: 0,
+          waitMs: deps.now() - asked,
+          rerun: null
+        };
+        deps.log(`[chreode] ${err instanceof Error ? err.message : String(err)}`);
         results.push(result);
         deps.onStep(result);
-        return results;
+        stopped = true;
+        break;
       }
-      result.waitMs += deps.now() - rerunAsked;
-      const { attempt: again } = await runUnderGrant(step, second, deps, false);
-      const passed = again.outcome === 'passed' || again.outcome === 'allowed-stderr';
-      result.rerun = { passed, exitCode: again.exitCode, durationMs: again.durationMs };
-      if (passed) {
-        result.outcome = again.outcome === 'allowed-stderr' ? 'allowed-stderr' : 'passed-on-rerun';
-        deps.log(`[chreode] ${step.label} passed alone: recorded as a flake`);
-        recordFlake(step, attempt, first.failures, deps);
-      } else {
-        result.outcome = again.outcome === 'failed-stderr' ? 'failed' : again.outcome;
+      const waitMs = deps.now() - asked;
+      const { attempt, released, failures } = await runUnderGrant(step, grant, deps);
+      const result: StepResult = {
+        label: step.label,
+        outcome: shownOutcome(attempt.outcome),
+        exitCode: attempt.exitCode,
+        durationMs: attempt.durationMs,
+        waitMs,
+        rerun: null
+      };
+      results.push(result);
+      const mayBeLoad = attempt.outcome === 'failed' || attempt.outcome === 'timed-out';
+      if (mayBeLoad && released.coRan && step.rerun) {
+        deps.log(
+          `[chreode] ${step.label} failed while other work was running; rerunning it after the other steps`
+        );
+        reruns.push({ index, step, first: attempt, failures, result });
+        continue;
+      }
+      deps.onStep(result);
+      if (attempt.outcome === 'interrupted') {
+        stopped = true;
+        break;
       }
     }
-    results.push(result);
-    deps.onStep(result);
-    if (
-      result.outcome !== 'passed' &&
-      result.outcome !== 'allowed-stderr' &&
-      result.outcome !== 'passed-on-rerun'
-    ) {
-      return results;
+    for (let next = reruns[0]; !stopped && next !== undefined; next = reruns[0]) {
+      stopped = !(await rerunStep(next, deps));
+      reruns.shift();
+      deps.onStep(next.result);
     }
+  } finally {
+    // Those that will not be rerun keep their failure.
+    for (const { result } of reruns) deps.onStep(result);
   }
   return results;
 }

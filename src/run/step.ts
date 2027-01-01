@@ -150,15 +150,16 @@ export async function runStepAttempt(
     durationMs
   });
 
-  if (r.timedOut) {
-    if (r.stderr) writeStderr(r.stderr);
-    error(timeoutMessage(step.label, step.timeoutMs));
-    return attempt('timed-out');
-  }
+  // First: a run that was cancelled stops, even when the step then outlived its timeout.
   if (r.interrupted) {
     if (r.stderr) writeStderr(r.stderr);
     error(`\n[chreode] INTERRUPTED at: ${step.label}`);
     return attempt('interrupted');
+  }
+  if (r.timedOut) {
+    if (r.stderr) writeStderr(r.stderr);
+    error(timeoutMessage(step.label, step.timeoutMs));
+    return attempt('timed-out');
   }
   if (!step.policeStderr) {
     if (r.code !== 0) {

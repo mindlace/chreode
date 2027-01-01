@@ -247,12 +247,12 @@ describe('chreode signoff, end to end', { timeout: 60_000 }, () => {
     expect(note(sb, head)).toBe('lint unit');
   });
 
-  it('a failing step exits 1, posts nothing, notes nothing, pushes nothing', () => {
+  it('a failing step exits 1 after the others ran, posts nothing, notes nothing, pushes nothing', () => {
     const head = commit(sb.work, 'src/b.ts', 'export const b = 2;\n', 'feat: b');
     const r = signoff(sb, [], { FAIL_STEP: 'lint' });
     expect(r.status).toBe(1);
-    expect(r.out).toContain('FAILED at: lint');
-    expect(ran(sb)).toEqual(['lint']);
+    expect(r.out.trimEnd().endsWith('[chreode] FAILED at: lint (exit 1)'), r.out).toBe(true);
+    expect(ran(sb)).toEqual(['lint', 'unit']);
     expect(statusPosts(sb)).toEqual([]);
     expect(note(sb, head)).toBeNull();
     expect(remoteFeature(sb)).toBe('');

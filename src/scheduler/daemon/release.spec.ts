@@ -4,12 +4,7 @@ import { harness, type TestClient } from './testing.js';
 
 const passed: UnitOutcome = { state: 'passed', exitCode: 0, durationMs: 1 };
 
-type Queued = Extract<SchedulerMessage, { type: 'queued' }>;
 type Status = Extract<SchedulerMessage, { type: 'status' }>;
-
-function lastQueued(c: TestClient): Queued | undefined {
-  return c.sent.filter((m): m is Queued => m.type === 'queued').at(-1);
-}
 
 function statusOf(c: TestClient): Status['status'] {
   c.send({ type: 'status' });
@@ -135,23 +130,30 @@ describe('ending a grant on release', () => {
     expect(b.grants().map((g) => g.requestId)).toEqual([rb]);
   });
 
-  it('keeps a request after its last unit is released and grants its rerun', () => {
+  it('grants the rerun of an earlier unit after the last one is released, beside other work', () => {
     const h = harness();
     const a = h.client();
     a.hello();
-    const ra = a.enqueue();
+    const b = h.client();
+    b.hello();
+    const ra = a.enqueue([{}, {}]);
+    b.want(b.enqueue(), 0);
     a.want(ra, 0);
     a.send({
       type: 'release',
-      grantId: 'g1',
+      grantId: 'g2',
       outcome: { state: 'failed', exitCode: 1, durationMs: 1 }
     });
-    a.want(ra, 0, { attempt: 2, exclusive: true });
+    a.want(ra, 1);
+    a.send({ type: 'release', grantId: 'g3', outcome: passed });
+    a.want(ra, 0, { attempt: 2 });
     expect(a.sent.some((m) => m.type === 'error')).toBe(false);
-    expect(a.grants().map((g) => [g.grantId, g.attempt])).toEqual([
-      ['g1', 1],
-      ['g2', 2]
+    expect(a.grants().map((g) => [g.grantId, g.unitIndex, g.attempt])).toEqual([
+      ['g2', 0, 1],
+      ['g3', 1, 1],
+      ['g4', 0, 2]
     ]);
+    expect(h.records('grant').at(-1)?.alongside).toEqual(['g1']);
   });
 
   it('keeps the grant of a cancelled request until it is released', () => {
@@ -292,7 +294,7 @@ describe('ending the grants of a closed connection', () => {
   });
 });
 
-describe('exclusive grants and reruns across a release', () => {
+describe('exclusive grants across a release', () => {
   it('grants an exclusive first attempt once nothing is held', () => {
     const h = harness();
     const a = h.client();
@@ -307,34 +309,6 @@ describe('exclusive grants and reruns across a release', () => {
     a.send({ type: 'release', grantId: 'g1', outcome: passed });
     expect(b.grants().map((g) => g.requestId)).toEqual([rb]);
     expect(h.records('grant').at(-1)).toMatchObject({ requestId: rb, exclusive: true });
-  });
-
-  it('a rerun drains the running set, then runs alone', () => {
-    const h = harness();
-    const [a, b, c, d] = [h.client(), h.client(), h.client(), h.client()] as [
-      TestClient,
-      TestClient,
-      TestClient,
-      TestClient
-    ];
-    for (const x of [a, b, c, d]) x.hello();
-    const ra = a.enqueue();
-    const rb = b.enqueue();
-    const rc = c.enqueue();
-    const rd = d.enqueue();
-    a.want(ra, 0);
-    b.want(rb, 0);
-    c.want(rc, 0, { attempt: 2, exclusive: true });
-    d.want(rd, 0);
-    a.send({ type: 'release', grantId: 'g1', outcome: passed });
-    expect(lastQueued(c)?.reason).toEqual({ kind: 'exclusive', role: 'self', running: 1 });
-    expect(c.grants()).toEqual([]);
-    expect(d.grants()).toEqual([]);
-    b.send({ type: 'release', grantId: 'g2', outcome: passed });
-    expect(c.grants().map((g) => g.requestId)).toEqual([rc]);
-    expect(d.grants()).toEqual([]);
-    c.send({ type: 'release', grantId: 'g3', outcome: passed });
-    expect(d.grants().map((g) => g.requestId)).toEqual([rd]);
   });
 });
 

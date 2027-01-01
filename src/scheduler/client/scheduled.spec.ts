@@ -296,6 +296,22 @@ describe('scheduled session', () => {
     expect(conn.closedByClient).toBe(true);
   });
 
+  it('grants the rerun of an earlier unit after the last one is released', async () => {
+    const { session, conn, grant } = await granted({}, 1);
+    const releasing = grant.release(outcome);
+    conn.send({ type: 'released', grantId: 'g1', coRan: false });
+    await releasing;
+    const rerunning = session.acquire(0, { attempt: 2 });
+    await flush();
+    conn.send(grantFor(0, { grantId: 'g2', attempt: 2 }));
+    expect((await rerunning).id).toBe('g2');
+    expect(conn.received.filter((m) => m.type === 'want').at(-1)).toMatchObject({
+      unitIndex: 0,
+      attempt: 2,
+      exclusive: false
+    });
+  });
+
   it('close sends cancel while the rerun want of the last unit is pending', async () => {
     const { session, conn, grant } = await granted({}, 1);
     const releasing = grant.release(outcome);

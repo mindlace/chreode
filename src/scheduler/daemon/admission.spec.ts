@@ -610,36 +610,6 @@ describe('admission step', () => {
         expect(calls.slice(before)).toEqual([0, 0]);
       });
     }
-
-    it('ends when a rerun want arrives', async () => {
-      const { calls, policy } = braking();
-      const h = harness({ policy });
-      const a = h.client();
-      a.hello();
-      const b = h.client();
-      b.hello();
-      const c = h.client();
-      c.hello();
-      a.want(a.enqueue(), 0);
-      b.want(b.enqueue(), 0);
-      const rc = c.enqueue();
-      expect(statusOf(a).braked).toEqual(['x']);
-      const before = calls.length;
-      c.want(rc, 0, { attempt: 2 });
-      expect(calls.slice(before)).toEqual([0]);
-      expect(h.records('decision').at(-1)?.decision.braked).toEqual([]);
-      expect(h.records('decision').at(-1)?.input.waiting).toEqual([]);
-      expect(statusOf(a).braked).toEqual([]);
-      a.send({
-        type: 'release',
-        grantId: 'g1',
-        outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
-      });
-      expect(c.grants().map((g) => g.attempt)).toEqual([2]);
-      expect(statusOf(a).braked).toEqual([]);
-      await h.advance(5000);
-      expect(statusOf(a).braked).toEqual([]);
-    });
   });
 
   it('marks a grant made from an exclusive want as exclusive', () => {
@@ -652,7 +622,7 @@ describe('admission step', () => {
 });
 
 describe('the allowance', () => {
-  const grantOne = (cores: number | undefined, attempt = 1) => {
+  const grantOne = (cores: number | undefined) => {
     const h = harness({
       policy: fakePolicy((i) => ({
         admit: i.waiting[0]?.id ?? null,
@@ -661,7 +631,7 @@ describe('the allowance', () => {
     });
     const a = h.client();
     a.hello();
-    a.want(a.enqueue(), 0, { attempt });
+    a.want(a.enqueue(), 0);
     return { message: a.grants()[0], record: h.records('grant')[0] };
   };
 
@@ -671,11 +641,8 @@ describe('the allowance', () => {
     expect(record?.cores).toBe(5);
   });
 
-  it.each([
-    ['the decision has none', undefined, 1],
-    ['the grant is a rerun', 5, 2]
-  ])('leaves cores out when %s', (_name, cores, attempt) => {
-    const { message, record } = grantOne(cores, attempt);
+  it('leaves cores out when the decision has none', () => {
+    const { message, record } = grantOne(undefined);
     expect(message).not.toHaveProperty('cores');
     expect(record).not.toHaveProperty('cores');
   });

@@ -20,6 +20,7 @@ const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   policeStderr: false,
   timeoutMs: 10_000,
   holds: [],
+  rerun: true,
   ...over
 });
 const result = (over: Partial<RunResult>): RunResult => ({
@@ -162,7 +163,15 @@ describe('runStepAttempt', () => {
       'timed-out',
       null
     ],
-    ['an interrupt', step(), { code: null, interrupted: true }, {}, 'interrupted', null]
+    ['an interrupt', step(), { code: null, interrupted: true }, {}, 'interrupted', null],
+    [
+      'an interrupt the step outlived until its timeout',
+      step(),
+      { code: null, interrupted: true, timedOut: true },
+      {},
+      'interrupted',
+      null
+    ]
   ];
   it.each(cases)('%s', async (_name, s, r, o, outcome, exitCode) => {
     const a = await attempt(s, r, o);
