@@ -1,0 +1,138 @@
+<article>
+  <header>
+    <h1>Throughput first: the first release</h1>
+    <p>Five independent pull requests, released together as 0.6.0.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> Each task is one branch and one PR. Steps
+      are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <dl>
+      <dt>Goal</dt><dd>PRs 1 to 5 of the spec: simpler start rules, a memory guard, remembered step passes, every failure reported, unwanted jobs dropped.</dd>
+      <dt>Architecture</dt><dd>The policy stays a pure function of its input. The daemon samples and the client runs steps. Signoff steps still run in order until PR 6.</dd>
+      <dt>Tech Stack</dt><dd>TypeScript (ESM), Vitest, colocated <code>*.spec.ts</code>. No new dependency.</dd>
+      <dt>Spec</dt><dd><code>docs/superpowers/specs/2027-01-01-throughput-design.html</code></dd>
+    </dl>
+    <p>Tasks 1, 3 and 5 can be built at the same time. Task 2 follows 1. Task 4 follows 1 and 3.</p>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>One PR, one change. Anything else found goes on a follow-up list in the report.</li>
+      <li>Older clients share the scheduler. Protocol messages and log records keep their shape: fields may be added, and values of removed rules stay readable in the types.</li>
+      <li>An unknown name in <code>policy.json</code> is still ignored, so a file naming a removed parameter keeps working.</li>
+      <li>Each PR updates <code>docs/scheduler.md</code> and <code>README.md</code> where they describe what it changes.</li>
+      <li>Run only the spec files touched: <code>npm test -- &lt;files&gt;</code>. Signoff runs the rest. Never run <code>vitest</code> directly.</li>
+      <li>Conventional Commits. No Claude attribution anywhere.</li>
+    </ul>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review focus</h2>
+    <ul>
+      <li>Two agents' signoffs still take turns on an empty machine (Task 1).</li>
+      <li>A pass is never recorded for a tree that was edited while the step ran (Task 3).</li>
+      <li>A rerun asked for after the request's last unit has been released still gets a grant (Task 4).</li>
+      <li>A laptop that slept does not make a watched job look unwatched (Task 5).</li>
+      <li>Signoff's own merge of main does not cancel it (Task 5).</li>
+    </ul>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Start rules</h2>
+    <p>Branch <code>feat/start-rules</code>. Files: <code>src/scheduler/policy/{fit-fifo,params}.ts</code>,
+      <code>src/scheduler/daemon/{admission,sampling,cpu,grants,state,core}.ts</code>,
+      <code>src/scheduler/contract/policy.ts</code> and their specs.</p>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write failing policy tests:
+        <ul>
+          <li><code>starts the head of an empty machine whatever the sample shows</code>: critical pressure, every core busy and a 100 GB estimate still admit it, with <code>cores</code> equal to the machine's cores.</li>
+          <li><code>starts beside others with no pause and no limit on their number</code>: six small units running, the last admitted 1 ms ago.</li>
+          <li><code>counts the cores running units use now, not their past peak</code>: on 15 cores, one unit with <code>peakCores: 11</code> and <code>liveCores: 2</code> leaves room for another whose <code>peakCores</code> is 11.</li>
+          <li><code>waits while its own units use all but one of the cores</code>: live use of 14 gives <code>no-cores</code> with <code>neededCores: 1</code> and the free cores.</li>
+          <li><code>counts a unit not yet read as its past peak</code>, or 1 with no history.</li>
+          <li><code>offers the free cores or half the machine, whichever is more</code>: 2 used of 15 gives 13; 12 used gives 7.</li>
+        </ul>
+      </li>
+      <li id="t1-s2"><input type="checkbox"> Change <code>fit-fifo</code> (version 4). Remove the parameters <code>settleMs</code>, <code>maxRunning</code>, <code>cpuFraction</code>, <code>unknownCores</code> and <code>busyWaitMs</code>. Memory fit, the brakes and the existing passing rules stay; the passing rules lose their core terms.</li>
+      <li id="t1-s3"><input type="checkbox"> Remove from the daemon the outside-CPU readings, the reading taken when the machine empties, <code>busyWaitedMs</code>, <code>deliberate</code> and <code>outsideCores</code>. <code>busyCores</code> stays in the sample, for the report. A step that waited while another ran is offered the machine in the same turn that the other's release is handled.</li>
+      <li id="t1-s4"><input type="checkbox"> Daemon tests: <code>grants an empty machine's first want at once, before any sample</code>, and <code>two requests take turns</code> (A releases unit 0 while B waits: B is granted before A's next want).</li>
+      <li id="t1-s5"><input type="checkbox"> Docs, then commit: <code>feat: start jobs as soon as memory allows</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-2">
+    <h2>Task 2: Memory guard</h2>
+    <p>Branch <code>feat/memory-guard</code>, after Task 1. Files: <code>src/scheduler/probe/*</code>,
+      <code>src/scheduler/contract/{probe,policy}.ts</code>, <code>src/scheduler/policy/{brakes,params,fit-fifo}.ts</code>,
+      <code>src/scheduler/daemon/{sampling,state,admission}.ts</code> and specs.</p>
+    <ol>
+      <li id="t2-s1"><input type="checkbox"> Add <code>swapInPages?: number | null</code> to <code>MachineSample</code>, from <code>vm_stat</code>'s <code>Swapins</code>; null where it is not measured.</li>
+      <li id="t2-s2"><input type="checkbox"> Produce <code>thrashSignals(sample, previous, params): string[]</code> in <code>brakes.ts</code>. It gives <code>['pressure']</code> at level 4, <code>['pressure', 'swap-in']</code> at level 2 with more than <code>brakeSwapInPagesPerSec</code> (500) pages a second, and otherwise nothing. Tests cover each, and that level 2 alone, swap writes alone and kernel CPU alone give nothing.</li>
+      <li id="t2-s3"><input type="checkbox"> The daemon keeps <code>thrashingSince: number | null</code>, set at the first sample with signals and cleared at the first without, and passes it in <code>PolicyInput</code>. The policy brakes only when that is at least <code>brakeAfterMs</code> (10,000) ago and something is running. Remove the old brake parameters.</li>
+      <li id="t2-s4"><input type="checkbox"> Tests: <code>does not brake for a moment of pressure</code>; <code>brakes after ten seconds and lets go at the first calm sample</code>; <code>never brakes an empty machine</code>.</li>
+      <li id="t2-s5"><input type="checkbox"> Docs, then commit: <code>feat: hold work back only when memory thrashes</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-3">
+    <h2>Task 3: Remember each step's pass</h2>
+    <p>Branch <code>feat/step-passes</code>. Create <code>src/signoff/passes.ts</code> and its spec. Modify
+      <code>src/signoff/{plan,run}.ts</code>, <code>src/check/index.ts</code> and specs.</p>
+    <ol>
+      <li id="t3-s1"><input type="checkbox"> Create the store:
+        <pre><code data-lang="ts">export const PASS_MAX_AGE_MS = 24 * 60 * 60_000;
+export interface StepPass { label: string; command: string; sha: string; at: number }
+export interface PassStore { read(): StepPass[]; record(pass: StepPass): void }
+export function passStore(exec: Exec): PassStore;</code></pre>
+        The file is <code>git rev-parse --git-path chreode/passes.json</code>, which is the worktree's own.
+        One record is kept per label. Writes go through a temporary file and a rename. A missing or broken
+        file reads as no passes, and a failed write is a warning, never a failed step.</li>
+      <li id="t3-s2"><input type="checkbox"> <code>PlanInput</code> gains <code>passedSince?: (label: string, command: string) =&gt; { sha: string; paths: string[]; versionOnly: string[] } | null</code>. After <code>supersededBy</code> has been applied, a step is skipped when it returns a value and those paths fire none of the step's triggers. The reason is <code>{ kind: 'passed', sha }</code>, shown as <code>passed at &lt;short sha&gt;; nothing it reads has changed</code>.</li>
+      <li id="t3-s3"><input type="checkbox"> Signoff and check supply it. A pass counts only if its command is the same, it is under 24 hours old and its commit is an ancestor of HEAD. <code>--full</code> and <code>--base</code> supply none.</li>
+      <li id="t3-s4"><input type="checkbox"> Record a pass as each step ends, when its outcome is exactly <code>passed</code>, HEAD is still the commit under test and <code>git status --porcelain</code> is empty.</li>
+      <li id="t3-s5"><input type="checkbox"> Tests: <code>a rerun at the same commit runs only what had not passed</code>; <code>a fix reruns the steps it triggers and no others</code>; <code>an unmatched path reruns everything</code>; <code>a pass from a commit that is no longer an ancestor is ignored</code>; <code>a tree edited during the step records nothing</code>; <code>passed-on-rerun and allowed-stderr record nothing</code>; <code>a skipped lint does not bring back format</code>.</li>
+      <li id="t3-s6"><input type="checkbox"> The signoff note and status are written as for a full run, since every step has passed, and the note's labels include the skipped ones. Docs, then commit: <code>feat: skip steps that already passed</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-4">
+    <h2>Task 4: Report every failure</h2>
+    <p>Branch <code>feat/every-failure</code>, after Tasks 1 and 3. Files: <code>src/run/scheduled.ts</code>,
+      <code>src/signoff/{run,plan}.ts</code>, <code>src/check/index.ts</code>, <code>src/config/{types,validate}.ts</code>,
+      <code>src/timing/step.ts</code>, <code>src/scheduler/daemon/admission.ts</code>, <code>src/scheduler/client/scheduled.ts</code> and specs.</p>
+    <ol>
+      <li id="t4-s1"><input type="checkbox"> <code>runScheduledSteps</code> goes on after a failed or timed-out step. It stops only when the run is interrupted or cannot get a grant. Signoff and check fail when any result is not a pass.</li>
+      <li id="t4-s2"><input type="checkbox"> A failed step that ran beside other work is rerun once, after the run's other steps, as an ordinary want with <code>attempt: 2</code> and <code>exclusive: false</code>. <code>onStep</code> is called once per step, with its final result. <code>RERUN_DRAIN_MS</code> goes.</li>
+      <li id="t4-s3"><input type="checkbox"> The scheduler treats an attempt-2 want like any other, even one from an older client that asks for it to be exclusive.</li>
+      <li id="t4-s4"><input type="checkbox"> New step option <code>rerun?: boolean</code>, default true. <code>timingStep</code> sets false.</li>
+      <li id="t4-s5"><input type="checkbox"> The run ends with <code>[chreode] FAILED at: lint (exit 1), test (exit 1)</code>, naming every failure in one line.</li>
+      <li id="t4-s6"><input type="checkbox"> Tests: <code>a failure does not stop later steps</code>; <code>two failures are both named</code>; <code>a rerun waits for the other steps and shares the machine</code>; <code>the last step's rerun gets a grant</code>; <code>rerun: false is not rerun</code>; <code>a cancelled run starts nothing more</code>.</li>
+      <li id="t4-s7"><input type="checkbox"> Docs, then commit: <code>feat: run every step and report every failure</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-task-5">
+    <h2>Task 5: Drop unwanted jobs</h2>
+    <p>Branch <code>feat/drop-unwanted-jobs</code>. Create <code>src/jobs/wanted.ts</code> and its spec. Modify
+      <code>src/jobs/{submit,watch,run,deps,index}.ts</code>, <code>src/scheduler/contract/jobs.ts</code>,
+      <code>src/signoff/run.ts</code>, <code>src/check/index.ts</code> and specs.</p>
+    <ol>
+      <li id="t5-s1"><input type="checkbox"> Each watcher touches <code>watched</code> in the job's directory at most once a second. The runner reads its age every 2 seconds. A job is unwatched when the file is over 10 seconds old in <strong>three</strong> polls in a row, so a laptop waking up gives its watcher time to touch it.</li>
+      <li id="t5-s2"><input type="checkbox"> <code>RunContext</code> gains <code>cancel(why: string): void</code> and <code>testing(head: string | null): void</code>. <code>cancel</code> prints <code>[chreode] cancelled: &lt;why&gt;</code> once and ends the job by the path <code>chreode cancel</code> uses, so running steps end too. Signoff and check call <code>testing(head)</code> once the commit under test is known, after any merge, and <code>testing(null)</code> before the push.</li>
+      <li id="t5-s3"><input type="checkbox"> While a commit is under test, the runner's poll cancels when HEAD differs: <code>HEAD moved to &lt;short sha&gt;</code>. It also cancels when the job is unwatched and <code>git status --porcelain --untracked-files=no</code> is not empty in two polls in a row: <code>nobody is watching and files have changed</code>. A git error cancels nothing.</li>
+      <li id="t5-s4"><input type="checkbox"> A <code>run</code> job that is waiting for its grant and has been unwatched for 5 minutes is cancelled: <code>nobody is waiting for it</code>. Once started, never.</li>
+      <li id="t5-s5"><input type="checkbox"> <code>submitJob</code> with a different signoff or check active in the same worktree cancels it, waits for it to end and then submits, instead of refusing. It does not hold the submission lock while it waits. If the old job has not ended within the cancel limit, it refuses as now, naming the job.</li>
+      <li id="t5-s6"><input type="checkbox"> Tests: one per rule above, plus <code>a watched job with edited files carries on</code>, <code>an unwatched signoff on unchanged code carries on</code>, <code>the merge of main does not cancel the signoff</code> and <code>the same request still joins</code>.</li>
+      <li id="t5-s7"><input type="checkbox"> Docs, then commit: <code>feat: drop jobs nobody wants</code>.</li>
+    </ol>
+  </section>
+
+  <section id="sec-release">
+    <h2>Release</h2>
+    <p>After the five have merged: <code>release/v0.6.0</code> with the version bump, signoff, merge, then the
+      annotated tag <code>v0.6.0</code>, which publishes to npm.</p>
+  </section>
+</article>
