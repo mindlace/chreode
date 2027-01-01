@@ -242,7 +242,8 @@ describe('chreode signoff, end to end', { timeout: 60_000 }, () => {
     const r = signoff(sb);
     expect(r.status, r.out).toBe(0);
     expect(r.out).not.toContain(`base=${skipped}`);
-    expect(ran(sb)).toEqual(['lint', 'unit']);
+    // lint passed in the partial run, and nothing it reads has changed.
+    expect(ran(sb)).toEqual(['unit']);
     expect(note(sb, head)).toBe('lint unit');
   });
 
