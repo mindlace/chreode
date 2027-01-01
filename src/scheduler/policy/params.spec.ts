@@ -4,7 +4,7 @@ import { DEFAULTS, resolveParams, resolveThroughputParams, THROUGHPUT_DEFAULTS }
 describe('fit-fifo params', () => {
   it('holds exactly the five defaults', () => {
     expect(DEFAULTS).toEqual({
-      memFraction: 0.6,
+      memFraction: 0.75,
       unknownBytes: 6e9,
       brakeSwapInPagesPerSec: 500,
       brakeAfterMs: 10_000,

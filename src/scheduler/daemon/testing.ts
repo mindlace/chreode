@@ -113,7 +113,7 @@ export function harness(
       leaderLock: '/sched/leader.lock',
       schedulerEnabled: true
     },
-    machine: { platform: 'darwin', cores: 8, totalMemBytes: 16 * 1024 ** 3 },
+    machine: { platform: 'darwin', cores: 8, totalMemBytes: 12.8 * 1024 ** 3 },
     policy: opts.policy ?? fakePolicy((i) => ({ admit: i.waiting[0]?.id ?? null })),
     params: opts.params ?? {},
     probe: opts.probe ?? fakeProbe({ machine: [sample] }),

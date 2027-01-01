@@ -15,8 +15,8 @@ import { throughput } from './throughput.js';
 const GB = 1e9;
 const NOW = 1_000_000;
 const LIMIT = 300_000;
-// A memory budget of 100 GB x 0.6 = 60 GB.
-const machine: MachineInfo = { platform: 'darwin', cores: 12, totalMemBytes: 100 * GB };
+// A memory budget of 80 GB x 0.75 = 60 GB.
+const machine: MachineInfo = { platform: 'darwin', cores: 12, totalMemBytes: 80 * GB };
 
 const est = (gb: number, durationMs = 60_000, peakCores = 1): UnitEstimate => ({
   samples: 3,

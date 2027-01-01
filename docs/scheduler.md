@@ -252,7 +252,7 @@ Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the
 
 | Parameter                | Default | Meaning                                                                                                     |
 | ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `memFraction`            | 0.6     | Share of physical memory chreode units may be estimated to use.                                             |
+| `memFraction`            | 0.75    | Share of physical memory chreode units may be estimated to use.                                             |
 | `unknownBytes`           | 6e9     | Assumed peak of a unit with no history.                                                                     |
 | `brakeSwapInPagesPerSec` | 500     | At a memory pressure warning, pages read back from swap each second above which memory counts as thrashing. |
 | `brakeAfterMs`           | 10000   | How long memory must thrash before nothing new starts.                                                      |

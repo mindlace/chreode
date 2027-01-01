@@ -15,7 +15,7 @@ export interface ThroughputParams extends SharedParams {
 }
 
 const SHARED: Readonly<SharedParams> = {
-  memFraction: 0.6,
+  memFraction: 0.75,
   unknownBytes: 6e9,
   brakeSwapInPagesPerSec: 500,
   brakeAfterMs: 10_000

@@ -438,7 +438,7 @@ describe('admission step', () => {
     const first = h.records('decision')[0];
     expect(first?.input).toEqual({
       now: 1_000_000,
-      machine: { platform: 'darwin', cores: 8, totalMemBytes: 16 * 1024 ** 3 },
+      machine: { platform: 'darwin', cores: 8, totalMemBytes: 12.8 * 1024 ** 3 },
       sample: null,
       previousSample: null,
       thrashingSince: null,
