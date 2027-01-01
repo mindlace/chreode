@@ -7,19 +7,14 @@ import type {
   WaitingUnit
 } from '../contract/index.js';
 import { brakeSignals } from './brakes.js';
-import { ceilingOf, DEFAULTS, resolveParams } from './params.js';
+import { DEFAULTS, resolveParams } from './params.js';
 
 const RECHECK_MS = 5000;
 const BRAKE_RECHECK_MS = 2000;
-const BUSY_RECHECK_MS = 2000;
-const UNMEASURED_RECHECK_MS = 500;
-/** Rounding error in a sum of cores must not cost a unit its place, or a whole core. */
-const CORE_EPSILON = 1e-6;
 
-const coresFit = (needed: number, room: number): boolean => needed <= room + CORE_EPSILON;
-
-function allowance(room: number, cores: number): number {
-  return Math.max(1, Math.min(Math.floor(room + CORE_EPSILON), cores));
+/** The cores a unit uses now; until that has been read, its past peak, or 1 with no history. */
+function coresOf(unit: RunningUnit): number {
+  return unit.liveCores ?? unit.estimate?.peakCores ?? 1;
 }
 
 function liveBytes(unit: RunningUnit): number {
@@ -39,19 +34,18 @@ function earliestEnd(running: RunningUnit[]): number | null {
 function decide(input: PolicyInput): PolicyDecision {
   const params = resolveParams(input.params);
   const { now, running, waiting } = input;
+  const { cores } = input.machine;
   const needed = (unit: WaitingUnit): number => unit.estimate?.peakBytes ?? params.unknownBytes;
-  const cpuBudget = params.cpuFraction * input.machine.cores;
-  const neededCores = (unit: WaitingUnit | RunningUnit): number =>
-    Math.min(unit.estimate?.peakCores ?? params.unknownCores, cpuBudget);
   const reasons: Record<string, WaitReason> = {};
   const decision = (
     admit: string | null,
     recheckInMs: number,
     braked: string[] = []
   ): PolicyDecision => ({ admit, braked, reasons, recheckInMs });
-  const admission = (id: string, coreRoom: number): PolicyDecision => ({
-    ...decision(id, RECHECK_MS),
-    cores: allowance(coreRoom, input.machine.cores)
+  // The next unit is looked at right after this one, with no pause.
+  const admission = (id: string, freeCores: number): PolicyDecision => ({
+    ...decision(id, 0),
+    cores: Math.max(1, Math.floor(Math.max(freeCores, cores / 2)))
   });
   // Every waiting unit other than the head and the admitted one is "ahead".
   const markAhead = (admitted: string | null): void => {
@@ -67,95 +61,64 @@ function decide(input: PolicyInput): PolicyDecision {
   if (waiting.length === 0) return decision(null, RECHECK_MS);
   const head = waiting[0];
 
-  // 2. empty machine
+  // 2. an empty machine never waits
   if (running.length === 0) {
     markAhead(head.id);
-    if (input.outsideCores === null) {
-      // Not on purpose: the stall rule covers a probe that never answers.
-      reasons[head.id] = { kind: 'settling', ms: UNMEASURED_RECHECK_MS };
-      return decision(null, UNMEASURED_RECHECK_MS);
-    }
-    const free = cpuBudget - (input.outsideCores ?? 0);
-    const least = Math.min(neededCores(head), cpuBudget / 2);
-    // Counted over the whole request, so a signoff of many steps waits this long once.
-    const waitedMs = head.busyWaitedMs ?? now - head.wantedAt;
-    if (coresFit(least, free) || waitedMs >= params.busyWaitMs) {
-      // A suite told to use the little that is free could run into its step timeout.
-      return admission(head.id, Math.max(free, least));
-    }
-    reasons[head.id] = { kind: 'no-cores', neededCores: least, freeCores: Math.max(0, free) };
-    return { ...decision(null, BUSY_RECHECK_MS), deliberate: true };
+    return admission(head.id, cores);
   }
 
-  // 3. settling
-  if (input.lastAdmissionAt !== null && now - input.lastAdmissionAt < params.settleMs) {
-    const ms = params.settleMs - (now - input.lastAdmissionAt);
-    refuseAll({ kind: 'settling', ms });
-    return decision(null, ms);
-  }
-
-  // 4. brake
-  const signals = brakeSignals(input.sample, input.previousSample, input.machine.cores, params);
+  // 3. brake
+  const signals = brakeSignals(input.sample, input.previousSample, cores, params);
   if (signals.length > 0) {
     refuseAll({ kind: 'brake', signals: [...signals] });
     return decision(null, BRAKE_RECHECK_MS, [...signals]);
   }
 
-  // 5. ceiling
-  const max = ceilingOf(params, input.machine.cores);
-  if (running.length >= max) {
-    refuseAll({ kind: 'ceiling', running: running.length, max });
-    return decision(null, RECHECK_MS);
-  }
-
-  // 6. head fits
+  // 4. the head fits: memory for what it is expected to need, and a core to start on
   let used = 0;
-  let usedCores = input.outsideCores ?? 0;
+  let usedCores = 0;
   // What the short running units use: they are soon gone.
   let shortUsed = 0;
-  let shortCores = 0;
   const isShort = (unit: WaitingUnit | RunningUnit): boolean =>
     unit.estimate !== null && unit.estimate.durationMs <= params.shortUnitMs;
   for (const unit of running) {
     const bytes = Math.max(unit.estimate?.peakBytes ?? params.unknownBytes, liveBytes(unit));
-    const cores = Math.max(neededCores(unit), unit.liveCores ?? 0);
     used += bytes;
-    usedCores += cores;
-    if (isShort(unit)) {
-      shortUsed += bytes;
-      shortCores += cores;
-    }
+    usedCores += coresOf(unit);
+    if (isShort(unit)) shortUsed += bytes;
   }
   const room = input.machine.totalMemBytes * params.memFraction - used;
-  const coreRoom = cpuBudget - usedCores;
-  const fits = (unit: WaitingUnit): boolean =>
-    needed(unit) <= room && coresFit(neededCores(unit), coreRoom);
-  if (fits(head)) {
+  const freeCores = Math.max(0, cores - usedCores);
+  const coresFull = usedCores >= cores - 1;
+  const fits = (unit: WaitingUnit): boolean => needed(unit) <= room;
+  if (fits(head) && !coresFull) {
     markAhead(head.id);
-    return admission(head.id, coreRoom);
+    return admission(head.id, freeCores);
   }
-  reasons[head.id] =
-    needed(head) > room
-      ? { kind: 'no-room', neededBytes: needed(head), freeBytes: Math.max(0, room) }
-      : { kind: 'no-cores', neededCores: neededCores(head), freeCores: Math.max(0, coreRoom) };
+  reasons[head.id] = fits(head)
+    ? { kind: 'no-cores', neededCores: 1, freeCores }
+    : { kind: 'no-room', neededBytes: needed(head), freeBytes: Math.max(0, room) };
+  if (coresFull) {
+    markAhead(null);
+    return decision(null, RECHECK_MS);
+  }
 
-  // 7-9. backfill behind the head
+  // 5. backfill behind the head
   const end = earliestEnd(running);
   // A short unit may pass whatever the running units' ends, but only while longer work holds the
   // head back. Once short units alone do, no more pass, so a stream of them cannot starve the head.
-  const heldByLong =
-    needed(head) > room + shortUsed || !coresFit(neededCores(head), coreRoom + shortCores);
+  const heldByLong = needed(head) > room + shortUsed;
   const mayPass = (unit: WaitingUnit): boolean =>
     unit.estimate !== null &&
     ((end !== null && now + unit.estimate.durationMs <= end) || (heldByLong && isShort(unit)));
   const admit = waiting.slice(1).find((unit) => mayPass(unit) && fits(unit))?.id ?? null;
   markAhead(admit);
-  return admit === null ? decision(null, RECHECK_MS) : admission(admit, coreRoom);
+  return admit === null ? decision(null, RECHECK_MS) : admission(admit, freeCores);
 }
 
 export const fitFifo: Policy = {
   name: 'fit-fifo',
-  version: 3,
+  version: 4,
   defaults: { ...DEFAULTS },
   decide
 };

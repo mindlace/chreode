@@ -28,8 +28,8 @@ describe('getPolicy', () => {
     const policy = getPolicy('fit-fifo');
     expect(policy).toBe(fitFifo);
     expect(policy.name).toBe('fit-fifo');
-    expect(policy.version).toBe(3);
-    expect(Object.keys(policy.defaults)).toHaveLength(12);
+    expect(policy.version).toBe(4);
+    expect(Object.keys(policy.defaults)).toHaveLength(7);
   });
 
   it('throws for an unknown name and lists the known names', () => {

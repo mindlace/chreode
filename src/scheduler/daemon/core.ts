@@ -146,12 +146,6 @@ export function createCore(deps: CoreDeps): Core {
     stopped: false,
     sample: null,
     previousSample: null,
-    outside: [],
-    grantsEnded: 0,
-    // The probe takes its first reading when it is made, just before the core.
-    baseline: { at: deps.now(), grantsEnded: 0 },
-    emptiedAt: null,
-    emptied: false,
     braked: [],
     lastAdmissionAt: null,
     idleSince: deps.now(),
@@ -382,8 +376,6 @@ export function createCore(deps: CoreDeps): Core {
           enqueuedAt: deps.now(),
           want: null,
           grantId: null,
-          busyWaitedMs: 0,
-          busySince: null,
           lastUnitReleased: false
         });
         changed();
