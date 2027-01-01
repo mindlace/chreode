@@ -1,7 +1,7 @@
 <article>
   <header>
     <h1>Throughput first: the second release</h1>
-    <p>PRs 6 to 9 of the spec and its report figures, released together as 0.7.0.</p>
+    <p>PRs 6 to 10 of the spec and its report figures, released together as 1.0.0.</p>
     <aside data-kind="note"><strong>For agentic workers</strong> Each task is one branch and one PR. Steps
       are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
   </header>
@@ -14,8 +14,11 @@
       <dt>Tech Stack</dt><dd>TypeScript (ESM), Vitest, colocated <code>*.spec.ts</code>. No new dependency.</dd>
       <dt>Spec</dt><dd><code>docs/superpowers/specs/2027-01-01-throughput-design.html</code></dd>
     </dl>
-    <p>Tasks 1, 2 and 3 can be built at the same time. Task 4 follows 1 and 2. Task 5 follows 4. Task 6 follows 1.
-      PR 10, removing named holds, waits until no worktree uses them: sfhousing still does.</p>
+    <p>Tasks 1, 2 and 3 can be built at the same time. Task 4 follows 1 and 2. Task 5 follows 4. Task 6 follows 1.</p>
+    <aside data-kind="note"><strong>Changed on 1 January 2027</strong> Side by side is the default and there is no
+      <code>parallel</code> setting, so Task 1 drops the one-at-a-time path for scheduled runs and includes Task 6.
+      Named holds (PR 10) go completely, with no support for older clients, in a PR of their own. The release is
+      1.0.0.</aside>
   </section>
 
   <section id="sec-global-constraints">
@@ -23,7 +26,6 @@
     <ul>
       <li>One PR, one change. Anything else found goes on a follow-up list in the report.</li>
       <li>Old and new versions share one scheduler. Messages, requests and log records may gain optional fields; nothing is renamed or removed. A missing field means the old behaviour.</li>
-      <li>A config without <code>parallel: true</code> runs and prints exactly as in 0.6.</li>
       <li>An unknown name in <code>policy.json</code> is ignored. <code>fit-fifo</code> stays selectable by name.</li>
       <li>Each PR updates <code>docs/scheduler.md</code> and <code>README.md</code> where they describe what it changes.</li>
       <li>Node 24 (<code>nvm use</code>). Run only the spec files touched or that pin what changed: <code>npm test -- &lt;files&gt;</code>. Signoff runs the rest.</li>
@@ -132,7 +134,7 @@
 
   <section id="sec-release">
     <h2>Release</h2>
-    <p>After all have merged: <code>release/v0.7.0</code> with the version bump, signoff, merge, then the annotated
-      tag <code>v0.7.0</code>, which publishes to npm.</p>
+    <p>After all have merged: <code>release/v1.0.0</code> with the version bump, signoff, merge, then the annotated
+      tag <code>v1.0.0</code>, which publishes to npm.</p>
   </section>
 </article>
