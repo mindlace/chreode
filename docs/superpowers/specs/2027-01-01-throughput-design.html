@@ -254,8 +254,8 @@
     <h2>Ports</h2>
     <p>chreode has no idea what a port is. <code>port:4173</code> is a label sfhousing supplies so that
       two runs never share it, and it means only one worktree on the machine can run browser tests at a
-      time. In sfhousing, each run picks a free port and passes it to its server and its tests. The
-      label then goes from sfhousing's config, and later the feature goes from chreode.</p>
+      time. Choosing a free port is the repo's job, and sfhousing's tests are being reworked
+      separately. Once no config uses holds, the feature goes from chreode.</p>
   </section>
 
   <section id="sec-compat">
@@ -274,9 +274,10 @@
   <section id="sec-proof">
     <h2>How we know it works</h2>
     <ul>
-      <li><strong>The same sfhousing commit, signed off both ways</strong> with <code>--full</code> and
-        nothing else running. The target is at least 30% less time, with the same steps passing and no
-        step hitting its time limit.</li>
+      <li><strong>A fixture repo, signed off both ways.</strong> Its steps use known time and memory and
+        need none of each other's files. Side by side, the run should take about as long as its longest
+        step when everything fits in memory. The gain on a real repo shows in the report once one turns
+        <code>parallel</code> on.</li>
       <li><strong><code>chreode scheduler report</code></strong> gains three figures: cores in use while
         work waits, waiting time by reason, and each run's total time beside its longest step.</li>
       <li><strong>The four promises</strong> are unit tests of the policy.</li>
@@ -287,38 +288,34 @@
 
   <section id="sec-prs">
     <h2>Pull requests</h2>
-    <p>Each is useful by itself and can ship alone, in this order.</p>
+    <p>All are in chreode. Each is useful by itself and can ship alone, in this order.</p>
     <table id="tbl-prs">
       <caption>One change per pull request</caption>
       <thead>
-        <tr><th scope="col">PR</th><th scope="col">Repo</th><th scope="col">Change</th></tr>
+        <tr><th scope="col">PR</th><th scope="col">Change</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">1</th><td>chreode</td><td>Remove the pause, outside load, core reservations and job limit. An empty machine starts at once. Cores count as used now.</td></tr>
-        <tr><th scope="row">2</th><td>chreode</td><td>The memory guard replaces the brakes, and the log records page reads.</td></tr>
-        <tr><th scope="row">3</th><td>chreode</td><td>Skip steps that already passed.</td></tr>
-        <tr><th scope="row">4</th><td>chreode</td><td>Report every failure. Rerun a failed step beside other work.</td></tr>
-        <tr><th scope="row">5</th><td>chreode</td><td>Drop work nobody wants.</td></tr>
-        <tr><th scope="row">6</th><td>chreode</td><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
-        <tr><th scope="row">7</th><td>sfhousing</td><td>A free port for each browser test run.</td></tr>
-        <tr><th scope="row">8</th><td>sfhousing</td><td>Turn on <code>parallel</code>, with <code>after</code> where steps share files. Includes the timed comparison.</td></tr>
-        <tr><th scope="row">9</th><td>chreode</td><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
-        <tr><th scope="row">10</th><td>chreode</td><td>Stop and requeue.</td></tr>
-        <tr><th scope="row">11</th><td>chreode</td><td>Memory budget to 75%.</td></tr>
-        <tr><th scope="row">12</th><td>chreode</td><td>Remove named holds, once no worktree uses them.</td></tr>
+        <tr><th scope="row">1</th><td>Remove the pause, outside load, core reservations and job limit. An empty machine starts at once. Cores count as used now.</td></tr>
+        <tr><th scope="row">2</th><td>The memory guard replaces the brakes, and the log records page reads.</td></tr>
+        <tr><th scope="row">3</th><td>Skip steps that already passed.</td></tr>
+        <tr><th scope="row">4</th><td>Report every failure. Rerun a failed step beside other work.</td></tr>
+        <tr><th scope="row">5</th><td>Drop work nobody wants.</td></tr>
+        <tr><th scope="row">6</th><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
+        <tr><th scope="row">7</th><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
+        <tr><th scope="row">8</th><td>Stop and requeue.</td></tr>
+        <tr><th scope="row">9</th><td>Memory budget to 75%.</td></tr>
+        <tr><th scope="row">10</th><td>Remove named holds, once no worktree uses them.</td></tr>
       </tbody>
     </table>
-    <p>PRs 1 to 5 help at once and go out as one release. PR 6 is the largest and brings most of the
-      gain for a lone agent, through PR 8.</p>
-    <aside data-kind="note"><strong>Files sfhousing's steps may share</strong> <code>.svelte-kit/</code>
-      (the type check, unit tests and the app build), and <code>.wrangler/</code> with its local
-      database (browser tests and burn-in). PR 8 lists what each step writes before choosing the
-      <code>after</code> links.</aside>
+    <p>PRs 1 to 5 help at once and go out as one release. PR 6 is the largest. It brings most of the
+      gain for a lone agent, in each repo that turns <code>parallel</code> on.</p>
   </section>
 
   <section id="sec-out">
     <h2>Left out</h2>
     <ul>
+      <li>Changes to sfhousing. Another agent is reworking its tests. To gain from PR 6 it must turn on
+        <code>parallel</code> and name the steps that share files.</li>
       <li>Moving work to other machines.</li>
       <li>Changing a job's worker count once it has started.</li>
       <li>Making individual suites use less memory. It is the real limit, so it is the next place to
