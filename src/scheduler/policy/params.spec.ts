@@ -14,7 +14,8 @@ describe('fit-fifo params', () => {
       brakeLoadPerCore: 1.5,
       cpuFraction: 0.8,
       unknownCores: 4,
-      busyWaitMs: 300_000
+      busyWaitMs: 300_000,
+      shortUnitMs: 30_000
     });
   });
 

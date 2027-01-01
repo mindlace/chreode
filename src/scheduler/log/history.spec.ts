@@ -256,6 +256,14 @@ describe('variant fallback', () => {
     });
   });
 
+  it('one huge run does not size every unseen variant', () => {
+    const h = createHistory();
+    for (let i = 0; i < 9; i++) run(h, v(`s${i}`));
+    run(h, v('huge'), { footprint: 17_000 * MIB });
+    expect(h.estimate(v('ccc'))?.peakBytes).toBe(100 * MIB);
+    expect(h.estimate(v('huge'))?.peakBytes).toBe(17_000 * MIB);
+  });
+
   it('the pool can hold more than ten samples', () => {
     const h = createHistory();
     for (let i = 0; i < 10; i++) run(h, v('aaa'));

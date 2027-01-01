@@ -8,6 +8,10 @@ chreode runs a scheduler for the whole machine. Every chreode repo, worktree and
 
 A unit that fills its allowance (see [Setting up a repo](#setting-up-a-repo)) comes to need the whole budget, because the next estimate is what it used, and from then on it runs alone. To let heavy steps share the machine, give them a lower `workers(max)`.
 
+**How much memory a unit needs.** A command that has run before is taken to need the most any of its last ten runs used. A command line not seen before is sized from every run under its label, at the 90th percentile, so that one huge run does not make each new focused test look huge.
+
+**Passing a blocked unit.** When the first unit in the queue does not fit, a later one that fits may start if it should end before the first running unit does. One that should take no more than 30 seconds (`shortUnitMs`) may start whatever the running units' ends, as long as longer work is what holds the first unit back. Once only such short units do, no more pass, so they cannot starve it.
+
 **Outside work** is the CPU used by everything that is not a chreode unit: what the whole machine uses, less what the units use, averaged over the last few samples. It comes out of the budget like a unit does. With no unit running, only samples taken since the last unit ended count, and the newest must be at most 5 seconds old, so CPU that a finished unit used does not hold back the next one. That costs the next step about half a second, and about a second after an idle gap.
 
 **An empty machine.** When nothing is running, the first unit in the queue starts as soon as the free part of the budget covers what it needs, or half the budget, whichever is less. Until then it waits, and `status` shows `waiting for CPU`. The units of one request, such as all the steps of a signoff, wait like this for at most 5 minutes in all; time spent behind other units does not count. After that each starts whatever the machine shows, so load from outside chreode can delay the queue but not stall it. A unit that starts this way may use the cores it waited for, not only the few that are free. A rerun alone does not wait for CPU, and the pressure brakes do not apply to an empty machine. The queue is in the order the requests arrived, except that on an empty machine units that were already waiting when the last one ended go before units asked for since, so two signoffs take turns.
@@ -238,6 +242,7 @@ Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the
 | `cpuFraction`             | 0.8                                      | Share of the cores that units and outside work together may use.                                            |
 | `unknownCores`            | 4                                        | Assumed cores of a unit with no history.                                                                    |
 | `busyWaitMs`              | 300000                                   | Longest wait for free CPU on an empty machine, over all the units of a request.                             |
+| `shortUnitMs`             | 30000                                    | A unit expected to take no longer may pass a blocked one while longer work holds that one back.             |
 
 These defaults are starting guesses for a 24 GB machine. Change them from evidence:
 

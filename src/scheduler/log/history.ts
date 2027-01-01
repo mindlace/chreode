@@ -3,6 +3,8 @@ import { resolveLogDeps, type LogDeps } from './deps.js';
 import { readLogLines } from './reader.js';
 
 export const WINDOW = 10;
+/** An unseen variant is sized by this share of its label's runs, so one huge run does not size all. */
+export const POOL_PEAK_QUANTILE = 0.9;
 export const SHORT_UNIT_MS = 4000;
 export const SHORT_UNIT_PEAK_BYTES = 256 * 1024 * 1024;
 export const SHORT_UNIT_PEAK_CORES = 1;
@@ -23,6 +25,12 @@ export function median(values: readonly number[]): number | null {
   const s = [...values].sort((a, b) => a - b);
   const mid = s.length >> 1;
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+/** The smallest value that at least a share `q` of the values do not exceed. */
+function quantile(values: readonly number[], q: number): number {
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.max(0, Math.ceil(q * s.length) - 1)]!;
 }
 
 export function isSample(outcome: UnitOutcome): boolean {
@@ -50,14 +58,14 @@ function medianDuration(samples: readonly Sample[]): number | null {
   return median((done.length > 0 ? done : samples).map((s) => s.durationMs));
 }
 
-function compute(samples: readonly Sample[]): UnitEstimate | null {
+function compute(samples: readonly Sample[], peakQuantile = 1): UnitEstimate | null {
   const peaks = samples.map((s) => s.peak).filter((p): p is number => p !== null);
   if (peaks.length === 0) return null;
   const cores = samples.map((s) => s.cpuCores).filter((c): c is number => c !== null);
   const peakCores = samples.map((s) => s.peakCores).filter((c): c is number => c !== null);
   return {
     samples: samples.length,
-    peakBytes: Math.max(...peaks),
+    peakBytes: quantile(peaks, peakQuantile),
     durationMs: medianDuration(samples)!,
     soloDurationMs: medianDuration(samples.filter((s) => !s.coRan)),
     cpuCores: median(cores),
@@ -140,7 +148,7 @@ export function createHistory(): History {
       for (const w of windows.values()) {
         if (w.key.repo === key.repo && w.key.label === key.label) pool.push(...w.samples);
       }
-      return compute(pool);
+      return compute(pool, POOL_PEAK_QUANTILE);
     }
   };
 }
