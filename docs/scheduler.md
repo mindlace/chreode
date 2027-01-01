@@ -260,6 +260,19 @@ machine cores median 5.2, p95 11.8, over 80% in 3% of samples
 
 A figure with nothing measured, as from a log written by chreode 0.4.x, prints as `n/a`. The 80% here is fixed. The report takes the machine's core count from the latest record before a sample that names it (a scheduler start or a decision), or else from the first one after it; when no record in the period names it, the share prints as `n/a`.
 
+Three more figures show what the queue costs:
+
+```text
+cores in use while work waits, median 3.9 of 15
+runs 12, median 610 s, longest step 310 s
+waited no-room 950 s
+waited ahead 400 s
+```
+
+- **Cores in use while work waits** is the median, over the samples taken while any unit waited, of the running units' cores added together. A sample in which a running unit has no measure yet is left out.
+- **Runs** are the `signoff` and `check` jobs in which two steps or more ran: how many, the median time from a job's first request to its last release, and the median of each job's longest step. A rerun belongs to the same run, and the longest step is the longest single attempt. A job with a step that the log does not show ending is left out.
+- **Waited** adds up the time units waited, by the reason each was given, so two units waiting ten seconds count twenty. The log gains a decision only when the admitted unit, the brakes or the set of waiting units change, so a unit's reason is taken to hold until the next decision. The time a scheduler was not running does not count, nor does a unit held back by `holds` or by an exclusive unit before the policy is asked: no decision names it.
+
 `scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
 
 ## Where things live

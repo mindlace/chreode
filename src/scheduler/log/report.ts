@@ -19,6 +19,14 @@ export interface Report {
   brakedMs: Record<string, number>;
   /** Whole-machine busy cores over every sample that measured them; null with none. */
   busyCores: { median: number; p95: number; overShare: number | null } | null;
+  /** The machine's cores, as the latest record that names them has it. */
+  cores: number | null;
+  /** Median of the running units' cores added together, over samples taken while a unit waited. */
+  coresWhileWaiting: number | null;
+  /** Waiting time added up over the waiting units, by the kind of reason each was given. */
+  waitMsByReason: Record<string, number>;
+  /** Signoff and check jobs in which two steps or more ran; null with none. */
+  runs: { count: number; medianMs: number; medianLongestStepMs: number } | null;
   byLabel: {
     repo: string;
     label: string;
@@ -66,6 +74,121 @@ function summariseBusy(values: readonly number[], over: number | null): Report['
 
 function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * What the queue did while units waited. A decision is logged only when the admitted unit, the
+ * brakes or the set of waiting units change, so each unit's reason holds until the next decision.
+ */
+function whileWaiting(
+  all: readonly LogRecord[]
+): Pick<Report, 'coresWhileWaiting' | 'waitMsByReason'> {
+  const inUse: number[] = [];
+  const waitMsByReason: Record<string, number> = {};
+  // The waiting units, each with the kind of its reason; undefined where the log gives none.
+  let waiting = new Map<string, string | undefined>();
+  let since = 0;
+  let last = 0;
+  const countTo = (at: number): void => {
+    const length = at - since;
+    since = at;
+    if (length <= 0) return;
+    for (const kind of waiting.values()) {
+      if (kind !== undefined) waitMsByReason[kind] = (waitMsByReason[kind] ?? 0) + length;
+    }
+  };
+
+  for (const r of all) {
+    switch (r.type) {
+      case 'decision':
+        countTo(r.at);
+        waiting = new Map(
+          (r.input?.waiting ?? [])
+            .filter((u) => u.id !== r.decision?.admit)
+            .map((u) => [u.id, r.decision?.reasons?.[u.id]?.kind])
+        );
+        break;
+      case 'forced':
+        countTo(r.at);
+        waiting.delete(r.unitId);
+        break;
+      case 'scheduler-stop':
+        countTo(r.at);
+        waiting.clear();
+        break;
+      // A scheduler that left no stop was last known to run at its last record.
+      case 'scheduler-start':
+        countTo(last);
+        waiting.clear();
+        break;
+      case 'sample': {
+        if (waiting.size === 0 || !Array.isArray(r.trees)) break;
+        const cores = r.trees.map((t) => t.cores);
+        // A unit's first sample has no rate yet; the sum without it would be too low.
+        if (!cores.every((c) => typeof c === 'number')) break;
+        inUse.push(cores.reduce((sum, c) => sum + c, 0));
+        break;
+      }
+      default:
+        break;
+    }
+    last = r.at;
+  }
+  countTo(last);
+  return { coresWhileWaiting: median(inUse), waitMsByReason };
+}
+
+/** Joined by job, so a job that sends one request and one that sends a request per step agree. */
+function summariseRuns(all: readonly LogRecord[]): Report['runs'] {
+  interface Run {
+    from: number;
+    to: number;
+    /** Steps that ran, by key: a rerun is the same step. */
+    steps: Set<string>;
+    longestMs: number;
+    held: number;
+  }
+  const byJob = new Map<string, Run>();
+  const byRequest = new Map<string, Run>();
+  const byGrant = new Map<string, { run: Run; step: string }>();
+  for (const r of all) {
+    if (r.type === 'enqueue') {
+      const { jobId, origin, requestId } = r.request ?? {};
+      if (typeof jobId !== 'string' || (origin !== 'signoff' && origin !== 'check')) continue;
+      const run = byJob.get(jobId) ?? {
+        from: r.at,
+        to: r.at,
+        steps: new Set<string>(),
+        longestMs: 0,
+        held: 0
+      };
+      byJob.set(jobId, run);
+      byRequest.set(requestId, run);
+    } else if (r.type === 'grant') {
+      const run = byRequest.get(r.requestId);
+      if (run === undefined) continue;
+      run.held++;
+      const key = r.unit?.key;
+      byGrant.set(r.grantId, { run, step: JSON.stringify([key?.label, key?.variant]) });
+    } else if (r.type === 'release') {
+      const grant = byGrant.get(r.grantId);
+      if (grant === undefined) continue;
+      byGrant.delete(r.grantId);
+      const { run, step } = grant;
+      run.held--;
+      run.to = r.at;
+      run.steps.add(step);
+      run.longestMs = Math.max(run.longestMs, r.outcome?.durationMs ?? 0);
+    }
+  }
+  // A step still held is one whose end the log does not show, so neither is the run's.
+  const runs = [...byJob.values()].filter((run) => run.steps.size >= 2 && run.held === 0);
+  if (runs.length === 0) return null;
+  return {
+    count: runs.length,
+    medianMs: median(runs.map((run) => run.to - run.from))!,
+    medianLongestStepMs: median(runs.map((run) => run.longestMs))!
+  };
 }
 
 export function buildReport(records: Iterable<LogRecord>): Report {
@@ -230,6 +353,9 @@ export function buildReport(records: Iterable<LogRecord>): Report {
     brakedMs,
     // With no count named, every sample is still uncounted.
     busyCores: summariseBusy(busy, cores === null ? null : busyOver),
+    cores,
+    ...whileWaiting(all),
+    runs: summariseRuns(all),
     byLabel
   };
 }
@@ -247,6 +373,15 @@ const busyLine = (busy: Report['busyCores']): string =>
     ? 'machine cores n/a'
     : `machine cores median ${busy.median.toFixed(1)}, p95 ${busy.p95.toFixed(1)}, over 80% in ${percent(busy.overShare)} of samples`;
 
+const inUseLine = (median: number | null, cores: number | null): string =>
+  median === null
+    ? 'cores in use while work waits n/a'
+    : `cores in use while work waits, median ${median.toFixed(1)} of ${cores ?? 'n/a'}`;
+const runsLine = (runs: Report['runs']): string =>
+  runs === null
+    ? 'runs n/a'
+    : `runs ${runs.count}, median ${seconds(runs.medianMs)}, longest step ${seconds(runs.medianLongestStepMs)}`;
+
 export function formatReport(report: Report): string {
   const lines = [
     `scheduler report ${new Date(report.from).toISOString()} to ${new Date(report.to).toISOString()}`,
@@ -258,8 +393,15 @@ export function formatReport(report: Report): string {
     `reruns ${report.reruns} (${report.rerunsPassed} passed)`,
     `forced ${report.forced}`,
     `abandoned ${report.abandoned}`,
-    busyLine(report.busyCores)
+    busyLine(report.busyCores),
+    inUseLine(report.coresWhileWaiting, report.cores),
+    runsLine(report.runs)
   ];
+  const waits = Object.entries(report.waitMsByReason).sort(
+    (a, b) => b[1] - a[1] || byCodeUnit(a[0], b[0])
+  );
+  if (waits.length === 0) lines.push('waited n/a');
+  for (const [reason, ms] of waits) lines.push(`waited ${reason} ${seconds(ms)}`);
   for (const [name, ms] of Object.entries(report.brakedMs)) {
     lines.push(`braked ${name} ${seconds(ms)}`);
   }

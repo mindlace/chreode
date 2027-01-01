@@ -442,6 +442,177 @@ describe('buildReport', () => {
     });
   });
 
+  describe('while work waits', () => {
+    /** A decision that leaves each unit in `reasons` waiting; an admitted unit does not wait. */
+    const waiting = (
+      at: number,
+      reasons: Record<string, string>,
+      admit: string | null = null
+    ): LogRecord => ({
+      v: 1,
+      at,
+      type: 'decision',
+      input: {
+        waiting: [...Object.keys(reasons), ...(admit === null ? [] : [admit])].map((id) => ({ id }))
+      } as never,
+      decision: {
+        admit,
+        braked: [],
+        reasons: Object.fromEntries(
+          Object.entries(reasons).map(([id, kind]) => [id, { kind }])
+        ) as never,
+        recheckInMs: 0
+      }
+    });
+    const using = (at: number, ...cores: (number | null | undefined)[]): LogRecord => ({
+      v: 1,
+      at,
+      type: 'sample',
+      sample: {} as never,
+      trees: cores.map((c) => (c === undefined ? {} : { cores: c })) as never
+    });
+
+    it('coresWhileWaiting is the median of the trees added together, only while a unit waits', () => {
+      const r = buildReport([
+        using(0, 9),
+        waiting(1, { a: 'no-room' }),
+        using(2, 1, 2),
+        using(3, 4),
+        using(4),
+        waiting(5, {}, 'a'),
+        using(6, 9, 9)
+      ]);
+      expect(r.coresWhileWaiting).toBe(3);
+    });
+
+    it('coresWhileWaiting leaves out a sample with an unmeasured tree', () => {
+      const r = buildReport([
+        waiting(0, { a: 'no-room' }),
+        using(1, 2),
+        using(2, 8, null),
+        using(3, undefined)
+      ]);
+      expect(r.coresWhileWaiting).toBe(2);
+    });
+
+    it('waitMsByReason counts each waiting unit until the next decision', () => {
+      const r = buildReport([
+        waiting(0, { a: 'no-room', b: 'ahead', c: 'ahead' }),
+        using(500, 1),
+        waiting(1000, { b: 'brake', c: 'ahead' }, 'a'),
+        waiting(4000, {}),
+        using(9000)
+      ]);
+      expect(r.waitMsByReason).toEqual({ 'no-room': 1000, ahead: 5000, brake: 3000 });
+    });
+
+    it.each([
+      ['a stop', [stop(1000)]],
+      ['the last record of a scheduler that left no stop', [using(1000, 1)]]
+    ])('waiting ends at %s, not at the next start', (_, last) => {
+      const r = buildReport([
+        waiting(0, { a: 'no-room' }),
+        ...last,
+        start(H),
+        using(H + 1, 9),
+        waiting(H + 2, {})
+      ]);
+      expect(r.waitMsByReason).toEqual({ 'no-room': 1000 });
+      expect(r.coresWhileWaiting).not.toBe(9);
+    });
+
+    it('a forced unit waits no longer', () => {
+      const r = buildReport([waiting(0, { a: 'no-room' }), forced(1000, 'a'), using(2000, 5)]);
+      expect(r).toMatchObject({ waitMsByReason: { 'no-room': 1000 }, coresWhileWaiting: null });
+    });
+  });
+
+  describe('runs', () => {
+    const enqueue = (
+      at: number,
+      requestId: string,
+      jobId: string | null,
+      origin: 'signoff' | 'check' | 'run' = 'signoff'
+    ): LogRecord => ({
+      v: 1,
+      at,
+      type: 'enqueue',
+      request: { requestId, origin, jobId, units: [] },
+      clientPid: 1
+    });
+    /** One step of a request: granted at `from`, released at `to`. */
+    const step = (
+      from: number,
+      to: number,
+      requestId: string,
+      label: string,
+      attempt = 1
+    ): LogRecord[] => {
+      const id = `${requestId}-${label}-${attempt}`;
+      return [
+        { ...grant(from, id, key(label), { attempt }), requestId },
+        release(to, id, { durationMs: to - from })
+      ];
+    };
+
+    it('gives the same figure for one request a job and one request a step', () => {
+      const expected = { count: 1, medianMs: 60, medianLongestStepMs: 30 };
+      const whole = [
+        enqueue(0, 'r1', 'j'),
+        ...step(10, 40, 'r1', 'unit'),
+        ...step(40, 60, 'r1', 'lint')
+      ];
+      const split = [
+        enqueue(0, 'r1', 'j'),
+        enqueue(5, 'r2', 'j'),
+        ...step(10, 40, 'r1', 'unit'),
+        ...step(40, 60, 'r2', 'lint')
+      ];
+      expect(buildReport(whole).runs).toEqual(expected);
+      expect(buildReport(split).runs).toEqual(expected);
+    });
+
+    it('counts a rerun in the run of its step, and not as a second step', () => {
+      const one = [enqueue(0, 'r1', 'j'), ...step(0, 10, 'r1', 'unit')];
+      const rerun = step(20, 50, 'r1', 'unit', 2);
+      expect(buildReport([...one, ...rerun]).runs).toBeNull();
+      expect(buildReport([...one, ...step(10, 20, 'r1', 'lint'), ...rerun]).runs).toEqual({
+        count: 1,
+        medianMs: 50,
+        medianLongestStepMs: 30
+      });
+    });
+
+    it('leaves out other origins, requests with no job, and a run with a step still held', () => {
+      const two = (r: string): LogRecord[] => [...step(0, 1, r, 'unit'), ...step(1, 2, r, 'lint')];
+      const r = buildReport([
+        enqueue(0, 'r1', 'j1', 'run'),
+        ...two('r1'),
+        enqueue(0, 'r2', null),
+        ...two('r2'),
+        enqueue(0, 'r3', 'j3'),
+        ...two('r3'),
+        { ...grant(3, 'held', key('e2e')), requestId: 'r3' }
+      ]);
+      expect(r.runs).toBeNull();
+    });
+  });
+
+  it('a log without the fields of the newer figures prints n/a', () => {
+    const r = buildReport([
+      { v: 1, at: 0, type: 'enqueue' } as never,
+      decision(1, []),
+      { v: 1, at: 2, type: 'sample', sample: {} } as never,
+      grant(3, 'g'),
+      release(4, 'g')
+    ]);
+    expect(r).toMatchObject({ coresWhileWaiting: null, waitMsByReason: {}, runs: null });
+    const lines = formatReport(r).split('\n');
+    expect(lines).toContain('cores in use while work waits n/a');
+    expect(lines).toContain('waited n/a');
+    expect(lines).toContain('runs n/a');
+  });
+
   it('a release with no grant in the records is not counted', () => {
     const r = buildReport([release(0, 'orphan', { state: 'abandoned' })]);
     expect(r).toMatchObject({ units: 0, abandoned: 0, byLabel: [] });
@@ -466,6 +637,10 @@ describe('buildReport', () => {
       abandoned: 0,
       brakedMs: {},
       busyCores: null,
+      cores: null,
+      coresWhileWaiting: null,
+      waitMsByReason: {},
+      runs: null,
       byLabel: []
     });
   });
@@ -495,6 +670,10 @@ const SAMPLE: Report = {
   abandoned: 2,
   brakedMs: { swap: 95_000, 'kernel-cpu': 12_000 },
   busyCores: { median: 5.24, p95: 11.75, overShare: 0.034 },
+  cores: 15,
+  coresWhileWaiting: 3.94,
+  waitMsByReason: { ahead: 40_000, 'no-room': 95_000 },
+  runs: { count: 12, medianMs: 610_000, medianLongestStepMs: 310_000 },
   byLabel: [
     {
       repo: 'o/r',
@@ -529,6 +708,10 @@ describe('formatReport', () => {
         'forced 1',
         'abandoned 2',
         'machine cores median 5.2, p95 11.8, over 80% in 3% of samples',
+        'cores in use while work waits, median 3.9 of 15',
+        'runs 12, median 610 s, longest step 310 s',
+        'waited no-room 95 s',
+        'waited ahead 40 s',
         'braked swap 95 s',
         'braked kernel-cpu 12 s',
         'by label',
@@ -557,10 +740,13 @@ describe('formatReport', () => {
       medianSlowdown: null,
       brakedMs: {},
       busyCores: null,
+      coresWhileWaiting: null,
+      waitMsByReason: {},
+      runs: null,
       byLabel: []
     });
     const lines = text.split('\n');
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(13);
     expect(lines).toContain('machine cores n/a');
     expect(lines).toContain('units 340 (n/a per busy hour)');
     expect(lines).toContain('test files 5120 (n/a per busy hour)');
