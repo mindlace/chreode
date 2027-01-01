@@ -17,6 +17,8 @@ export interface RunningUnit {
   exclusive: boolean;
   estimate: UnitEstimate | null;
   tree: TreeSample | null;
+  /** The memory it had reached when it was stopped to free some; absent if it never was. */
+  minBytes?: number;
   /** The cores it used between its last two samples; null until measured. */
   liveCores?: number | null;
   /** The worktree its request named; absent when it named none. */
@@ -36,6 +38,8 @@ export interface WaitingUnit {
   /** When the policy first held it back for memory; null until then, absent in older logs. */
   noRoomSince?: number | null;
   estimate: UnitEstimate | null;
+  /** The memory it had reached when it was stopped to free some; absent if it never was. */
+  minBytes?: number;
 }
 
 export interface PolicyInput {

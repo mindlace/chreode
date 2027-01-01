@@ -20,8 +20,9 @@ export function coresOf(unit: RunningUnit): number {
   return unit.liveCores ?? unit.estimate?.peakCores ?? 1;
 }
 
+/** What a unit's history says it needs, and no less than it had reached when it was stopped. */
 export function expectedBytes(unit: WaitingUnit | RunningUnit, params: SharedParams): number {
-  return unit.estimate?.peakBytes ?? params.unknownBytes;
+  return Math.max(unit.estimate?.peakBytes ?? params.unknownBytes, unit.minBytes ?? 0);
 }
 
 /** What a running unit is expected to need, or what it uses now when that is more. */

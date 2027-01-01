@@ -15,7 +15,15 @@ export interface StepResult {
 }
 
 export interface StepAttempt {
-  outcome: 'passed' | 'allowed-stderr' | 'failed' | 'failed-stderr' | 'timed-out' | 'interrupted';
+  /** `requeued`: stopped to free memory, so it says nothing about the step. */
+  outcome:
+    | 'passed'
+    | 'allowed-stderr'
+    | 'failed'
+    | 'failed-stderr'
+    | 'timed-out'
+    | 'interrupted'
+    | 'requeued';
   exitCode: number | null;
   durationMs: number;
 }
@@ -24,6 +32,8 @@ export interface StepAttempt {
 export interface AttemptOptions {
   /** Keep the output apart and print it whole when the step ends, since others may be running. */
   keepOutput: boolean;
+  /** Aborted when the step is to be stopped and run again. */
+  stop: AbortSignal;
 }
 
 export interface ScheduledRunDeps {

@@ -1,4 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PlannedStep } from '../signoff/plan.js';
 import { SchedulerCancelled, SchedulerWaitTimeout } from '../scheduler/contract/index.js';
@@ -11,7 +16,7 @@ import type {
 } from '../scheduler/contract/index.js';
 import type { FlakeEvent } from '../flakes/log.js';
 import { fakeSession, type FakeSessionOptions } from '../scheduler/contract/fakes.js';
-import { failureLine, runScheduledSteps, unitsFor } from './scheduled.js';
+import { failureLine, runScheduledSteps, stepRunner, unitsFor } from './scheduled.js';
 
 const step = (over: Partial<PlannedStep> = {}): PlannedStep => ({
   label: 'lint',
@@ -521,6 +526,8 @@ function sideBySide(
   const grants = new Map<string, () => void>();
   const ends = new Map<string, (a: StepAttempt | Error) => void>();
   const hears = new Map<string, (text: string | null) => void>();
+  const asks = new Map<string, () => void>();
+  const signalled: string[] = [];
   const deps: ScheduledRunDeps = {
     signals,
     openSession: async ({ label }, onWait) => {
@@ -538,6 +545,7 @@ function sideBySide(
                 id: label,
                 env: {},
                 started: () => {},
+                onRequeue: (fn) => void asks.set(label, fn),
                 release: async ({ state }) => {
                   events.push(`release ${label} ${state}`);
                   return { coRan: opts.coRan ?? false };
@@ -552,8 +560,9 @@ function sideBySide(
         }
       };
     },
-    runStep: (s, _env, _onSpawn, { keepOutput }) =>
+    runStep: (s, _env, _onSpawn, { keepOutput, stop }) =>
       new Promise((resolve, reject) => {
+        stop.addEventListener('abort', () => signalled.push(s.label));
         events.push(`run ${s.label}`);
         kept.push(keepOutput);
         ends.set(s.label, (a) => (a instanceof Error ? reject(a) : resolve(a)));
@@ -574,7 +583,9 @@ function sideBySide(
     waits,
     results,
     kept,
+    signalled,
     signals,
+    askToStop: (label: string) => asks.get(label)!(),
     done: runScheduledSteps(steps, deps),
     settled,
     started: () => events.filter((e) => e.startsWith('run ')).map((e) => e.slice(4)),
@@ -749,6 +760,121 @@ describe('a run with a scheduler', () => {
       '[chreode] a: waiting for cores',
       '[chreode] b: waiting for memory'
     ]);
+  });
+});
+
+describe('a step stopped to free memory', () => {
+  const REQUEUED = attempt({ outcome: 'requeued', exitCode: null });
+  const LINE = (label: string) => `[chreode] ${label}: stopped to free memory; it will run again`;
+
+  it('asks again in the same session, and counts as one step with one result', async () => {
+    const clock = { t: T0 };
+    const r = sideBySide([A, B], { held: true }, { now: () => clock.t });
+    await r.settled();
+    clock.t += 10;
+    await r.grant('a');
+    await r.grant('b');
+    r.askToStop('b');
+    expect(r.signalled).toEqual(['b']);
+    const before = r.events.length;
+    await r.end('b', REQUEUED);
+    expect(r.events.slice(before)).toEqual(['release b requeued', 'want b']);
+    expect(r.logs).toEqual([LINE('b')]);
+    expect(r.results).toEqual([]);
+    r.hear('b', 'waiting for memory');
+    await r.end('a');
+    expect(r.waits).toEqual(['waiting for memory']);
+    clock.t += 5;
+    await r.grant('b');
+    await r.end('b');
+    expect((await r.done)[1]).toEqual({
+      label: 'b',
+      outcome: 'passed',
+      exitCode: 0,
+      durationMs: 5,
+      waitMs: 15,
+      rerun: null
+    });
+    expect(r.results).toEqual(['a passed', 'b passed']);
+    expect(r.events.filter((e) => e.endsWith(' b'))).toEqual([
+      'open b',
+      'want b',
+      'run b',
+      'want b',
+      'run b',
+      'close b'
+    ]);
+  });
+
+  it('a stopped rerun asks for the rerun again, and is no second failure', async () => {
+    const r = sideBySide([A], { coRan: true });
+    await r.settled();
+    await r.end('a', FAIL);
+    await r.end('a', REQUEUED);
+    await r.end('a');
+    expect((await r.done).map((s) => s.outcome)).toEqual(['passed-on-rerun']);
+    expect(r.events.filter((e) => e.startsWith('want'))).toEqual([
+      'want a',
+      'want a again',
+      'want a again'
+    ]);
+    expect(r.logs.filter((l) => l === LINE('a'))).toHaveLength(1);
+  });
+
+  it('is interrupted, not asked for again, when the run is being interrupted', async () => {
+    const r = sideBySide([A]);
+    await r.settled();
+    r.signals.emit('SIGINT');
+    await r.end('a', REQUEUED);
+    expect((await r.done).map((s) => s.outcome)).toEqual(['interrupted']);
+    expect(r.events).toEqual(['open a', 'want a', 'run a', 'release a interrupted', 'close a']);
+    expect(r.logs).toEqual([]);
+  });
+
+  it('has its whole process group gone before the grant is released', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chreode-requeue-'));
+    const pipe = join(dir, 'pipe');
+    execFileSync('mkfifo', [pipe]);
+    // The child ignores SIGTERM and says so; the second time the step just ends.
+    const command =
+      `cd ${dir}; [ -e again ] && exit 0; touch again; ` +
+      `(trap '' TERM; sh -c 'echo $$ > pipe; exec sleep 60') & wait`;
+    const pids: number[] = [];
+    const alive: boolean[] = [];
+    const states: string[] = [];
+    const exists = (pid: number) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    const r = rig([], { mode: 'scheduled' });
+    const acquire = r.session.acquire.bind(r.session);
+    r.session.acquire = async (...args) => {
+      const grant = await acquire(...args);
+      return {
+        ...grant,
+        started: (pid) => void pids.push(pid),
+        onRequeue: (ask) => {
+          if (states.length > 0) return;
+          void readFile(pipe, 'utf8').then((child) => {
+            pids.push(Number(child));
+            ask();
+          });
+        },
+        release: (outcome) => {
+          if (states.length === 0) alive.push(exists(-pids[0]!), exists(pids[1]!));
+          states.push(outcome.state);
+          return grant.release(outcome);
+        }
+      };
+    };
+    r.deps.runStep = stepRunner({ allowStderr: false, allowlist: [], env: process.env });
+    const out = await runScheduledSteps([step({ label: 'a', command, timeoutMs: 30_000 })], r.deps);
+    expect(alive).toEqual([false, false]);
+    expect(states).toEqual(['requeued', 'passed']);
+    expect(out.map((s) => s.outcome)).toEqual(['passed']);
   });
 });
 

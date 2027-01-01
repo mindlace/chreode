@@ -23,6 +23,9 @@ export interface RequestSpec {
   units: UnitSpec[];
   /** The root of the worktree it was asked from, which shares the machine; absent from an older client. */
   worktree?: string;
+  /** Its units are steps of a signoff or check, which may be stopped and run again when memory
+   *  runs out; absent for any other command and from an older client. */
+  mayRequeue?: boolean;
 }
 
 const SCHEME_AND_AUTHORITY = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;

@@ -107,6 +107,18 @@ describe('throughput', () => {
     });
   });
 
+  it('expects a stopped step to need at least what it had reached', () => {
+    const decide = (over: Partial<PolicyInput>) => throughput.decide(input(over)).admit;
+    expect(
+      decide({ running: [running('r')], waiting: [waiting('w', { minBytes: 60 * GB })] })
+    ).toBe(null);
+    expect(
+      decide({ running: [running('r', { minBytes: 60 * GB })], waiting: [waiting('w')] })
+    ).toBe(null);
+    const small = { minBytes: 1, estimate: est(59) };
+    expect(decide({ running: [running('r')], waiting: [waiting('w', small)] })).toBe('w');
+  });
+
   describe('the promises', () => {
     it('an empty machine never waits', () => {
       const d = decide({

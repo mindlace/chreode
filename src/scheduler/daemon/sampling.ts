@@ -2,6 +2,7 @@ import { HOLDER_CHECK_MS, type MachineSample, type TreeSample } from '../contrac
 import { SAMPLE_GAP_MS, thrashSignals } from '../policy/brakes.js';
 import { resolveParams } from '../policy/params.js';
 import { endGrant } from './grants.js';
+import { stopNewest } from './requeue.js';
 import type { CoreCtx } from './state.js';
 
 /** Every fifth tick with a grant held asks the probe for footprint, which can take seconds. */
@@ -39,10 +40,15 @@ function applyMachine(ctx: CoreCtx, sample: MachineSample): void {
   state.previousSample = previous;
   state.sample = sample;
   const unbroken = previous !== null && sample.at - previous.at <= SAMPLE_GAP_MS;
-  if (!unbroken) state.thrashingSince = null;
+  if (!unbroken) {
+    state.thrashingSince = null;
+    state.criticalSince = null;
+  }
   const thrashing = thrashSignals(sample, previous, resolveParams(deps.params)).length > 0;
   if (!thrashing || state.grants.size === 0) state.thrashingSince = null;
   else state.thrashingSince ??= sample.at;
+  if (sample.pressureLevel !== 4 || state.grants.size === 0) state.criticalSince = null;
+  else state.criticalSince ??= sample.at;
 }
 
 function endExited(ctx: CoreCtx): void {
@@ -77,6 +83,11 @@ async function tick(ctx: CoreCtx): Promise<void> {
     if (!state.stopped) endExited(ctx);
   } catch (err) {
     ctx.report('holder check failed', err);
+  }
+  try {
+    if (!state.stopped) stopNewest(ctx);
+  } catch (err) {
+    ctx.report('requeue failed', err);
   }
   try {
     ctx.afterChange();

@@ -41,7 +41,8 @@ const OUTCOMES: readonly string[] = [
   'timed-out',
   'interrupted',
   'abandoned',
-  'exited'
+  'exited',
+  'requeued'
 ];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -76,6 +77,7 @@ function isRequest(v: unknown): v is RequestSpec {
     ORIGINS.includes(v['origin']) &&
     (v['jobId'] === null || typeof v['jobId'] === 'string') &&
     (v['worktree'] === undefined || typeof v['worktree'] === 'string') &&
+    (v['mayRequeue'] === undefined || typeof v['mayRequeue'] === 'boolean') &&
     Array.isArray(v['units']) &&
     v['units'].length > 0 &&
     v['units'].every(isUnit)
@@ -146,6 +148,7 @@ export function createCore(deps: CoreDeps): Core {
     sample: null,
     previousSample: null,
     thrashingSince: null,
+    criticalSince: null,
     braked: [],
     lastAdmissionAt: null,
     idleSince: deps.now(),
@@ -376,6 +379,7 @@ export function createCore(deps: CoreDeps): Core {
           enqueuedAt: deps.now(),
           want: null,
           grantId: null,
+          requeued: new Map(),
           lastUnitReleased: false
         });
         changed();

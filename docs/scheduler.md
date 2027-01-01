@@ -2,7 +2,7 @@
 
 ## What it does
 
-chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It never kills or slows work that is running. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
+chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It leaves running work alone, except that it may stop a signoff or check step and run it again [when memory runs out](#when-memory-runs-out). What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
 **An empty machine never waits.** When chreode is running nothing, the first unit in the queue starts at once, whatever the machine shows.
 
@@ -12,9 +12,27 @@ chreode runs a scheduler for the whole machine. Every chreode repo, worktree and
 
 **When memory thrashes**, nothing new starts beside running work. That is when, for ten seconds without a break, macOS reports critical memory pressure, or reports a warning while pages are read back from swap faster than 8 MB a second. The first calm sample ends it. Swap in use, pages written to swap, kernel CPU and the load average play no part. Where memory pressure is not measured, as on Linux, this never holds a unit back.
 
+**When memory stays critical** for ten seconds, a running step is stopped and run again: see [below](#when-memory-runs-out).
+
 **How much memory a unit needs.** A command that has run before is taken to need the most any of its last ten runs used. A command line not seen before is sized from every run under its label, at the 90th percentile, so that one huge run does not make each new focused test look huge.
 
 **Passing a blocked unit.** When memory does not fit a unit, others that fit may start before it, for five minutes (`passLimitMs`). After that nothing else starts until it does, so the running units end and make room. One unit at a time can claim the machine this way, the one held longest. A unit that needs more than the whole memory budget counts as all of it, so it runs by itself.
+
+## When memory runs out
+
+Holding new work back does not help when the work already running grows too large. When macOS reports critical memory pressure for ten seconds without a break, chreode stops the newest running step of a `signoff` or `check`, and the run that owns it asks for that step again:
+
+```text
+[chreode] <label>: stopped to free memory; it will run again
+```
+
+- Only the steps of a `signoff` or `check` are stopped, since those are already safe to repeat. `chreode run`, `afterMerge`, a test runner started directly, a step of an older chreode and programs chreode did not start are never stopped.
+- At least one other unit is always left running, and an attempt at a step is stopped at most once.
+- The step's process group gets SIGTERM, then SIGKILL after three seconds, and its turn is given up once the group is gone. The next step is stopped no sooner than ten seconds after this one was asked to stop.
+- The step waits like any other, and is then expected to need at least the memory it had reached.
+- Being stopped is not a failure or a flake. Output kept for the stopped attempt is dropped, no pass is recorded for it, and its duration is left out of the history. A step that had already ended when it was asked to stop keeps its result.
+
+Where memory pressure is not measured, as on Linux, and in a run without the scheduler, nothing is stopped.
 
 ## Commands
 
@@ -251,7 +269,7 @@ npx chreode scheduler report --since 7d
 npx chreode scheduler replay --policy throughput --params ./candidate.json --since 7d
 ```
 
-`scheduler report` prints, for the period (default 7 days), units and test files completed per busy hour, median wait, median slowdown of co-run units against their solo duration, reruns and how many passed, forced admissions, and time spent braked by each signal. It also prints the cores the whole machine used (median, 95th percentile, and the share of samples above 80% of its cores) and, for each label, the median of the cores its runs stayed within for nine tenths of their samples:
+`scheduler report` prints, for the period (default 7 days), units and test files completed per busy hour, median wait, median slowdown of co-run units against their solo duration, reruns and how many passed, forced admissions, steps stopped to free memory (`requeued 3 of 410 steps`), and time spent braked by each signal. It also prints the cores the whole machine used (median, 95th percentile, and the share of samples above 80% of its cores) and, for each label, the median of the cores its runs stayed within for nine tenths of their samples:
 
 ```text
 machine cores median 5.2, p95 11.8, over 80% in 3% of samples
@@ -270,7 +288,7 @@ waited ahead 400 s
 ```
 
 - **Cores in use while work waits** is the median, over the samples taken while any unit waited, of the running units' cores added together. A sample in which a running unit has no measure yet is left out.
-- **Runs** are the `signoff` and `check` jobs in which two steps or more ran: how many, the median time from a job's first request to its last release, and the median of each job's longest step. A rerun belongs to the same run, and the longest step is the longest single attempt. A job with a step that the log does not show ending is left out.
+- **Runs** are the `signoff` and `check` jobs in which two steps or more ran: how many, the median time from a job's first request to its last release, and the median of each job's longest step. A rerun belongs to the same run, and the longest step is the longest single attempt, not counting one stopped to free memory. A job with a step that the log does not show ending is left out.
 - **Waited** adds up the time units waited, by the reason each was given, so two units waiting ten seconds count twenty. The log gains a decision only when the admitted unit, the brakes or the set of waiting units change, so a unit's reason is taken to hold until the next decision. The time a scheduler was not running does not count, nor does a unit held back by an exclusive unit before the policy is asked: no decision names it.
 
 `scheduler replay` runs the named policy over every recorded decision and prints how often it would have decided differently. It does not predict outcomes. Without `--params` it uses the machine's own `policy.json`.
@@ -290,7 +308,7 @@ Everything is under `~/.chreode/scheduler`, or, for test isolation only, the dir
 
 The leadership lock is `$TMPDIR/chreode-signoff.lock`, or `leader.lock` in the scheduler directory when `CHREODE_SCHEDULER_DIR` is set.
 
-Only the scheduler writes the log, one file per UTC day. While any unit is running or waiting, the log gains a sample record every two seconds (the first after half a second), with an entry for each running unit's process tree; an idle machine adds nothing. It also gains a record for each request, grant, release and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest record. chreode never deletes or rewrites a log file. The scheduler's estimates read the last 30 days, so you may delete older day files without changing how work is scheduled; `scheduler report` and `scheduler replay` can then look back only as far as the days that remain. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
+Only the scheduler writes the log, one file per UTC day. While any unit is running or waiting, the log gains a sample record every two seconds (the first after half a second), with an entry for each running unit's process tree; an idle machine adds nothing. It also gains a record for each request, grant, release, step asked to stop and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest record. chreode never deletes or rewrites a log file. The scheduler's estimates read the last 30 days, so you may delete older day files without changing how work is scheduled; `scheduler report` and `scheduler replay` can then look back only as far as the days that remain. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
 
 ## When it goes wrong
 

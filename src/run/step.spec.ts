@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -67,6 +68,48 @@ describe('runWithTimeout', () => {
     const grandchild = Number(readFileSync(pidFile, 'utf8'));
     await new Promise((res) => setTimeout(res, 200));
     expect(() => process.kill(grandchild, 0)).toThrow();
+  });
+
+  it('a step that had ended when it is asked to stop keeps its result', async () => {
+    const stop = new AbortController();
+    const r = await runWithTimeout('exit 3', 10_000, {
+      signals: new EventEmitter(),
+      stop: stop.signal,
+      onSpawn: (pid) => {
+        // Blocks until the child has exited, which Node cannot have heard of yet.
+        const state = () => execFileSync('ps', ['-o', 'stat=', '-p', String(pid)]).toString();
+        while (!state().startsWith('Z'));
+        stop.abort();
+      }
+    });
+    expect(r).toMatchObject({ code: 3, stopped: false });
+  });
+
+  it('an interrupt while a step is being stopped makes it interrupted', async () => {
+    const signals = new EventEmitter();
+    const stop = new AbortController();
+    const pipe = join(mkdtempSync(join(tmpdir(), 'chreode-step-')), 'pipe');
+    execFileSync('mkfifo', [pipe]);
+    const pending = runStepAttempt(
+      step({
+        command: `trap 'echo stopping > ${pipe}; read x < ${pipe}' TERM; echo up > ${pipe}; sleep 60 & wait`
+      }),
+      {
+        allowStderr: false,
+        allowlist: [],
+        ...quiet,
+        stop: stop.signal,
+        runImpl: (cmd, ms, o) => runWithTimeout(cmd, ms, { ...o, signals })
+      },
+      {},
+      () => {}
+    );
+    await readFile(pipe);
+    stop.abort();
+    await readFile(pipe);
+    signals.emit('SIGINT');
+    signals.emit('SIGINT');
+    expect((await pending).outcome).toBe('interrupted');
   });
 
   it('forwards SIGINT to the step group and stops listening afterwards', async () => {
@@ -314,6 +357,18 @@ describe('runStepAttempt with its output kept apart', () => {
       step({ policeStderr: true, command: 'echo out; echo bad >&2' })
     ]);
     expect(printed).toMatch(/: failed in 0s\nout\n\n\[chreode\] FAILED at: test: [^]*\nbad\n$/);
+  });
+
+  it('prints nothing of a step stopped to run again, and deletes its file', async () => {
+    const { attempts, printed, files } = await run([step({ policeStderr: true })], {
+      runImpl: async (_cmd, _ms, o) => {
+        writeSync(o.outputFd!, 'half');
+        return result({ code: null, stopped: true, stderr: 'bad' });
+      }
+    });
+    expect(attempts[0]!.outcome).toBe('requeued');
+    expect(printed).toBe(`[chreode] test: started: true (output: ${files[0]})\n`);
+    expect(existsSync(files[0]!)).toBe(false);
   });
 
   it('prints what an interrupted step wrote', async () => {

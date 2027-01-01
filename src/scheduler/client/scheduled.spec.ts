@@ -64,6 +64,47 @@ describe('message lines', () => {
 });
 
 describe('scheduled session', () => {
+  it('tells the scheduler, on every connection, that its units may be stopped', async () => {
+    const sched = fakeScheduler();
+    const session = await openSession(
+      { ...request, mayRequeue: true },
+      testDeps(sched, manualClock())
+    );
+    expect(sched.last().received.at(-1)).toMatchObject({ request: { mayRequeue: true } });
+    sched.last().drop();
+    void session.acquire(0).catch(() => {});
+    await flush();
+    expect(sched.connections).toHaveLength(2);
+    expect(sched.last().received.find((m) => m.type === 'enqueue')).toMatchObject({
+      request: { mayRequeue: true }
+    });
+    await session.close();
+  });
+
+  it('hears that its grant is to be stopped, also when the word came first', async () => {
+    const { conn, grant } = await granted();
+    let asked = 0;
+    conn.send({ type: 'requeue', grantId: 'other' });
+    grant.onRequeue(() => (asked += 1));
+    expect(asked).toBe(0);
+    conn.send({ type: 'requeue', grantId: 'g1' });
+    expect(asked).toBe(1);
+    grant.onRequeue(() => (asked += 1));
+    expect(asked).toBe(2);
+  });
+
+  it('asks for the same unit again once the stopped one is released', async () => {
+    const { session, conn, grant } = await granted({}, 1);
+    const releasing = grant.release({ state: 'requeued', exitCode: null, durationMs: 1 });
+    conn.send({ type: 'released', grantId: 'g1', coRan: true });
+    await releasing;
+    const again = session.acquire(1);
+    await flush();
+    expect(conn.received.at(-1)).toMatchObject({ type: 'want', requestId: 'r1', unitIndex: 1 });
+    conn.send(grantFor(1, { grantId: 'g2' }));
+    expect((await again).id).toBe('g2');
+  });
+
   it('sends want and resolves on the matching grant', async () => {
     const { session, conn } = await open();
     const acquiring = session.acquire(0);

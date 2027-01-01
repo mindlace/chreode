@@ -255,6 +255,26 @@ describe('buildReport', () => {
     });
   });
 
+  it('counts a stopped step once, whichever attempt was stopped, and the steps it is one of', () => {
+    const step = (at: number, id: string, requestId: string, attempt = 1): LogRecord => ({
+      ...grant(at, id, key(), { attempt }),
+      requestId,
+      origin: 'check'
+    });
+    const r = buildReport([
+      step(0, 'a', 'r1'),
+      release(1, 'a', { state: 'requeued' }),
+      step(2, 'b', 'r1'),
+      release(3, 'b', { state: 'failed' }),
+      step(4, 'c', 'r2', 2),
+      release(5, 'c', { state: 'requeued' }),
+      step(6, 'd', 'r2', 2),
+      release(7, 'd'),
+      ...pair(8, 'e', 1)
+    ]);
+    expect(r).toMatchObject({ requeued: 2, steps: 2, units: 3, reruns: 1, rerunsPassed: 1 });
+  });
+
   it('reruns counts attempt 2 grants and those that passed', () => {
     const r = buildReport([
       grant(0, 'a', key(), { attempt: 2 }),
@@ -635,6 +655,8 @@ describe('buildReport', () => {
       rerunsPassed: 0,
       forced: 0,
       abandoned: 0,
+      requeued: 0,
+      steps: 0,
       brakedMs: {},
       busyCores: null,
       cores: null,
@@ -668,6 +690,8 @@ const SAMPLE: Report = {
   rerunsPassed: 4,
   forced: 1,
   abandoned: 2,
+  requeued: 3,
+  steps: 410,
   brakedMs: { swap: 95_000, 'kernel-cpu': 12_000 },
   busyCores: { median: 5.24, p95: 11.75, overShare: 0.034 },
   cores: 15,
@@ -707,6 +731,7 @@ describe('formatReport', () => {
         'reruns 6 (4 passed)',
         'forced 1',
         'abandoned 2',
+        'requeued 3 of 410 steps',
         'machine cores median 5.2, p95 11.8, over 80% in 3% of samples',
         'cores in use while work waits, median 3.9 of 15',
         'runs 12, median 610 s, longest step 310 s',
@@ -746,7 +771,7 @@ describe('formatReport', () => {
       byLabel: []
     });
     const lines = text.split('\n');
-    expect(lines).toHaveLength(13);
+    expect(lines).toHaveLength(14);
     expect(lines).toContain('machine cores n/a');
     expect(lines).toContain('units 340 (n/a per busy hour)');
     expect(lines).toContain('test files 5120 (n/a per busy hour)');

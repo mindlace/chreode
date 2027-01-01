@@ -56,7 +56,10 @@ export function endGrant(
 
   state.grants.delete(grant.grantId);
   grant.request.grantId = null;
-  if (grant.unitIndex === grant.request.spec.units.length - 1) {
+  if (outcome.state === 'requeued') {
+    const reached = grant.peakFootprintBytes ?? grant.peakRssBytes;
+    grant.request.requeued.set(grant.unitIndex, reached);
+  } else if (grant.unitIndex === grant.request.spec.units.length - 1) {
     grant.request.lastUnitReleased = true;
   }
   return { coRan };
@@ -111,6 +114,7 @@ export function makeGrant(ctx: CoreCtx, request: RequestEntry, cores?: number): 
     cpuMs: null,
     coreRates: [],
     liveCores: null,
+    stopping: false,
     overlapped: new Map(),
     record
   };

@@ -16,6 +16,10 @@ export interface Report {
   rerunsPassed: number;
   forced: number;
   abandoned: number;
+  /** Steps stopped to free memory and run again. */
+  requeued: number;
+  /** Attempts at signoff and check steps; one that was stopped and run again is one. */
+  steps: number;
   brakedMs: Record<string, number>;
   /** Whole-machine busy cores over every sample that measured them; null with none. */
   busyCores: { median: number; p95: number; overShare: number | null } | null;
@@ -178,6 +182,8 @@ function summariseRuns(all: readonly LogRecord[]): Report['runs'] {
       run.held--;
       run.to = r.at;
       run.steps.add(step);
+      // A stopped step's time says nothing about how long the step takes.
+      if (r.outcome?.state === 'requeued') continue;
       run.longestMs = Math.max(run.longestMs, r.outcome?.durationMs ?? 0);
     }
   }
@@ -211,6 +217,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
   let rerunsPassed = 0;
   let forced = 0;
   let abandoned = 0;
+  let requeued = 0;
+  const steps = new Set<string>();
   const busy: number[] = [];
   let busyOver = 0;
   // The machine's cores, as the latest record that names them does; null before the first one.
@@ -245,6 +253,9 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         open.set(r.grantId, r.at);
         waits.push(r.waitMs);
         if (r.attempt === 2) reruns++;
+        if (r.origin === 'signoff' || r.origin === 'check') {
+          steps.add(JSON.stringify([r.requestId, r.unitIndex, r.attempt]));
+        }
         break;
       case 'release': {
         const g = grants.get(r.grantId);
@@ -257,6 +268,11 @@ export function buildReport(records: Iterable<LogRecord>): Report {
         }
         if (g.attempt === 2 && r.outcome.state === 'passed') rerunsPassed++;
         if (r.outcome.state === 'abandoned') abandoned++;
+        if (r.outcome.state === 'requeued') {
+          requeued++;
+          // Its second grant counts the rerun.
+          if (g.attempt === 2) reruns--;
+        }
         if (isSample(r.outcome)) counted.push({ grant: g, release: r });
         if (r.outcome.state === 'passed' && r.coRan)
           slowdownCandidates.push({ grant: g, release: r });
@@ -350,6 +366,8 @@ export function buildReport(records: Iterable<LogRecord>): Report {
     rerunsPassed,
     forced,
     abandoned,
+    requeued,
+    steps: steps.size,
     brakedMs,
     // With no count named, every sample is still uncounted.
     busyCores: summariseBusy(busy, cores === null ? null : busyOver),
@@ -393,6 +411,7 @@ export function formatReport(report: Report): string {
     `reruns ${report.reruns} (${report.rerunsPassed} passed)`,
     `forced ${report.forced}`,
     `abandoned ${report.abandoned}`,
+    `requeued ${report.requeued} of ${report.steps} steps`,
     busyLine(report.busyCores),
     inUseLine(report.coresWhileWaiting, report.cores),
     runsLine(report.runs)

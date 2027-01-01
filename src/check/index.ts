@@ -179,7 +179,7 @@ export async function runCheck(
     results = await d.runScheduledSteps(plan.steps, {
       openSession: (step, onWait) =>
         d.openSession(
-          { origin: 'check', units: d.unitsFor([step], repo, d.cwd()) },
+          { origin: 'check', units: d.unitsFor([step], repo, d.cwd()), mayRequeue: true },
           { ...sessionDeps, onWait, quietWaits: true, maxWaitMs: STEP_MAX_WAIT_MS }
         ),
       onWait: ctx?.onWait,

@@ -27,7 +27,7 @@ export interface Established {
  * stops it at once; it then rejects and has enqueued nothing.
  */
 export async function establish(
-  request: Pick<RequestSpec, 'origin' | 'units'>,
+  request: Pick<RequestSpec, 'origin' | 'units' | 'mayRequeue'>,
   deps: ClientDeps,
   deadline: number,
   stopped?: () => boolean,
@@ -52,7 +52,8 @@ export async function establish(
     jobId: job === undefined || job === '' ? null : job,
     // A scheduler from before 1.0 refuses a unit without `holds`, and every later one ignores it.
     units: request.units.map((unit) => ({ ...unit, holds: [] })),
-    ...(cwd === undefined ? {} : { worktree: worktreeRoot(cwd) })
+    ...(cwd === undefined ? {} : { worktree: worktreeRoot(cwd) }),
+    ...(request.mayRequeue === undefined ? {} : { mayRequeue: request.mayRequeue })
   };
   connected.channel.send({ type: 'enqueue', request: spec });
   return { connected, request: spec };
@@ -139,6 +140,8 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
   let want: PendingWant | null = null;
   let serial: Session | null = null;
   const releases = new Map<string, PendingRelease>();
+  /** How to tell each grant not yet released that it is to be stopped. */
+  const requeues = new Map<string, () => void>();
   let lastUnitReleased = false;
   let closed = false;
   let lastLine: string | null = null;
@@ -265,6 +268,9 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
         taken.resolve(grantOf(message, from));
         return;
       }
+      case 'requeue':
+        requeues.get(message.grantId)?.();
+        return;
       case 'released': {
         const pending = releases.get(message.grantId);
         if (pending === undefined || pending.link !== from) return;
@@ -297,6 +303,12 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
   function grantOf(message: GrantMessage, from: Link): Grant {
     const { grantId, unitIndex } = message;
     let released = false;
+    let asked = false;
+    let onAsked: () => void = () => {};
+    requeues.set(grantId, () => {
+      asked = true;
+      onAsked();
+    });
     return {
       id: grantId,
       env: {
@@ -308,12 +320,17 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
         if (closed || !from.open) return;
         transmit(from, { type: 'started', grantId, rootPid, pgid });
       },
+      onRequeue(fn) {
+        onAsked = fn;
+        if (asked) fn();
+      },
       release(outcome) {
         from.held.delete(grantId);
+        requeues.delete(grantId);
         // A second release of the same grant has nothing left to answer.
         if (released || closed || !from.open) return Promise.resolve({ coRan: false });
         released = true;
-        if (unitIndex === lastIndex) lastUnitReleased = true;
+        if (unitIndex === lastIndex && outcome.state !== 'requeued') lastUnitReleased = true;
         const answered = new Promise<boolean>((answer) => {
           releases.set(grantId, { link: from, unitIndex, answer });
         });

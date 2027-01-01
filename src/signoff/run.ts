@@ -54,7 +54,7 @@ export interface SignoffDeps {
   /** Runs afterMerge under its grant. */
   runShell: typeof runShell;
   openSession: (
-    request: Pick<RequestSpec, 'origin' | 'units'>,
+    request: Pick<RequestSpec, 'origin' | 'units' | 'mayRequeue'>,
     over?: Partial<ClientDeps>
   ) => Promise<Session>;
   runStep: ScheduledRunDeps['runStep'];
@@ -307,7 +307,7 @@ export async function runSignoffReport(
       results = await runScheduledSteps(plan.steps, {
         openSession: (step, onWait) =>
           d.openSession(
-            { origin: 'signoff', units: unitsFor([step], repo, d.cwd()) },
+            { origin: 'signoff', units: unitsFor([step], repo, d.cwd()), mayRequeue: true },
             { onWait, quietWaits: true, maxWaitMs: STEP_MAX_WAIT_MS }
           ),
         onWait: ctx?.onWait,

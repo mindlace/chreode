@@ -9,7 +9,7 @@ import { aborted } from './timing.js';
 const IDLE_RELEASE = (): Promise<{ coRan: boolean }> => Promise.resolve({ coRan: false });
 
 function grantFor(id: string, env: Record<string, string>): Grant {
-  return { id, env, started: () => {}, release: IDLE_RELEASE };
+  return { id, env, started: () => {}, onRequeue: () => {}, release: IDLE_RELEASE };
 }
 
 function cancelIfAborted(deps: ClientDeps): void {

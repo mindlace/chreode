@@ -196,9 +196,10 @@ describe('createHistory', () => {
     expect(h.estimate(KEY)?.peakCores).toBe(3.5);
   });
 
-  it('ignores abandoned and interrupted releases', () => {
+  it('ignores abandoned, interrupted and requeued releases', () => {
     const h = createHistory();
     run(h, KEY, { state: 'abandoned' });
+    run(h, KEY, { state: 'requeued' });
     run(h, KEY, { state: 'interrupted' });
     expect(h.estimate(KEY)).toBeNull();
   });
