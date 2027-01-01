@@ -7,8 +7,9 @@ import {
   type UnitEstimate,
   type WaitReason
 } from '../contract/index.js';
+import { fitFifo } from '../policy/fit-fifo.js';
 import { FIRST_TICK_MS } from './sampling.js';
-import { harness } from './testing.js';
+import { harness, type TestClient } from './testing.js';
 
 type Queued = Extract<SchedulerMessage, { type: 'queued' }>;
 
@@ -22,6 +23,15 @@ function statusOf(c: { sent: SchedulerMessage[]; send(m: unknown): void }) {
   if (m?.type !== 'status') throw new Error(`expected status, got ${JSON.stringify(m)}`);
   return m.status;
 }
+
+const needing = (peakBytes: number): UnitEstimate => ({
+  samples: 3,
+  peakBytes,
+  durationMs: 60_000,
+  soloDurationMs: null,
+  cpuCores: null,
+  peakCores: 1
+});
 
 const ceiling: WaitReason = { kind: 'ceiling', running: 0, max: 1 };
 
@@ -407,7 +417,6 @@ describe('admission step', () => {
       running: [],
       waiting: [expect.objectContaining({ id: 'r1:0:1', wantedAt: 1_000_000 })],
       lastAdmissionAt: null,
-      outsideCores: null,
       params: {}
     });
     await h.advance(5000);
@@ -484,137 +493,65 @@ describe('admission step', () => {
     expect(h.records('forced')).toEqual([]);
   });
 
-  it('forces nothing while the policy waits on purpose, and starts the stall clock after', async () => {
-    let deliberate = true;
-    const h = harness({
-      policy: fakePolicy(() => ({
-        admit: null,
-        recheckInMs: 1000,
-        ...(deliberate ? { deliberate } : {})
-      }))
-    });
-    const a = h.client();
-    a.hello();
-    a.want(a.enqueue(), 0);
-    await h.advance(STALL_MS * 3);
-    expect(h.records('forced')).toEqual([]);
-    expect(a.grants()).toEqual([]);
-    deliberate = false;
-    // The first step that is not deliberate starts the clock, at most a recheck from now.
-    await h.advance(STALL_MS - 1);
-    expect(h.records('forced')).toEqual([]);
-    await h.advance(1001);
-    expect(h.records('forced')).toHaveLength(1);
-    expect(a.grants()).toHaveLength(1);
-  });
-
-  it('counts the time the first in the queue waits on purpose, and no other time', async () => {
-    let deliberate = true;
-    let last: PolicyInput | null = null;
-    const h = harness({
-      policy: fakePolicy((i) => {
-        if (i.waiting.length > 0) last = i;
-        return { admit: null, recheckInMs: 100, ...(deliberate ? { deliberate } : {}) };
-      })
-    });
-    const waited = (): unknown => last?.waiting.map((w) => w.busyWaitedMs);
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const ra = a.enqueue();
-    a.want(ra, 0);
-    b.want(b.enqueue(), 0);
-    expect(waited()).toEqual([0, 0]);
-    await h.advance(1000);
-    expect(waited()).toEqual([1000, 0]);
-    deliberate = false;
-    await h.advance(100);
-    expect(waited()).toEqual([1100, 0]);
-    await h.advance(1000);
-    expect(waited()).toEqual([1100, 0]);
-    deliberate = true;
-    a.send({ type: 'cancel', requestId: ra });
-    await h.advance(300);
-    expect(waited()).toEqual([300]);
-  });
-
-  describe('the order of the queue', () => {
-    /** The older request A runs beside or before a wait of B; `ids` is the queue the policy saw. */
-    function twoRequests() {
-      let ids: string[] = [];
-      let open = true;
-      const h = harness({
-        policy: fakePolicy((i) => {
-          ids = i.waiting.map((w) => w.id);
-          return { admit: open ? (i.waiting[0]?.id ?? null) : null, recheckInMs: 100 };
-        })
-      });
-      const [a, b, c] = [h.client(), h.client(), h.client()];
-      for (const client of [a, b, c]) client.hello();
-      a.enqueue([{}, {}], { requestId: 'A' });
-      b.enqueue([{}, {}], { requestId: 'B' });
-      c.enqueue([{}, {}], { requestId: 'C' });
-      a.want('A', 0);
-      open = false;
-      const release = (grantId: string): void =>
-        a.send({
-          type: 'release',
-          grantId,
-          outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
-        });
-      return { h, a, b, c, release, ids: () => ids };
-    }
-
-    it('puts wants from before the machine emptied first, each group in arrival order', async () => {
-      const { h, a, b, c, release, ids } = twoRequests();
-      c.want('C', 0);
-      await h.advance(5);
-      b.want('B', 0);
-      await h.advance(5);
-      release('g1');
-      a.want('A', 1);
-      expect(ids()).toEqual(['B:0:1', 'C:0:1', 'A:1:1']);
-      await h.advance(300);
-      expect(ids()).toEqual(['B:0:1', 'C:0:1', 'A:1:1']);
-    });
-
-    it('counts a want made at the time of the release as made after it', async () => {
-      const { h, a, b, c, release, ids } = twoRequests();
-      c.want('C', 0);
-      await h.advance(5);
-      b.want('B', 0);
-      release('g1');
-      a.want('A', 1);
-      expect(ids()).toEqual(['C:0:1', 'A:1:1', 'B:0:1']);
-    });
-
-    it('is arrival order beside a running unit, whatever came before', async () => {
-      let ids: string[] = [];
-      const h = harness({
-        policy: fakePolicy((i) => {
-          ids = i.waiting.map((w) => w.id);
-          return { admit: i.running.length === 0 ? (i.waiting[0]?.id ?? null) : null };
-        })
-      });
-      const [a, b, c] = [h.client(), h.client(), h.client()];
-      for (const client of [a, b, c]) client.hello();
-      a.enqueue([{}, {}], { requestId: 'A' });
-      b.enqueue([{}], { requestId: 'B' });
-      c.enqueue([{}], { requestId: 'C' });
-      a.want('A', 0);
-      b.want('B', 0);
-      c.want('C', 0);
-      await h.advance(5);
-      a.send({
+  describe('with the fit-fifo policy', () => {
+    const release = (c: TestClient, grantId: string | undefined): void =>
+      c.send({
         type: 'release',
-        grantId: 'g1',
-        outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+        grantId,
+        outcome: { state: 'passed', exitCode: 0, durationMs: 1000 }
       });
-      expect(b.grants()).toHaveLength(1);
-      a.want('A', 1);
-      // C has waited since before the machine emptied, but B runs now.
-      expect(ids).toEqual(['A:1:1', 'C:0:1']);
+
+    it("grants an empty machine's first want at once, before any sample", () => {
+      const h = harness({ policy: fitFifo });
+      const a = h.client();
+      a.hello();
+      a.want(a.enqueue(), 0);
+      expect(a.grants().map((g) => g.cores)).toEqual([8]);
+      expect(h.records('sample')).toEqual([]);
+    });
+
+    it('starts all the waiting units that fit as soon as one makes room', async () => {
+      const big = { key: { repo: 'r', label: 'big', variant: '' } };
+      const small = { key: { repo: 'r', label: 'small', variant: '' } };
+      const h = harness({
+        policy: fitFifo,
+        estimates: { [keyOf(big.key)]: needing(10e9), [keyOf(small.key)]: needing(2e9) }
+      });
+      const clients = [big, small, small, small].map((unit) => {
+        const c = h.client();
+        c.hello();
+        c.want(c.enqueue([unit]), 0);
+        return c;
+      });
+      expect(h.records('grant')).toHaveLength(1);
+      release(clients[0] as TestClient, 'g1');
+      await h.advance(0);
+      expect(h.records('grant')).toHaveLength(4);
+    });
+
+    // Each unit needs most of the memory, so no two run together.
+    it('two requests take turns', () => {
+      const heavy = { key: { repo: 'r', label: 'heavy', variant: '' } };
+      const h = harness({ policy: fitFifo, estimates: { [keyOf(heavy.key)]: needing(9e9) } });
+      const a = h.client();
+      a.hello();
+      const b = h.client();
+      b.hello();
+      const ra = a.enqueue([heavy, heavy]);
+      const rb = b.enqueue([heavy, heavy]);
+      a.want(ra, 0);
+      b.want(rb, 0);
+      release(a, 'g1');
+      a.want(ra, 1);
+      release(b, 'g2');
+      b.want(rb, 1);
+      release(a, 'g3');
+      expect(h.records('grant').map((g) => [g.requestId, g.unitIndex])).toEqual([
+        [ra, 0],
+        [rb, 0],
+        [ra, 1],
+        [rb, 1]
+      ]);
     });
   });
 

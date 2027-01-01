@@ -11,7 +11,6 @@ import type {
   UnitSpec,
   WaitReason
 } from '../contract/index.js';
-import type { OutsideReading } from './cpu.js';
 import type { Connection, DaemonDeps } from './types.js';
 
 export type CoreDeps = Omit<DaemonDeps, 'loadHistory'>;
@@ -39,8 +38,6 @@ export interface RequestEntry {
   enqueuedAt: number;
   want: PendingWant | null;
   grantId: string | null;
-  busyWaitedMs: number; // time its units waited on purpose, up to busySince
-  busySince: number | null; // when the wait on purpose going on now was last counted
   lastUnitReleased: boolean; // a grant for the highest index has ended
 }
 
@@ -73,12 +70,6 @@ export interface LoggedDecision {
   ids: string[];
 }
 
-/** The last machine reading: the next one's CPU use covers the time since. */
-export interface MachineBaseline {
-  at: number; // when the probe answered
-  grantsEnded: number; // grants ended when the probe was asked
-}
-
 export interface CoreState {
   conns: Set<ConnState>;
   requests: RequestEntry[]; // arrival order
@@ -88,11 +79,6 @@ export interface CoreState {
   stopped: boolean;
   sample: MachineSample | null;
   previousSample: MachineSample | null;
-  outside: OutsideReading[]; // the newest few, oldest first; none from before the machine emptied
-  grantsEnded: number; // grants ended, for the life of the core
-  baseline: MachineBaseline;
-  emptiedAt: number | null; // when the last held grant last ended
-  emptied: boolean; // the last held grant ended, and the tick that follows is not set yet
   braked: string[];
   lastAdmissionAt: number | null;
   idleSince: number | null;
@@ -101,7 +87,7 @@ export interface CoreState {
   stallSince: number | null; // when the machine was first seen empty with a candidate waiting
   ticks: number; // ticks started with a grant held, for the life of the core
   ticking: Promise<void> | null; // the tick in flight
-  tickTimer: { cancel(): void; due: number } | null; // the timer for the next tick
+  tickTimer: { cancel(): void } | null; // the timer for the next tick
 }
 
 export interface CoreCtx {

@@ -1,20 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { ceilingOf, DEFAULTS, resolveParams } from './params.js';
+import { DEFAULTS, resolveParams } from './params.js';
 
 describe('fit-fifo params', () => {
-  it('holds exactly the eleven defaults', () => {
+  it('holds exactly the seven defaults', () => {
     expect(DEFAULTS).toEqual({
-      settleMs: 8000,
       memFraction: 0.6,
       unknownBytes: 6e9,
-      maxRunning: 0,
       brakePressureLevel: 2,
       brakeSwapOutPagesPerSec: 500,
       brakeKernelCpuCores: 1.5,
       brakeLoadPerCore: 1.5,
-      cpuFraction: 0.8,
-      unknownCores: 4,
-      busyWaitMs: 300_000,
       shortUnitMs: 30_000
     });
   });
@@ -25,14 +20,15 @@ describe('fit-fifo params', () => {
   });
 
   it('keeps a parameter set to 0', () => {
-    const p = resolveParams({ settleMs: 0, brakeSwapOutPagesPerSec: 0, busyWaitMs: 0 });
-    expect(p.settleMs).toBe(0);
-    expect(p.busyWaitMs).toBe(0);
+    const p = resolveParams({ shortUnitMs: 0, brakeSwapOutPagesPerSec: 0 });
+    expect(p.shortUnitMs).toBe(0);
     expect(p.brakeSwapOutPagesPerSec).toBe(0);
   });
 
   it('ignores names it does not know', () => {
-    expect(resolveParams({ somethingElse: 9 })).toEqual(DEFAULTS);
+    // maxRunning and settleMs were parameters once, so an old policy.json may name them.
+    const named = { somethingElse: 9, maxRunning: 2, settleMs: 0 };
+    expect(resolveParams(named)).toEqual(DEFAULTS);
   });
 
   describe('a value that is not a finite number', () => {
@@ -51,17 +47,16 @@ describe('fit-fifo params', () => {
         expect(resolveParams(asParams({ memFraction: value })).memFraction).toBe(
           DEFAULTS.memFraction
         );
-        expect(resolveParams(asParams({ maxRunning: value })).maxRunning).toBe(DEFAULTS.maxRunning);
         expect(resolveParams(asParams({ memFraction: value }))).toEqual(DEFAULTS);
       });
     }
 
     it('leaves a finite number beside it as given', () => {
-      expect(resolveParams(asParams({ memFraction: null, settleMs: 250 }))).toEqual({
+      expect(resolveParams(asParams({ memFraction: null, shortUnitMs: 250 }))).toEqual({
         ...DEFAULTS,
-        settleMs: 250
+        shortUnitMs: 250
       });
-      expect(resolveParams(asParams({ maxRunning: NaN, unknownBytes: 1e9 }))).toEqual({
+      expect(resolveParams(asParams({ shortUnitMs: NaN, unknownBytes: 1e9 }))).toEqual({
         ...DEFAULTS,
         unknownBytes: 1e9
       });
@@ -69,19 +64,8 @@ describe('fit-fifo params', () => {
   });
 
   it('uses a finite number as given, whatever its size or sign', () => {
-    const p = resolveParams({ maxRunning: -1, brakeSwapOutPagesPerSec: 1e12 });
-    expect(p.maxRunning).toBe(-1);
+    const p = resolveParams({ shortUnitMs: -1, brakeSwapOutPagesPerSec: 1e12 });
+    expect(p.shortUnitMs).toBe(-1);
     expect(p.brakeSwapOutPagesPerSec).toBe(1e12);
-  });
-
-  it('derives the ceiling from the cores when maxRunning is 0', () => {
-    expect(ceilingOf(DEFAULTS, 15)).toBe(5);
-    expect(ceilingOf(DEFAULTS, 8)).toBe(2);
-    expect(ceilingOf(DEFAULTS, 1)).toBe(2);
-  });
-
-  it('uses a set maxRunning as the ceiling', () => {
-    expect(ceilingOf({ ...DEFAULTS, maxRunning: 1 }, 15)).toBe(1);
-    expect(ceilingOf({ ...DEFAULTS, maxRunning: 9 }, 15)).toBe(9);
   });
 });

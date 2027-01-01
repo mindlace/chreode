@@ -27,10 +27,7 @@ export interface WaitingUnit {
   origin: Origin;
   enqueuedAt: number;
   wantedAt: number;
-  /**
-   * The time the units of its request have waited on purpose so far, this one included; see
-   * PolicyDecision.deliberate. Waiting behind other units does not count. Absent is an old log.
-   */
+  /** Only in logs from before 0.6: how long its request had waited on purpose for CPU. */
   busyWaitedMs?: number;
   estimate: UnitEstimate | null;
 }
@@ -43,13 +40,7 @@ export interface PolicyInput {
   running: RunningUnit[];
   waiting: WaitingUnit[];
   lastAdmissionAt: number | null;
-  /**
-   * Cores used by work outside the running units: the mean of the newest five readings of the last
-   * 20 s. A reading is 0 when the machine's CPU use is not measured. Null when there is no reading
-   * that new: before the first, and when none could be taken for 20 s. With no unit running, only
-   * readings since the last one ended count, and it is null too when the newest is over 5 s old.
-   * Absent is an old log.
-   */
+  /** Only in logs from before 0.6: cores used by work outside the running units. */
   outsideCores?: number | null;
   params: Record<string, number>;
 }
@@ -59,10 +50,7 @@ export interface PolicyDecision {
   braked: string[];
   reasons: Record<string, WaitReason>;
   recheckInMs: number;
-  /**
-   * The first waiting unit waits on purpose: the stall rule does not count this time, and the
-   * unit's request adds it to its busyWaitedMs.
-   */
+  /** Only in logs from before 0.6: the first waiting unit waited on purpose for CPU. */
   deliberate?: boolean;
   /** The cores the admitted unit may use. */
   cores?: number | null;

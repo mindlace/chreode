@@ -38,15 +38,11 @@ const STRIPPED = [
 const POLICY = `{
   "policy": "fit-fifo",
   "params": {
-    "settleMs": 0,
     "unknownBytes": 1,
-    "maxRunning": 8,
     "brakePressureLevel": 5,
     "brakeSwapOutPagesPerSec": 1e12,
     "brakeKernelCpuCores": 1e6,
-    "brakeLoadPerCore": 1e6,
-    "cpuFraction": 1e6,
-    "busyWaitMs": 0
+    "brakeLoadPerCore": 1e6
   }
 }
 `;
