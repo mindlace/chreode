@@ -14,8 +14,8 @@ import { DEFAULTS } from './params.js';
 
 const GB = 1e9;
 const NOW = 100_000;
-const machine: MachineInfo = { platform: 'darwin', cores: 12, totalMemBytes: 100 * GB };
-// memory budget = 100 GB x 0.6 = 60 GB; est() used 1 core, so memory alone decides unless a case says
+const machine: MachineInfo = { platform: 'darwin', cores: 12, totalMemBytes: 80 * GB };
+// memory budget = 80 GB x 0.75 = 60 GB; est() used 1 core, so memory alone decides unless a case says
 
 const est = (peakBytes: number, durationMs: number): UnitEstimate => ({
   samples: 3,
