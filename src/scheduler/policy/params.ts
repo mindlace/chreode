@@ -1,20 +1,16 @@
 export interface FitFifoParams {
   memFraction: number;
   unknownBytes: number;
-  brakePressureLevel: number;
-  brakeSwapOutPagesPerSec: number;
-  brakeKernelCpuCores: number;
-  brakeLoadPerCore: number;
+  brakeSwapInPagesPerSec: number;
+  brakeAfterMs: number;
   shortUnitMs: number;
 }
 
 export const DEFAULTS: Readonly<FitFifoParams> = Object.freeze({
   memFraction: 0.6,
   unknownBytes: 6e9,
-  brakePressureLevel: 2,
-  brakeSwapOutPagesPerSec: 500,
-  brakeKernelCpuCores: 1.5,
-  brakeLoadPerCore: 1.5,
+  brakeSwapInPagesPerSec: 500,
+  brakeAfterMs: 10_000,
   shortUnitMs: 30_000
 });
 

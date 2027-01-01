@@ -77,6 +77,8 @@ function rerunStep(ctx: CoreCtx, rerun: RequestEntry): void {
 
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
+  // Work that starts on an empty machine is not blamed for pressure from before it.
+  if (state.grants.size === 0) state.thrashingSince = null;
   const history = state.history;
   if (history === null || state.stopped) return;
 
@@ -155,6 +157,7 @@ export function admissionStep(ctx: CoreCtx): void {
     machine: deps.machine,
     sample: state.sample,
     previousSample: state.previousSample,
+    thrashingSince: state.thrashingSince,
     running,
     waiting,
     lastAdmissionAt: state.lastAdmissionAt,

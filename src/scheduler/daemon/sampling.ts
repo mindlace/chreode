@@ -1,4 +1,6 @@
-import { HOLDER_CHECK_MS, type TreeSample } from '../contract/index.js';
+import { HOLDER_CHECK_MS, type MachineSample, type TreeSample } from '../contract/index.js';
+import { SAMPLE_GAP_MS, thrashSignals } from '../policy/brakes.js';
+import { resolveParams } from '../policy/params.js';
 import { endGrant } from './grants.js';
 import type { CoreCtx } from './state.js';
 
@@ -31,6 +33,18 @@ function applyTree(ctx: CoreCtx, sample: TreeSample): void {
   }
 }
 
+function applyMachine(ctx: CoreCtx, sample: MachineSample): void {
+  const { state, deps } = ctx;
+  const previous = state.sample;
+  state.previousSample = previous;
+  state.sample = sample;
+  const unbroken = previous !== null && sample.at - previous.at <= SAMPLE_GAP_MS;
+  if (!unbroken) state.thrashingSince = null;
+  const thrashing = thrashSignals(sample, previous, resolveParams(deps.params)).length > 0;
+  if (!thrashing || state.grants.size === 0) state.thrashingSince = null;
+  else state.thrashingSince ??= sample.at;
+}
+
 function endExited(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   const now = deps.now();
@@ -53,8 +67,7 @@ async function tick(ctx: CoreCtx): Promise<void> {
     ]);
     if (!state.stopped) {
       for (const t of trees) applyTree(ctx, t);
-      state.previousSample = state.sample;
-      state.sample = sample;
+      applyMachine(ctx, sample);
       deps.log.append({ v: 1, at: deps.now(), type: 'sample', sample, trees });
     }
   } catch (err) {

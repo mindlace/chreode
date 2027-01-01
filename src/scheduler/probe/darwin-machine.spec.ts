@@ -40,6 +40,7 @@ const FULL = {
   pressureLevel: 1,
   swapUsedBytes: Math.round(5273.88 * 1024 ** 2),
   swapOutPages: 23_649_124,
+  swapInPages: 17_851_062,
   compressorBytes: 5_063_426_048,
   freeBytes: 307_757_056,
   kernelCpuMs: null,
@@ -51,6 +52,7 @@ const NEITHER = {
   loadAvg1: 9.5,
   swapUsedBytes: null,
   swapOutPages: null,
+  swapInPages: null,
   compressorBytes: null,
   freeBytes: 123_456
 };
@@ -116,7 +118,8 @@ describe('darwinMachine', () => {
       ...FULL,
       freeBytes: 123_456,
       compressorBytes: null,
-      swapOutPages: null
+      swapOutPages: null,
+      swapInPages: null
     });
   });
 

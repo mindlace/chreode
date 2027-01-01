@@ -39,10 +39,7 @@ const POLICY = `{
   "policy": "fit-fifo",
   "params": {
     "unknownBytes": 1,
-    "brakePressureLevel": 5,
-    "brakeSwapOutPagesPerSec": 1e12,
-    "brakeKernelCpuCores": 1e6,
-    "brakeLoadPerCore": 1e6
+    "brakeAfterMs": 1e12
   }
 }
 `;
