@@ -262,11 +262,10 @@
     <h2>Old and new versions together</h2>
     <p>Worktrees update at different times, and all share one scheduler.</p>
     <ul>
-      <li>A client may now have several jobs waiting on one request. An older client still asks for one
-        at a time, and that keeps working.</li>
-      <li>A new client says what it understands in its hello, as it does now for wait reasons. Steps of
-        a client that does not understand "stop and requeue" are never chosen for it.</li>
-      <li>A new client that reaches an older scheduler asks for one step at a time.</li>
+      <li>Each step of a parallel run is a request of its own, so an older scheduler runs them side by
+        side too, and the protocol needs nothing new for it.</li>
+      <li>A request says whether its steps may be stopped and requeued. An older client's requests do not,
+        so its steps are never chosen for it.</li>
       <li>With no scheduler at all, steps still run one at a time under the machine lock.</li>
     </ul>
   </section>
@@ -300,7 +299,7 @@
         <tr><th scope="row">3</th><td>Skip steps that already passed.</td></tr>
         <tr><th scope="row">4</th><td>Report every failure. Rerun a failed step beside other work.</td></tr>
         <tr><th scope="row">5</th><td>Drop work nobody wants.</td></tr>
-        <tr><th scope="row">6</th><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
+        <tr><th scope="row">6</th><td>Steps side by side: a request per step, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
         <tr><th scope="row">7</th><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
         <tr><th scope="row">8</th><td>Stop and requeue.</td></tr>
         <tr><th scope="row">9</th><td>Memory budget to 75%.</td></tr>
