@@ -93,7 +93,10 @@ export function buildProgram(
   program
     .command('signoff')
     .description('merge the base branch, run the steps the changes need, push, post the status')
-    .option('--full', 'ignore the incremental base and run every step (env CHREODE_FULL=1)')
+    .option(
+      '--full',
+      'ignore the incremental base and earlier passes; run every step (env CHREODE_FULL=1)'
+    )
     .option(
       '--dry-run',
       'merge origin/<baseBranch> and run afterMerge as usual, then print the plan and stop ' +
@@ -117,7 +120,7 @@ export function buildProgram(
     .command('check')
     .description('run the steps the changes need, without merging, pushing or posting a status')
     .option('--base <ref>', 'diff from this ref instead of the last passing check')
-    .option('--full', 'ignore the incremental base and run every step')
+    .option('--full', 'ignore the incremental base and earlier passes; run every step')
     .option('--skip <label>', 'skip a planned step; repeatable', collect, [])
     .option('--allow-stderr', 'downgrade policed stderr to a warning')
     .option('--json', 'print the result as JSON')

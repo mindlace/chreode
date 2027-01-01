@@ -14,6 +14,12 @@ export class PlanError extends Error {
   }
 }
 
+/** What changed since a step last passed with this command, or null when no pass counts. */
+export type PassedSince = (
+  label: string,
+  command: string
+) => { sha: string; paths: string[]; versionOnly: string[] } | null;
+
 export interface PlanInput {
   paths: readonly string[];
   full: boolean;
@@ -23,6 +29,8 @@ export interface PlanInput {
   isWorktree: boolean;
   /** Changed package.json / package-lock.json paths whose only change is the version. */
   versionOnly: readonly string[];
+  /** Omit to run every planned step, whatever passed before. */
+  passedSince?: PassedSince;
 }
 
 export interface PlannedStep {
@@ -37,7 +45,8 @@ export type SkipReason =
   | { kind: 'not-triggered' }
   | { kind: 'if-false' }
   | { kind: 'skip-flag' }
-  | { kind: 'superseded'; by: string };
+  | { kind: 'superseded'; by: string }
+  | { kind: 'passed'; sha: string };
 
 export interface Plan {
   triggers: string[];
@@ -48,6 +57,9 @@ export interface Plan {
   versionOnly: string[];
   steps: PlannedStep[];
   skipped: { label: string; reason: SkipReason }[];
+  /** The steps to run and those skipped because they already passed, in config order: what a
+   *  signoff of this plan vouches for. */
+  covered: string[];
   /** Steps that would have run but for --skip: these go in the status description. */
   skippedByFlag: string[];
 }
@@ -152,6 +164,7 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
   }
   const surviving = new Set(survivors.map((s) => s.label));
   const steps: PlannedStep[] = [];
+  const covered: string[] = [];
   for (const step of survivors) {
     const by = step.supersededBy.find((l) => surviving.has(l));
     if (by !== undefined) {
@@ -162,6 +175,20 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
     if (typeof command !== 'string' || command.trim() === '') {
       throw new PlanError(`step "${step.label}": run() must return a non-empty command`);
     }
+    covered.push(step.label);
+    const passed = input.passedSince?.(step.label, command) ?? null;
+    if (passed !== null) {
+      const since = new Set(
+        fireTriggers(passed.paths, config.rules, config.steps, {
+          versionOnly: passed.versionOnly,
+          versionBumpTriggers: config.versionBumpTriggers
+        }).triggers
+      );
+      if (!step.when.some((t) => since.has(t))) {
+        skipped.push({ label: step.label, reason: { kind: 'passed', sha: passed.sha } });
+        continue;
+      }
+    }
     steps.push({
       label: step.label,
       command,
@@ -170,7 +197,7 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
       holds: step.holds
     });
   }
-  return { triggers, unmatched, versionOnly, steps, skipped, skippedByFlag };
+  return { triggers, unmatched, versionOnly, steps, skipped, covered, skippedByFlag };
 }
 
 export function describeSkip(reason: SkipReason): string {
@@ -183,5 +210,7 @@ export function describeSkip(reason: SkipReason): string {
       return '--skip';
     case 'superseded':
       return `superseded by ${reason.by}`;
+    case 'passed':
+      return `passed at ${reason.sha.slice(0, 7)}; nothing it reads has changed`;
   }
 }
