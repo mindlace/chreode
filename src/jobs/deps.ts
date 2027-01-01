@@ -22,6 +22,10 @@ export interface JobsDeps {
   startOf: (pid: number) => number | null;
   kill: (pid: number, signal: NodeJS.Signals) => void;
   onSigterm: (fn: () => void) => () => void;
+  /** Runs git in `cwd` and returns its output; throws when git fails. */
+  git: (cwd: string, args: readonly string[]) => string;
+  /** Calls `fn` every `ms` until the returned function is called; never keeps the process alive. */
+  every: (ms: number, fn: () => void) => () => void;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   newId: () => string;

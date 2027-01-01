@@ -17,6 +17,11 @@ export interface JobRecord {
   runnerPid: number | null;
   waitingFor: string | null;
   steps: StepResult[];
+  /**
+   * The commit under test once the job has settled on one, which a merge of the base branch makes
+   * differ from `head`; null before that. Absent in a record an older chreode wrote.
+   */
+  testing?: string | null;
 }
 
 export interface JobSpec {
@@ -37,6 +42,10 @@ export interface RunContext {
   signal: AbortSignal;
   onWait(text: string | null): void;
   onStep(result: StepResult): void;
+  /** Ends the job as `chreode cancel` does, and says why in its output. */
+  cancel(why: string): void;
+  /** The commit under test: while it is set, the job is cancelled when HEAD leaves it. */
+  testing(head: string | null): void;
 }
 
 export interface WatchIo {

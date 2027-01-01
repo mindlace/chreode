@@ -64,9 +64,18 @@ npx chreode status
 
 ## Jobs
 
-A job is work that outlives the command that started it. `signoff`, `check` and `run` submit the job to a detached runner and then watch it. Killing the watcher does not touch the job, and the job keeps its place in the queue.
+A job is work that outlives the command that started it. `signoff`, `check` and `run` submit the job to a detached runner and then watch it. Killing the watcher does not by itself end the job, and the job keeps its place in the queue.
 
-Running the same `signoff` or `check` again in the same worktree at the same commit and with the same arguments joins the job already there instead of starting another. A `run` job is never joined. A `signoff` or `check` is refused, with the job named, while a different one is active in the same worktree.
+Running the same `signoff` or `check` again in the same worktree at the same commit and with the same arguments joins the job already there instead of starting another. A `run` job is never joined. A different `signoff` or `check` in the same worktree replaces the one active there: the old job is cancelled, and the new one is submitted once it has ended. It is refused, with the old job named, when the old job has not ended after ten seconds, when an older chreode made it, or when the new request is a `signoff --dry-run`.
+
+A job nobody wants any more is cancelled, its running step included, and its output says why:
+
+- `HEAD moved to <sha>`: a `signoff` or `check` whose worktree is no longer at the commit it tests. Signoff's own merge of the base branch does not count.
+- `nobody is watching and files have changed`: a `signoff` or `check` with no watcher whose worktree has changes to tracked files. On unchanged code it carries on unwatched, and `chreode wait` still finds it.
+- `nobody is waiting for it`: a `run` job still waiting for its turn five minutes after its last watcher left. Once started it runs to its end.
+- `replaced by a new <kind> in this worktree`: see above.
+
+A watcher is any command following the job: the one that submitted it, one that joined it, or `chreode wait`. It writes the time to the job's `watched` file once a second, and the job counts as unwatched when that time is over ten seconds old in three looks in a row, two seconds apart. When git fails or there is no `watched` file, nothing is cancelled.
 
 `--wait <duration>` limits how long a watcher stays. When the limit passes first, the command prints the job id, its state, what it is waiting for and the command to continue, then exits with code 75:
 
@@ -75,7 +84,7 @@ Running the same `signoff` or `check` again in the same worktree at the same com
 [chreode] to keep waiting: npx chreode wait 1a2b3c4d
 ```
 
-Without `--wait` the watcher stays until the job finishes, and its exit code is the job's. A watcher at a terminal cancels the job on Ctrl-C (exit 130); any other end of a watcher leaves the job running. A job runs with no terminal and no stdin, so nothing in it can prompt.
+Without `--wait` the watcher stays until the job finishes, and its exit code is the job's. A watcher at a terminal cancels the job on Ctrl-C (exit 130); any other end of a watcher leaves the job running, unless one of the reasons above ends it. A job runs with no terminal and no stdin, so nothing in it can prompt.
 
 ## Setting up a repo
 
@@ -257,14 +266,14 @@ A figure with nothing measured, as from a log written by chreode 0.4.x, prints a
 
 Everything is under `~/.chreode/scheduler`, or, for test isolation only, the directory in `CHREODE_SCHEDULER_DIR`:
 
-| Path          | Holds                                                 |
-| ------------- | ----------------------------------------------------- |
-| `sock`        | The scheduler's socket.                               |
-| `log/`        | The decision log, one `YYYY-MM-DD.jsonl` per UTC day. |
-| `telemetry/`  | Telemetry the reporters append during a grant.        |
-| `jobs/<id>/`  | A job's `job.json`, `output.log` and `runner.pid`.    |
-| `policy.json` | The tuning file.                                      |
-| `daemon.log`  | The scheduler's own output and errors.                |
+| Path          | Holds                                                         |
+| ------------- | ------------------------------------------------------------- |
+| `sock`        | The scheduler's socket.                                       |
+| `log/`        | The decision log, one `YYYY-MM-DD.jsonl` per UTC day.         |
+| `telemetry/`  | Telemetry the reporters append during a grant.                |
+| `jobs/<id>/`  | A job's `job.json`, `output.log`, `runner.pid` and `watched`. |
+| `policy.json` | The tuning file.                                              |
+| `daemon.log`  | The scheduler's own output and errors.                        |
 
 The leadership lock is `$TMPDIR/chreode-signoff.lock`, or `leader.lock` in the scheduler directory when `CHREODE_SCHEDULER_DIR` is set.
 

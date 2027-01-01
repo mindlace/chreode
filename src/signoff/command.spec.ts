@@ -23,7 +23,9 @@ const ON = { CHREODE_SCHEDULER_DIR: '/tmp/s' }; // a scheduler that is enabled
 const ctx: RunContext = {
   signal: new AbortController().signal,
   onWait: () => {},
-  onStep: () => {}
+  onStep: () => {},
+  cancel: () => {},
+  testing: () => {}
 };
 
 describe('runsInline', () => {

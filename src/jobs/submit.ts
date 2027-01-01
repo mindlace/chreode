@@ -2,7 +2,8 @@ import path from 'node:path';
 import { JOB_RETENTION_MS, JobRefused } from '../scheduler/contract/index.js';
 import type { JobRecord, JobSpec } from '../scheduler/contract/index.js';
 import type { JobsDeps } from './deps.js';
-import { jobDir, listJobs, writeRecord } from './store.js';
+import { isActive, jobDir, listJobs, readJob, writeRecord } from './store.js';
+import { cancelJob } from './watch.js';
 
 const sameArgv = (a: string[], b: string[]) =>
   a.length === b.length && a.every((s, i) => s === b[i]);
@@ -54,7 +55,8 @@ function startJob(
     exitCode: null,
     runnerPid: null,
     waitingFor: null,
-    steps: []
+    steps: [],
+    testing: null
   };
   writeRecord(deps, job);
   const fd = deps.fs.openSync(path.join(jobDir(deps, id), 'output.log'), 'a');
@@ -74,10 +76,50 @@ function startJob(
   return { ...job, runnerPid: pid };
 }
 
+/** The commit a job is about: the one it tests, or the one it was asked for at until it knows. */
+const commitOf = (job: JobRecord) => job.testing ?? job.head;
+
+/**
+ * Whether the new request may end `job`. Not when an older chreode wrote it: after its merge of the
+ * base branch nothing tells the same request from a new one. And not for a dry run, which only looks.
+ */
+const mayReplace = (job: JobRecord, spec: JobSpec) =>
+  job.testing !== undefined && !(spec.kind === 'signoff' && spec.argv.includes('--dry-run'));
+
+/** Cancels the job and waits for it to end; false when it is still active after that. */
+async function endJob(deps: JobsDeps, job: JobRecord, spec: JobSpec): Promise<boolean> {
+  let last: JobRecord | null;
+  try {
+    last = await cancelJob(deps, job.id, `replaced by a new ${spec.kind} in this worktree`);
+  } catch {
+    last = readJob(deps, job.id);
+  }
+  return last === null || !isActive(last);
+}
+
+/**
+ * Submits the job, or joins the same one. A different signoff or check active in the worktree is
+ * ended first, with the submission lock free; one that does not end is a JobRefused.
+ */
 export async function submitJob(
   deps: JobsDeps,
   spec: JobSpec
 ): Promise<{ job: JobRecord; joined: boolean }> {
+  for (;;) {
+    const result = await trySubmit(deps, spec);
+    if (!('blockedBy' in result)) return result;
+    const other = result.blockedBy;
+    if (mayReplace(other, spec) && (await endJob(deps, other, spec))) continue;
+    throw new JobRefused(
+      `job ${other.id} (${other.kind}) is already active in this worktree; wait for it with: npx chreode wait ${other.id}`
+    );
+  }
+}
+
+async function trySubmit(
+  deps: JobsDeps,
+  spec: JobSpec
+): Promise<{ job: JobRecord; joined: boolean } | { blockedBy: JobRecord }> {
   const { jobsDir } = deps.paths();
   deps.fs.mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
   const lockPath = path.join(jobsDir, 'submit');
@@ -103,7 +145,7 @@ export async function submitJob(
         (j) =>
           j.kind === spec.kind &&
           j.cwd === spec.cwd &&
-          j.head === spec.head &&
+          commitOf(j) === spec.head &&
           sameArgv(j.argv, spec.argv)
       );
       if (same) {
@@ -113,9 +155,7 @@ export async function submitJob(
       const other = gated.find((j) => j.cwd === spec.cwd);
       if (other) {
         await releaseOnce();
-        throw new JobRefused(
-          `job ${other.id} (${other.kind}) is already active in this worktree; wait for it with: npx chreode wait ${other.id}`
-        );
+        return { blockedBy: other };
       }
     }
     const job = startJob(deps, spec, created);
@@ -123,7 +163,6 @@ export async function submitJob(
     await releaseOnce();
     return { job, joined: false };
   } catch (err) {
-    if (err instanceof JobRefused) throw err;
     if (created.pid !== null) {
       try {
         deps.kill(created.pid, 'SIGKILL');

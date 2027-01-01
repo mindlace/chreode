@@ -624,8 +624,15 @@ describe('runSignoff', () => {
 describe('runSignoffReport', () => {
   const ctxOf = (signal: AbortSignal) => {
     const steps: StepResult[] = [];
-    const ctx: RunContext = { signal, onWait: () => {}, onStep: (r) => void steps.push(r) };
-    return { ctx, steps };
+    const tested: (string | null)[] = [];
+    const ctx: RunContext = {
+      signal,
+      onWait: () => {},
+      onStep: (r) => void steps.push(r),
+      cancel: () => {},
+      testing: (head) => void tested.push(head)
+    };
+    return { ctx, steps, tested };
   };
   const TWO: ResolvedConfig = {
     ...CONFIG,
@@ -767,6 +774,23 @@ describe('runSignoffReport', () => {
     const report = await runSignoffReport(load(CONFIG), OPTS, h.deps, c.ctx);
     expect(c.steps).toEqual(report.steps);
     expect(report.exitCode).toBe(0);
+  });
+
+  it('names the commit under test after the merge, and none by the push', async () => {
+    const h = harness(MERGED);
+    const c = ctxOf(new AbortController().signal);
+    const merging = { ...OPTS, noMerge: false };
+    let mergedFirst = false;
+    let atPush: unknown;
+    const { testing } = c.ctx;
+    c.ctx.testing = (head) => {
+      mergedFirst ||= c.tested.length === 0 && h.calls.includes('git merge --no-edit origin/main');
+      testing(head);
+    };
+    h.deps.tail!.push = () => void (atPush = [...c.tested]);
+    await runSignoffReport(load({ ...CONFIG, afterMerge: 'npm ci' }), merging, h.deps, c.ctx);
+    expect(mergedFirst).toBe(true);
+    expect(atPush).toEqual(['h', 'h', null]);
   });
 
   it('an aborted context reports the steps, exits 1, and runs no tail', async () => {

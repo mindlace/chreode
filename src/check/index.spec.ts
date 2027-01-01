@@ -315,7 +315,11 @@ describe('runCheck run', () => {
     const onWait = () => {};
     const heard: StepResult[] = [];
     const onStep = (r: StepResult) => void heard.push(r);
-    const h = await harness({}, { ctx: { signal, onWait, onStep } });
+    const tested: (string | null)[] = [];
+    const testing = (head: string | null) => void tested.push(head);
+    const cancel = () => {};
+    const h = await harness({}, { ctx: { signal, onWait, onStep, cancel, testing } });
+    expect(tested).toEqual(['h', null]);
     const sessionDeps = h.opened[0]?.deps as Record<string, unknown>;
     expect(sessionDeps.onWait).toBe(onWait);
     expect(sessionDeps.signal).toBe(signal);
@@ -440,7 +444,15 @@ describe('runCheck run', () => {
     controller.abort();
     const h = await harness(
       {},
-      { ctx: { signal: controller.signal, onWait: () => {}, onStep: () => {} } }
+      {
+        ctx: {
+          signal: controller.signal,
+          onWait: () => {},
+          onStep: () => {},
+          cancel: () => {},
+          testing: () => {}
+        }
+      }
     );
     expect(h.report.exitCode).toBe(1);
     expect(h.noted).toEqual([]);
@@ -497,7 +509,9 @@ describe('checkCommand', () => {
   const jobCtx: RunContext = {
     signal: new AbortController().signal,
     onWait: () => {},
-    onStep: () => {}
+    onStep: () => {},
+    cancel: () => {},
+    testing: () => {}
   };
 
   function commandSetup(over: Partial<CheckCommandDeps> = {}, env: NodeJS.ProcessEnv = {}) {

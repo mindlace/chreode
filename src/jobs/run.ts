@@ -1,6 +1,8 @@
 import path from 'node:path';
 import type { InlineMain, JobRecord, RunContext } from '../scheduler/contract/index.js';
 import type { JobsDeps } from './deps.js';
+import { wantedCheck, WANTED_POLL_MS } from './wanted.js';
+import { cancelledLine } from './watch.js';
 import { jobDir, QUEUED_LIMIT_MS, readStored, writeRecord } from './store.js';
 
 /** The arguments the job runner gives the CLI's entry function for this job. */
@@ -22,6 +24,7 @@ export function runnerArgs(job: JobRecord): string[] {
 export async function runJob(deps: JobsDeps, id: string, main: InlineMain): Promise<number> {
   const controller = new AbortController();
   let cancelled = false;
+  let stopPolling = (): void => {};
   const unlisten = deps.onSigterm(() => {
     cancelled = true;
     controller.abort();
@@ -55,10 +58,30 @@ export async function runJob(deps: JobsDeps, id: string, main: InlineMain): Prom
     };
     update({ state: 'running', startedAt: deps.now(), runnerPid: process.pid });
 
+    const cancel = (why: string): void => {
+      if (cancelled || finished) return;
+      console.error(cancelledLine(why));
+      // At once, so that no grant can start work before the signal comes round; then the signal
+      // `chreode cancel` sends, which every running step passes on to its process group.
+      cancelled = true;
+      controller.abort();
+      deps.kill(process.pid, 'SIGTERM');
+    };
+    const wanted = wantedCheck(deps, job, () => job.waitingFor !== null, cancel);
+    stopPolling = deps.every(WANTED_POLL_MS, () => {
+      if (!cancelled && !finished) wanted.poll();
+    });
+
     const ctx: RunContext = {
       signal: controller.signal,
       onWait: (text) => update({ waitingFor: text }),
-      onStep: (result) => update({ steps: [...job.steps, result] })
+      onStep: (result) => update({ steps: [...job.steps, result] }),
+      cancel,
+      testing: (head) => {
+        wanted.testing(head);
+        // Kept when the testing ends, so that the same request still finds this job.
+        if (head !== null) update({ testing: head });
+      }
     };
 
     let code: number;
@@ -86,6 +109,7 @@ export async function runJob(deps: JobsDeps, id: string, main: InlineMain): Prom
     finished = true;
     return code;
   } finally {
+    stopPolling();
     unlisten();
   }
 }
