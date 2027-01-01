@@ -9,6 +9,7 @@ import {
   type TreeRoot,
   type TreeSample
 } from '../contract/index.js';
+import { fitFifo } from '../policy/fit-fifo.js';
 import { fallbackProbe } from '../probe/fallback.js';
 import { FIRST_TICK_MS } from './sampling.js';
 import { harness, type Harness } from './testing.js';
@@ -549,5 +550,85 @@ describe('cpu', () => {
     unit(h, 'g2');
     await h.advance(FIRST_TICK_MS);
     expect(h.records('sample')).toHaveLength(1);
+  });
+});
+
+describe('the memory guard', () => {
+  /** Fit-fifo on a machine whose pressure level the test sets; the first unit is running. */
+  function guarded() {
+    const now = { level: 4 as 1 | 2 | 4, hang: false };
+    const probe: Probe = {
+      machine: () =>
+        now.hang
+          ? Promise.reject(new Error('no sample'))
+          : Promise.resolve({ ...machine(h.now()), pressureLevel: now.level }),
+      trees: () => Promise.resolve([])
+    };
+    const h: Harness = harness({ policy: fitFifo, probe, params: { unknownBytes: 1 } });
+    const a = h.client();
+    a.hello();
+    a.want(a.enqueue(), 0);
+    const ask = () => a.want(a.enqueue(), 0);
+    const release = (grantId: string) =>
+      a.send({
+        type: 'release',
+        grantId,
+        outcome: { state: 'passed', exitCode: 0, durationMs: 1 }
+      });
+    return { h, a, now, ask, release };
+  }
+
+  it('does not brake for a moment of pressure', async () => {
+    const { h, a, ask } = guarded();
+    await h.advance(FIRST_TICK_MS + 8000);
+    ask();
+    expect(a.grants()).toHaveLength(2);
+  });
+
+  it('brakes after ten seconds and lets go at the first calm sample', async () => {
+    const { h, a, now, ask } = guarded();
+    await h.advance(FIRST_TICK_MS + 10_000);
+    ask();
+    expect(a.grants()).toHaveLength(1);
+    expect(h.records('decision').at(-1)?.decision.braked).toEqual(['pressure']);
+    now.level = 1;
+    await h.advance(2000);
+    expect(a.grants()).toHaveLength(2);
+  });
+
+  it('starts the count again after a calm sample', async () => {
+    const { h, a, now, ask } = guarded();
+    await h.advance(FIRST_TICK_MS + 6000);
+    now.level = 1;
+    await h.advance(2000);
+    now.level = 4;
+    await h.advance(10_000);
+    ask();
+    expect(a.grants()).toHaveLength(2);
+  });
+
+  it('never brakes an empty machine, and forgets the pressure from before it was empty', async () => {
+    const { h, a, ask, release } = guarded();
+    await h.advance(FIRST_TICK_MS + 10_000);
+    ask();
+    expect(a.grants()).toHaveLength(1);
+    release('g1');
+    expect(a.grants()).toHaveLength(2);
+    ask();
+    expect(a.grants()).toHaveLength(3);
+  });
+
+  it('starts the count again when samples are more than ten seconds apart', async () => {
+    const { h, a, now, ask } = guarded();
+    await h.advance(FIRST_TICK_MS + 4000);
+    now.hang = true;
+    await h.advance(10_000);
+    now.hang = false;
+    await h.advance(2000);
+    ask();
+    expect(a.grants()).toHaveLength(2);
+    await h.advance(10_000);
+    ask();
+    expect(a.grants()).toHaveLength(2);
   });
 });

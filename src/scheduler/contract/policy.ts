@@ -37,6 +37,8 @@ export interface PolicyInput {
   machine: MachineInfo;
   sample: MachineSample | null;
   previousSample: MachineSample | null;
+  /** When memory began to thrash, without a break since; absent in logs from before 0.6. */
+  thrashingSince?: number | null;
   running: RunningUnit[];
   waiting: WaitingUnit[];
   lastAdmissionAt: number | null;

@@ -414,6 +414,7 @@ describe('admission step', () => {
       machine: { platform: 'darwin', cores: 8, totalMemBytes: 16 * 1024 ** 3 },
       sample: null,
       previousSample: null,
+      thrashingSince: null,
       running: [],
       waiting: [expect.objectContaining({ id: 'r1:0:1', wantedAt: 1_000_000 })],
       lastAdmissionAt: null,

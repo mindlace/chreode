@@ -4,6 +4,8 @@ export interface MachineSample {
   pressureLevel: 1 | 2 | 4;
   swapUsedBytes: number | null;
   swapOutPages: number | null;
+  /** Pages read back from swap since boot; null where not measured, absent in logs before 0.6. */
+  swapInPages?: number | null;
   compressorBytes: number | null;
   freeBytes: number;
   kernelCpuMs: number | null;

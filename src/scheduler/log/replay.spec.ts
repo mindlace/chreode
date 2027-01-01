@@ -130,6 +130,55 @@ describe('replay', () => {
     });
   });
 
+  it('a 0.5 decision braked by a removed rule replays, with no swapInPages to read', () => {
+    const old = decision(null) as Extract<LogRecord, { type: 'decision' }>;
+    const unit = { key: { repo: 'r', label: 'a', variant: '' }, cwd: '/', command: 'x', holds: [] };
+    const estimate = {
+      samples: 3,
+      peakBytes: 1e9,
+      durationMs: 1000,
+      soloDurationMs: null,
+      cpuCores: 2
+    };
+    const sample = {
+      at: 1,
+      loadAvg1: 99,
+      pressureLevel: 2,
+      swapUsedBytes: 0,
+      swapOutPages: 9_000_000,
+      compressorBytes: 0,
+      freeBytes: 8e9,
+      kernelCpuMs: 0,
+      kernelCores: 9
+    } satisfies PolicyInput['sample'];
+    const record: LogRecord = {
+      ...old,
+      input: {
+        ...old.input,
+        sample,
+        previousSample: { ...sample, at: 0, swapOutPages: 0 },
+        waiting: [{ id: 'w', unit, origin: 'signoff', enqueuedAt: 0, wantedAt: 0, estimate }],
+        running: [
+          {
+            grantId: 'g',
+            unit,
+            origin: 'signoff',
+            grantedAt: 0,
+            exclusive: false,
+            estimate,
+            tree: null
+          }
+        ]
+      },
+      decision: { ...old.decision, braked: ['pressure', 'swap', 'kernel', 'load'] }
+    };
+    const params = { brakePressureLevel: 2, brakeLoadPerCore: 1.5 };
+    expect(replay([record], fitFifo, params)).toMatchObject({
+      decisions: 1,
+      admittedWhereRecordedWaited: 1
+    });
+  });
+
   it('no decision records', () => {
     const policy = fakePolicy(() => ({}));
     expect(replay([stop], policy, {})).toEqual({

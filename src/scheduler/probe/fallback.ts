@@ -16,6 +16,7 @@ export function fallbackProbe(deps: ProbeDeps): Probe {
       pressureLevel: 1,
       swapUsedBytes: null,
       swapOutPages: null,
+      swapInPages: null,
       compressorBytes: null,
       freeBytes: deps.os.freemem(),
       kernelCpuMs: null,

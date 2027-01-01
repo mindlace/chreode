@@ -79,6 +79,7 @@ export interface CoreState {
   stopped: boolean;
   sample: MachineSample | null;
   previousSample: MachineSample | null;
+  thrashingSince: number | null; // the first of an unbroken run of samples that show thrashing
   braked: string[];
   lastAdmissionAt: number | null;
   idleSince: number | null;

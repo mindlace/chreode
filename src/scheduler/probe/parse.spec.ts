@@ -138,12 +138,18 @@ describe('parseVmStat', () => {
     expect(parseVmStat(VM_STAT)).toEqual({
       freeBytes: 307_757_056,
       compressorBytes: 5_063_426_048,
-      swapOutPages: 23_649_124
+      swapOutPages: 23_649_124,
+      swapInPages: 17_851_062
     });
   });
 
   it('returns nulls for empty input', () => {
-    expect(parseVmStat('')).toEqual({ freeBytes: null, compressorBytes: null, swapOutPages: null });
+    expect(parseVmStat('')).toEqual({
+      freeBytes: null,
+      compressorBytes: null,
+      swapOutPages: null,
+      swapInPages: null
+    });
   });
 
   it('nulls the byte fields without the page size line', () => {
@@ -151,18 +157,20 @@ describe('parseVmStat', () => {
     expect(parseVmStat(rest)).toEqual({
       freeBytes: null,
       compressorBytes: null,
-      swapOutPages: 23_649_124
+      swapOutPages: 23_649_124,
+      swapInPages: 17_851_062
     });
   });
 
-  it('nulls swapOutPages without the Swapouts line', () => {
+  it('nulls each swap count without its line', () => {
     const without = VM_STAT.split('\n')
-      .filter((line) => !line.startsWith('Swapouts'))
+      .filter((line) => !/^Swap(ins|outs)/.test(line))
       .join('\n');
     expect(parseVmStat(without)).toEqual({
       freeBytes: 307_757_056,
       compressorBytes: 5_063_426_048,
-      swapOutPages: null
+      swapOutPages: null,
+      swapInPages: null
     });
   });
 });

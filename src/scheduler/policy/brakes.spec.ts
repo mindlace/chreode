@@ -1,129 +1,73 @@
 import { describe, expect, it } from 'vitest';
 import type { MachineSample } from '../contract/index.js';
-import { brakeSignals } from './brakes.js';
+import { thrashSignals } from './brakes.js';
 import { DEFAULTS } from './params.js';
 
-const calm: MachineSample = {
+const sample = (over: Partial<MachineSample> = {}): MachineSample => ({
   at: 10_000,
   loadAvg1: 1,
   pressureLevel: 1,
   swapUsedBytes: 0,
   swapOutPages: 1000,
+  swapInPages: 1000,
   compressorBytes: 0,
-  freeBytes: 8e9,
+  freeBytes: 0,
   kernelCpuMs: 0,
-  kernelCores: 0.5
-};
+  kernelCores: 0,
+  ...over
+});
+// 10 seconds before `sample`, so 5000 more pages is 500 a second
+const prev = sample({ at: 0 });
+const signals = (over: Partial<MachineSample>, previous: MachineSample | null = prev): string[] =>
+  thrashSignals(sample(over), previous, DEFAULTS);
 
-function sample(over: Partial<MachineSample>): MachineSample {
-  return { ...calm, ...over };
-}
-
-const prev = sample({ at: 0, swapOutPages: 1000 });
-
-describe('brakeSignals', () => {
-  it('is empty when calm', () => {
-    expect(brakeSignals(calm, prev, 10, DEFAULTS)).toEqual([]);
+describe('thrashSignals', () => {
+  it('gives pressure at level 4, whatever the swap', () => {
+    expect(signals({ pressureLevel: 4 })).toEqual(['pressure']);
+    expect(signals({ pressureLevel: 4, swapInPages: 9_000_000 })).toEqual(['pressure']);
+    expect(signals({ pressureLevel: 4 }, null)).toEqual(['pressure']);
   });
 
-  it('is empty with no sample', () => {
-    expect(brakeSignals(null, prev, 10, DEFAULTS)).toEqual([]);
+  it('gives pressure and swap-in at level 2 above the rate, not at it', () => {
+    expect(signals({ pressureLevel: 2, swapInPages: 6001 })).toEqual(['pressure', 'swap-in']);
+    expect(signals({ pressureLevel: 2, swapInPages: 6000 })).toEqual([]);
   });
 
-  it('raises pressure at the level', () => {
-    expect(brakeSignals(sample({ pressureLevel: 2 }), prev, 10, DEFAULTS)).toEqual(['pressure']);
+  it('follows brakeSwapInPagesPerSec', () => {
+    const params = { ...DEFAULTS, brakeSwapInPagesPerSec: 0 };
+    const s = sample({ pressureLevel: 2, swapInPages: 1001 });
+    expect(thrashSignals(s, prev, params)).toEqual(['pressure', 'swap-in']);
   });
 
-  it('raises pressure above the level', () => {
-    expect(brakeSignals(sample({ pressureLevel: 4 }), prev, 10, DEFAULTS)).toEqual(['pressure']);
+  it.each<[string, Partial<MachineSample>]>([
+    ['a calm machine', {}],
+    ['level 2 alone', { pressureLevel: 2 }],
+    ['swap-ins alone', { swapInPages: 9_000_000 }],
+    ['swap writes alone', { swapOutPages: 9_000_000 }],
+    ['level 2 with swap writes', { pressureLevel: 2, swapOutPages: 9_000_000 }],
+    ['kernel CPU alone', { kernelCores: 12 }],
+    ['the load average alone', { loadAvg1: 500 }]
+  ])('gives nothing for %s', (_name, over) => {
+    expect(signals(over)).toEqual([]);
   });
 
-  it('raises swap above the limit', () => {
-    expect(brakeSignals(sample({ swapOutPages: 6001 }), prev, 10, DEFAULTS)).toEqual(['swap']);
-  });
+  describe('a swap-in rate that cannot be read', () => {
+    const over = { pressureLevel: 2, swapInPages: 9_000_000 } as const;
 
-  it('does not raise swap at the limit', () => {
-    expect(brakeSignals(sample({ swapOutPages: 6000 }), prev, 10, DEFAULTS)).toEqual([]);
-  });
+    it.each<[string, MachineSample | null]>([
+      ['no sample before', null],
+      ['a sample before that did not measure it', sample({ at: 0, swapInPages: null })],
+      ['a sample before from an older log', sample({ at: 0, swapInPages: undefined })],
+      ['two samples of the same time', sample({ swapInPages: 0 })],
+      ['a clock that went back', sample({ at: 20_000, swapInPages: 0 })],
+      ['a sample before more than 10 seconds older', sample({ at: -1, swapInPages: 0 })]
+    ])('gives nothing with %s', (_name, previous) => {
+      expect(signals(over, previous)).toEqual([]);
+    });
 
-  it('does not raise swap without a previous sample', () => {
-    expect(brakeSignals(sample({ swapOutPages: 9_000_000 }), null, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('does not raise swap when the sample counter is null', () => {
-    expect(brakeSignals(sample({ swapOutPages: null }), prev, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('does not raise swap when the previous counter is null', () => {
-    expect(
-      brakeSignals(
-        sample({ swapOutPages: 9_000_000 }),
-        sample({ at: 0, swapOutPages: null }),
-        10,
-        DEFAULTS
-      )
-    ).toEqual([]);
-  });
-
-  it('does not raise swap when the counter went down', () => {
-    expect(brakeSignals(sample({ swapOutPages: 10 }), prev, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('does not raise swap at the same timestamp', () => {
-    expect(brakeSignals(sample({ at: 0, swapOutPages: 9_000_000 }), prev, 10, DEFAULTS)).toEqual(
-      []
-    );
-  });
-
-  it('does not raise swap when the timestamp goes backwards', () => {
-    expect(
-      brakeSignals(
-        sample({ swapOutPages: 9_000_000 }),
-        sample({ at: 20_000, swapOutPages: 1000 }),
-        10,
-        DEFAULTS
-      )
-    ).toEqual([]);
-  });
-
-  it('raises kernel above the limit', () => {
-    expect(brakeSignals(sample({ kernelCores: 1.6 }), prev, 10, DEFAULTS)).toEqual(['kernel']);
-  });
-
-  it('does not raise kernel at the limit', () => {
-    expect(brakeSignals(sample({ kernelCores: 1.5 }), prev, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('does not raise kernel when null', () => {
-    expect(brakeSignals(sample({ kernelCores: null }), prev, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('raises load above the limit', () => {
-    expect(brakeSignals(sample({ loadAvg1: 15.1 }), prev, 10, DEFAULTS)).toEqual(['load']);
-  });
-
-  it('does not raise load at the limit', () => {
-    expect(brakeSignals(sample({ loadAvg1: 15 }), prev, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('does not raise load when the CPU use is measured', () => {
-    expect(brakeSignals(sample({ loadAvg1: 100, busyCores: 3 }), prev, 10, DEFAULTS)).toEqual([]);
-    expect(brakeSignals(sample({ loadAvg1: 100, busyCores: 0 }), prev, 10, DEFAULTS)).toEqual([]);
-  });
-
-  it('raises load when the CPU use is null', () => {
-    expect(brakeSignals(sample({ loadAvg1: 100, busyCores: null }), prev, 10, DEFAULTS)).toEqual([
-      'load'
-    ]);
-  });
-
-  it('lists all four in table order', () => {
-    const s = sample({ pressureLevel: 4, swapOutPages: 9_000_000, kernelCores: 3, loadAvg1: 40 });
-    expect(brakeSignals(s, prev, 10, DEFAULTS)).toEqual(['pressure', 'swap', 'kernel', 'load']);
-  });
-
-  it('raises swap with a limit of 0', () => {
-    const params = { ...DEFAULTS, brakeSwapOutPagesPerSec: 0 };
-    expect(brakeSignals(sample({ swapOutPages: 1001 }), prev, 10, params)).toEqual(['swap']);
+    it('gives nothing when this sample did not measure it', () => {
+      expect(signals({ pressureLevel: 2, swapInPages: null })).toEqual([]);
+      expect(signals({ pressureLevel: 2, swapInPages: undefined })).toEqual([]);
+    });
   });
 });
