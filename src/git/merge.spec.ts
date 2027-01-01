@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fakeExec } from '../../test/support/fake-exec.js';
+import { formatFindings } from '../packages/findings.js';
 import { mergeBaseBranch } from './merge.js';
 
 const quiet = () => {};
@@ -40,6 +41,44 @@ describe('mergeBaseBranch', () => {
     });
     expect(mergeBaseBranch('main', { noMerge: false }, exec, quiet)).toEqual({ kind: 'conflict' });
     expect(calls.some((c) => c.includes('--abort'))).toBe(false);
+  });
+
+  describe('a conflict in the findings file', () => {
+    const FILE = 'chreode.deps.json';
+    const conflicted = {
+      'git fetch origin main': '',
+      'git rev-list HEAD..origin/main': 'abc\n',
+      'git merge --no-edit origin/main': new Error('CONFLICT'),
+      'git rev-parse -q --verify MERGE_HEAD': 'abc\n',
+      [`git show :2:${FILE}`]: formatFindings({ lint: ['a'] }),
+      [`git show :3:${FILE}`]: formatFindings({ lint: ['b'], unit: [] })
+    };
+
+    it('alone is settled by keeping both sides', () => {
+      const { exec, calls } = fakeExec({
+        ...conflicted,
+        'git diff --name-only --diff-filter=U': `${FILE}\n`,
+        [`git add -- ${FILE}`]: '',
+        'git commit --no-edit': ''
+      });
+      const written: string[][] = [];
+      expect(
+        mergeBaseBranch('main', { noMerge: false }, exec, quiet, (...a) => void written.push(a))
+      ).toEqual({ kind: 'merged' });
+      expect(written).toEqual([[FILE, formatFindings({ lint: ['a', 'b'], unit: [] })]]);
+      expect(calls.at(-1)).toBe('git commit --no-edit');
+    });
+
+    it('beside another is left for the user', () => {
+      const { exec, calls } = fakeExec({
+        ...conflicted,
+        'git diff --name-only --diff-filter=U': `${FILE}\nsrc/x.ts\n`
+      });
+      expect(mergeBaseBranch('main', { noMerge: false }, exec, quiet)).toEqual({
+        kind: 'conflict'
+      });
+      expect(calls).not.toContain('git commit --no-edit');
+    });
   });
 
   it('reports a merge that failed before starting, with its message', () => {

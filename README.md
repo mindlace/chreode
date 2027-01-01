@@ -36,7 +36,7 @@ names the later layers so the structure has room for them.
 npm install --save-dev @mindlace/chreode
 ```
 
-Requires Node ≥ 22.12, `git`, and an authenticated [`gh`](https://cli.github.com/).
+Requires Node ≥ 22.24 (not 24.1 or 24.2, whose module hooks crash npm), `git`, and an authenticated [`gh`](https://cli.github.com/).
 
 ## Usage
 
@@ -276,6 +276,42 @@ is an exemption too; like `perf`, it is visible in the review of `chreode.config
 step's output. There are no inline comments to opt out: editing `chreode.config.ts` is the
 reviewed change. Every `allow` entry used is printed with its reason, pass or fail.
 
+## Recorded packages
+
+Signoff can record which npm packages each step uses. The list is there so that a lockfile change
+can later run only the steps it affects. **For now it is only recorded: a lockfile change still
+runs every step.**
+
+`chreode install` turns this on by creating `chreode.deps.json`, and adds that file to
+`.prettierignore` if the repo uses prettier. It needs an npm `package-lock.json` at the repo root
+(lockfileVersion 2 or later) and no workspaces; other repos are left alone. Delete the file to turn
+recording off.
+
+While the file exists, signoff loads a small recorder into every Node process a step starts, through
+`NODE_OPTIONS`. It notes each package under `node_modules` that is loaded, read from, or started as
+a program. When every step has passed and something new was seen, signoff commits the file, pushes,
+and posts the status on that commit. The status names the commit that was tested, and signoff
+refuses to go on if the two differ in anything but this file. With `--no-push` nothing is committed.
+On Node 24.1 and 24.2 signoff works but does not record.
+
+```json
+{ "version": 1, "steps": { "format": ["prettier"], "lint:workflows": [] } }
+```
+
+- A step lists the direct dependencies it opened, plus any other package those do not depend on.
+  `[]` means it uses none. A step that is absent has not been recorded.
+- `"*"` means the step may use packages that cannot be seen: it started a Node process without the
+  recorder, or named `bun` or `deno`. Signoff prints which.
+- A compiled program from npm, such as `esbuild`, counts as its own package. What it reads is not
+  seen, and neither is one started from a shell script file. List a step's packages by hand with
+  `packages` when that matters; it is then not recorded.
+- Signoff only adds names, and a change that only adds them runs nothing. Removing one is an
+  ordinary change, which runs everything. A merge conflict in this file alone is settled by keeping
+  both sides.
+
+No step's result should depend on this file: a check that reads every file in the repo needs to skip
+it.
+
 ## Config reference
 
 ```ts
@@ -338,7 +374,10 @@ ignores the distinction.
 | `supersededBy` | string[]                    | Dropped when any listed step will also run.                                                    |
 | `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                                           |
 | `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                                              |
+| `packages`     | string[]                    | npm packages the step uses, in place of recording them; `[]` for none.                         |
 | `holds`        | string[]                    | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together. |
+
+**`packages`** and what recording is for are described under [Recorded packages](#recorded-packages).
 
 **`afterMerge`** runs only when merging `origin/<baseBranch>` changed the branch. It must
 leave the checkout clean (signoff refuses to run otherwise), so use `npm ci`, which installs

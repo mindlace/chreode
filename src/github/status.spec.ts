@@ -23,6 +23,12 @@ describe('statusDescription', () => {
     ).toBe('signed off by me@example.com (skipped: e2e; allowed stderr: unit; base=HEAD~2)');
   });
 
+  it('names the commit the steps ran on when it is not the one signed off', () => {
+    expect(statusDescription('me@example.com', { tested: '0123456789abcdef' })).toBe(
+      'signed off by me@example.com (tested 0123456)'
+    );
+  });
+
   it('never exceeds GitHub’s 140-character cap', () => {
     const desc = statusDescription('me@example.com', {
       skipped: Array.from({ length: 30 }, (_, i) => `step-${i}`),

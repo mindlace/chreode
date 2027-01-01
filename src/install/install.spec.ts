@@ -18,7 +18,7 @@ const setup = (
   });
 
 const summary = (wrap: string, hook: string, protect: string) =>
-  `[chreode] install: wrap-scripts ${wrap}, hook install ${hook}, protect ${protect}`;
+  `[chreode] install: wrap-scripts ${wrap}, hook install ${hook}, record skipped, protect ${protect}`;
 const review = (files: string) => `[chreode] review and commit: ${files}`;
 const NO_MEDIATE =
   '[chreode] chreode.config.ts has no `mediate` list, so no script is wrapped and the hook refuses nothing.';

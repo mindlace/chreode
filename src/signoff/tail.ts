@@ -11,6 +11,9 @@ export interface TailEffects {
 
 export interface TailWork {
   sha: string;
+  /** The commit the steps ran on, when it is not `sha`: chreode then committed its findings,
+   *  and nothing else, on top. */
+  testedSha?: string;
   signer: string;
   noPush: boolean;
   ranLabels: readonly string[];
@@ -57,7 +60,8 @@ export function runTail(
     statusDescription(work.signer, {
       skipped: work.skippedByFlag,
       allowedStderr: work.allowedStderr,
-      base: work.baseFlag
+      base: work.baseFlag,
+      tested: work.testedSha ?? null
     })
   );
   log(`[chreode] ${work.context} = success posted on ${work.sha}`);

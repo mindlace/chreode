@@ -200,6 +200,23 @@ describe('planSignoff', () => {
     expect(plan.versionOnly).toEqual([]);
   });
 
+  it('a findings file that only gained entries runs nothing', () => {
+    const paths = ['chreode.deps.json', 'docs/guide.md'];
+    const plan = planSignoff(cfg, input({ paths, findingsOnly: ['chreode.deps.json'] }));
+    expect(plan.steps.map((s) => s.label)).toEqual(['format']);
+    expect(plan.unmatched).toEqual([]);
+    expect(plan.findingsOnly).toEqual(['chreode.deps.json']);
+  });
+
+  it('any other change to the findings file fires everything, and a rule for it wins', () => {
+    const paths = ['chreode.deps.json'];
+    expect(labels(cfg, input({ paths, findingsOnly: [] }))).toEqual(['lint', 'unit', 'workflows']);
+    const ruled = config([{ match: '*.json', triggers: ['format'] }, ...RULES], STEPS);
+    const plan = planSignoff(ruled, input({ paths, findingsOnly: paths }));
+    expect(plan.steps.map((s) => s.label)).toEqual(['format']);
+    expect(plan.findingsOnly).toEqual([]);
+  });
+
   it('a docs-only change runs only the docs step', () => {
     expect(labels(cfg, input({ paths: ['docs/guide.md'] }))).toEqual(['format']);
   });

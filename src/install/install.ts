@@ -3,6 +3,7 @@ import type { CommandFn, InstallFlags } from '../scheduler/contract/index.js';
 import { resolveDeps, type InstallDeps } from './deps.js';
 import { hookInstallCommand } from './hook-install.js';
 import { logError } from './message.js';
+import { recordInstall } from './record.js';
 import { wrapScriptsCommand } from './wrap-scripts.js';
 
 type PartResult = 'ok' | 'failed' | 'skipped';
@@ -39,6 +40,11 @@ export const installCommand: CommandFn<InstallFlags, InstallDeps> = async (flags
     wrapScriptsCommand({ dryRun: flags.dryRun, config: flags.config }, ctx, recording)
   );
   const hook = await part(() => hookInstallCommand({ dryRun: flags.dryRun }, ctx, recording));
+  let recordable = true;
+  const record = await part(async () => {
+    recordable = await recordInstall({ dryRun: flags.dryRun }, recording);
+    return 0;
+  });
   const protect: PartResult =
     flags.protect === false
       ? 'skipped'
@@ -65,12 +71,15 @@ export const installCommand: CommandFn<InstallFlags, InstallDeps> = async (flags
     // an unloadable config was already reported by wrap-scripts
   }
 
-  d.log(`[chreode] install: wrap-scripts ${wrap}, hook install ${hook}, protect ${protect}`);
+  d.log(
+    `[chreode] install: wrap-scripts ${wrap}, hook install ${hook}, ` +
+      `record ${recordable ? record : 'skipped'}, protect ${protect}`
+  );
 
   if (written.length > 0) {
     const root = await d.root();
     d.log(`[chreode] review and commit: ${written.map((p) => relative(root, p)).join(', ')}`);
   }
 
-  return [wrap, hook, protect].includes('failed') ? 1 : 0;
+  return [wrap, hook, record, protect].includes('failed') ? 1 : 0;
 };

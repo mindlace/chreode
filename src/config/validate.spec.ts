@@ -223,6 +223,19 @@ describe('holds and mediate', () => {
     expect(config.mediate).toEqual(mediate);
   });
 
+  it('accepts packages, [] included, and rejects the wrong shape', () => {
+    for (const packages of [[], ['eslint', '@scope/tool']]) {
+      expect(validateConfig({ steps: [{ ...lint, packages }] }).steps[0]!.packages).toEqual(
+        packages
+      );
+    }
+    for (const packages of ['eslint', [''], [1]]) {
+      expect(problems({ steps: [{ ...lint, packages }] })).toEqual([
+        'steps[0].packages: must be an array of package names ([] means none)'
+      ]);
+    }
+  });
+
   it('rejects whitespace, emptiness and the wrong shape in holds', () => {
     for (const holds of [['port 4173'], [''], [4173], 'port:4173']) {
       expect(problems({ steps: [{ ...lint, holds }] })).toEqual([HOLDS]);
