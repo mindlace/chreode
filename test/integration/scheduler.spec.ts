@@ -645,7 +645,7 @@ describe('chreode scheduler, end to end: run jobs', { timeout: 60_000 }, () => {
 });
 
 describe('chreode scheduler, end to end: check', { timeout: 60_000 }, () => {
-  it('a step that fails in company is rerun alone, passes, and leaves a flake event', async () => {
+  it('a step that fails in company is rerun beside it, passes, and leaves a flake event', async () => {
     const sb = await setup(`node "$FIXTURES/once.mjs" "$MARKER"`);
     const company = start(sb, ['run', '--label', 'company', '--', ...block(sb, 'company')]);
     await sb.release.connected('company', company);
@@ -654,12 +654,15 @@ describe('chreode scheduler, end to end: check', { timeout: 60_000 }, () => {
     await shows(
       check,
       'stderr',
-      /^\[chreode\] unit failed while other work was running; rerunning it alone$/m
+      /^\[chreode\] unit failed while other work was running; rerunning it after the other steps$/m
+    );
+    // The company still runs: the rerun does not wait for it.
+    expect(await check.exit, check.out()).toBe(0);
+    expect(check.text('stderr')).toMatch(
+      /^\[chreode\] unit passed on the rerun: recorded as a flake$/m
     );
     sb.release.release('company');
     expect(await company.exit, company.out()).toBe(0);
-    expect(await check.exit, check.out()).toBe(0);
-    expect(check.text('stderr')).toMatch(/^\[chreode\] unit passed alone: recorded as a flake$/m);
 
     const report = JSON.parse(check.text('stdout')) as RunReport;
     expect(report.exitCode).toBe(0);

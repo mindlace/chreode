@@ -54,7 +54,8 @@ const STEP_KEYS = new Set([
   'supersededBy',
   'policeStderr',
   'timeoutMs',
-  'holds'
+  'holds',
+  'rerun'
 ]);
 const MEDIATE_KEYS = new Set(['match', 'use']);
 const ALLOW_KEYS = new Set(['pattern', 'reason']);
@@ -189,6 +190,9 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
         `${where}.holds: must be an array of resource names (non-empty, no whitespace)`
       );
     }
+    if (step.rerun !== undefined && typeof step.rerun !== 'boolean') {
+      problems.push(`${where}.rerun: must be a boolean`);
+    }
     const t = step.timeoutMs;
     if (t !== undefined && (typeof t !== 'number' || !Number.isFinite(t) || t <= 0)) {
       problems.push(`${where}.timeoutMs: must be a positive number`);
@@ -197,6 +201,7 @@ function validateSteps(raw: unknown, problems: string[]): ResolvedStep[] {
       ...(step as unknown as StepConfig),
       supersededBy: isStringArray(step.supersededBy) ? step.supersededBy : [],
       policeStderr: step.policeStderr === true,
+      rerun: step.rerun !== false,
       holds:
         isStringArray(step.holds) && step.holds.every((h) => /^\S+$/.test(h)) ? step.holds : [],
       timeoutMs: typeof t === 'number' && t > 0 ? t : DEFAULT_TIMEOUT_MS

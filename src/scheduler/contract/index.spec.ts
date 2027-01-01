@@ -13,7 +13,6 @@ describe('contract constants', () => {
       job: 'CHREODE_JOB',
       cores: 'CHREODE_CORES'
     });
-    expect(contract.RERUN_DRAIN_MS).toBe(600_000);
     expect(contract.IDLE_EXIT_MS).toBe(60_000);
     expect(contract.HOLDER_CHECK_MS).toBe(2_000);
     expect(contract.STALL_MS).toBe(30_000);

@@ -119,7 +119,7 @@ export default defineConfig({
 
 `workers(max)` is the smaller of `max` and the unit's allowance, and never below 1. With no allowance it takes 80% of the machine's cores as the allowance.
 
-The allowance is in `CHREODE_CORES`. When the scheduler admits a unit, it sets the variable to the cores the running units leave free at that moment, or half the machine's cores, whichever is more, rounded down and at least 1. A unit that starts on an empty machine gets every core. When chreode runs units one at a time without a scheduler, it sets 80% of the machine's cores. A unit that was forced, and a rerun alone, get no allowance, and the variable is removed. The allowance is advice: nothing enforces it. With no grant, as when a runner is started directly with no scheduler, a value you set by hand is kept.
+The allowance is in `CHREODE_CORES`. When the scheduler admits a unit, it sets the variable to the cores the running units leave free at that moment, or half the machine's cores, whichever is more, rounded down and at least 1. A unit that starts on an empty machine gets every core. When chreode runs units one at a time without a scheduler, it sets 80% of the machine's cores. A unit that was forced gets no allowance, and the variable is removed. The allowance is advice: nothing enforces it. With no grant, as when a runner is started directly with no scheduler, a value you set by hand is kept.
 
 In `chreode.config.ts`, a step that uses a fixed port says so with `holds`, and `mediate` lists the commands agents must not run directly, with the command to use instead:
 
@@ -208,14 +208,14 @@ The hook breaks a habit; it does not defeat an adversary. Stated plainly:
 
 ## The load flake
 
-A step that fails while other work was running, and passes when rerun alone, is a load flake. The scheduler tells the runner when a step ran in company. When such a step fails or times out on its first attempt, chreode will rerun once alone, waiting at most ten minutes for the machine to empty:
+A step that fails while other work was running, and passes when rerun, is a load flake. The scheduler tells the runner when a step ran in company. When such a step fails or times out on its first attempt, chreode reruns it once, after the run's other steps. The rerun waits for a grant like any other unit, and other work carries on beside it:
 
 ```text
-[chreode] <label> failed while other work was running; rerunning it alone
-[chreode] <label> passed alone: recorded as a flake
+[chreode] <label> failed while other work was running; rerunning it after the other steps
+[chreode] <label> passed on the rerun: recorded as a flake
 ```
 
-A pass on the rerun makes the step's outcome `passed-on-rerun`, and the run continues. When the repo has a `flakes` block in `chreode.config.ts`, the flake goes to the flake log (a load flake needs no retry setting in the runner): one event for each failure the reporters recorded in the first attempt, or, when there was none, one event of kind `load` titled "failed under load, passed alone". If the machine does not empty in time, the step keeps its failure. A step that fails alone, fails on stderr, or is interrupted is never rerun. The ledger, the issues and the escalation are described in [flakes.md](flakes.md).
+A pass on the rerun makes the step's outcome `passed-on-rerun`, which counts as a pass. When the repo has a `flakes` block in `chreode.config.ts`, the flake goes to the flake log (a load flake needs no retry setting in the runner): one event for each failure the reporters recorded in the first attempt, or, when there was none, one event of kind `load` titled "failed under load, passed alone". If the rerun gets no grant, the step keeps its failure. A step that fails alone, fails on stderr, is interrupted, or says `rerun: false` is never rerun. The ledger, the issues and the escalation are described in [flakes.md](flakes.md).
 
 ## Tuning
 

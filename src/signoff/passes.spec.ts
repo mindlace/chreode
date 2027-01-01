@@ -16,7 +16,8 @@ const step = (label: string, when: string, supersededBy: string[] = []): Resolve
   supersededBy,
   policeStderr: false,
   timeoutMs: 1000,
-  holds: []
+  holds: [],
+  rerun: true
 });
 
 const CONFIG: ResolvedConfig = {

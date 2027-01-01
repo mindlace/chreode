@@ -39,8 +39,16 @@ describe('validateConfig', () => {
       label: 'lint',
       supersededBy: [],
       policeStderr: false,
+      rerun: true,
       timeoutMs: 600_000
     });
+  });
+
+  it('takes rerun: false and rejects a rerun that is not a boolean', () => {
+    expect(validateConfig({ steps: [{ ...lint, rerun: false }] }).steps[0]?.rerun).toBe(false);
+    expect(problems({ steps: [{ ...lint, rerun: 'no' }] })).toEqual([
+      'steps[0].rerun: must be a boolean'
+    ]);
   });
 
   it('rejects unknown keys at every level', () => {

@@ -39,6 +39,7 @@ export interface PlannedStep {
   policeStderr: boolean;
   timeoutMs: number;
   holds: string[];
+  rerun: boolean;
 }
 
 export type SkipReason =
@@ -194,7 +195,8 @@ export function planSignoff(config: ResolvedConfig, input: PlanInput): Plan {
       command,
       policeStderr: step.policeStderr,
       timeoutMs: step.timeoutMs,
-      holds: step.holds
+      holds: step.holds,
+      rerun: step.rerun
     });
   }
   return { triggers, unmatched, versionOnly, steps, skipped, covered, skippedByFlag };

@@ -44,7 +44,8 @@ const CONFIG: ResolvedConfig = {
       supersededBy: [],
       policeStderr: false,
       timeoutMs: 1000,
-      holds: []
+      holds: [],
+      rerun: true
     }
   ]
 };
@@ -339,6 +340,16 @@ describe('runSignoff', () => {
         'status h signed off by me@example.com',
         'note h ["lint","unit"]'
       ]);
+    });
+
+    it('a step that passed after the failure is not run again', async () => {
+      const over = remembering();
+      const first = harness(over, [FAILS[0]]);
+      expect(await runSignoff(load(TWO), OPTS, at0(first))).toBe(1);
+      expect(ranIn(first)).toEqual(['run lint', 'run unit']);
+      const second = harness(over);
+      expect(await runSignoff(load(TWO), OPTS, at0(second))).toBe(0);
+      expect(ranIn(second)).toEqual(['run lint']);
     });
 
     it('--full and --base run every step', async () => {
@@ -675,6 +686,19 @@ describe('runSignoffReport', () => {
     expect(report.exitCode).toBe(1);
     expect(report.steps.map((s) => s.outcome)).toEqual(['failed']);
     expect(h.events).toEqual(['open', 'run lint', 'close']);
+  });
+
+  it('names every failure at the end, and posts nothing though the last step passed', async () => {
+    const h = harness({}, [FAILS[0], { outcome: 'failed', exitCode: 2 }, {}]);
+    const three = {
+      ...TWO,
+      steps: [...TWO.steps, { ...TWO.steps[1]!, label: 'e2e', run: 'npm run e2e' }]
+    };
+    const report = await runSignoffReport(load(three), OPTS, h.deps);
+    expect(report.exitCode).toBe(1);
+    expect(report.steps.map((s) => s.outcome)).toEqual(['failed', 'failed', 'passed']);
+    expect(h.events).toEqual(['open', 'run lint', 'run unit', 'run e2e', 'close']);
+    expect(h.errors).toEqual(['\n[chreode] FAILED at: lint (exit 1), unit (exit 2)']);
   });
 
   it('a runStep that throws closes the session, exits 1 with one error line', async () => {

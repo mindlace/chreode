@@ -397,7 +397,8 @@ export function createCore(deps: CoreDeps): Core {
         request.want = {
           unitIndex: message.unitIndex,
           attempt: message.attempt,
-          exclusive: message.exclusive,
+          // An older client asks to rerun alone; a rerun shares the machine like any other unit.
+          exclusive: message.exclusive && message.attempt === 1,
           holderPid: message.holderPid,
           wantedAt: deps.now(),
           reason: null,

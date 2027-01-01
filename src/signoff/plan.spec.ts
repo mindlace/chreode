@@ -30,6 +30,7 @@ function config(
     steps: steps.map((s) => ({
       run: `run ${s.label}`,
       holds: [],
+      rerun: true,
       supersededBy: [],
       policeStderr: false,
       timeoutMs: 1000,
@@ -148,7 +149,8 @@ describe('planSignoff', () => {
         command: 'run e2e',
         policeStderr: false,
         timeoutMs: 1000,
-        holds: ['port:4173']
+        holds: ['port:4173'],
+        rerun: true
       }
     ]);
   });

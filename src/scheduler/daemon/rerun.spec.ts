@@ -1,150 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import { fakePolicy } from '../contract/fakes.js';
-import { STALL_MS, type PolicyInput, type SchedulerMessage } from '../contract/index.js';
+import { STALL_MS, type PolicyInput } from '../contract/index.js';
 import { FIRST_TICK_MS } from './sampling.js';
 import { harness } from './testing.js';
 
 const T0 = 1_000_000;
 
-type Queued = Extract<SchedulerMessage, { type: 'queued' }>;
-
-function lastQueued(sent: SchedulerMessage[]): Queued | undefined {
-  return sent.filter((m): m is Queued => m.type === 'queued').at(-1);
-}
-
-const otherOf = (running: number) => ({ kind: 'exclusive', role: 'other', running }) as const;
-const selfOf = (running: number) => ({ kind: 'exclusive', role: 'self', running }) as const;
-
 describe('the rerun', () => {
-  it('holds a rerun while a grant is held, and the policy never sees it', () => {
+  it('is a candidate like any other, and runs beside other work', () => {
     const seen: string[][] = [];
     const policy = fakePolicy((i) => {
       seen.push(i.waiting.map((w) => w.id));
-      return { admit: i.waiting[0]?.id ?? null };
+      return { admit: i.waiting[0]?.id ?? null, cores: 5 };
     });
     const h = harness({ policy });
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const ra = a.enqueue();
+    const [a, b, c] = [h.client(), h.client(), h.client()];
+    for (const x of [a, b, c]) x.hello();
+    a.want(a.enqueue(), 0);
     const rb = b.enqueue();
-    a.want(ra, 0);
-    const before = seen.length;
-    b.want(rb, 0, { attempt: 2, exclusive: true });
-    expect(b.grants()).toEqual([]);
-    expect(b.sent.at(-1)).toEqual({
-      type: 'queued',
-      requestId: rb,
-      ahead: 1,
-      reason: { kind: 'exclusive', role: 'self', running: 1 }
-    });
-    expect(seen.length).toBeGreaterThan(before);
-    expect(seen.slice(before).every((w) => w.length === 0)).toBe(true);
+    b.want(rb, 0, { attempt: 2 });
+    expect(seen).toContainEqual([`${rb}:0:2`]);
+    expect(b.grants()).toEqual([expect.objectContaining({ attempt: 2, cores: 5 })]);
+    c.want(c.enqueue(), 0);
+    expect(c.grants()).toHaveLength(1);
+    expect(h.records('grant').map((g) => g.alongside.length)).toEqual([0, 1, 2]);
   });
 
-  it('gives every other pending want the reason exclusive other while a rerun waits', () => {
+  it('is not alone even when an older client asks for that', () => {
     const h = harness();
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const c = h.client();
-    c.hello();
-    const ra = a.enqueue();
-    const rb = b.enqueue();
-    const rc = c.enqueue();
-    a.want(ra, 0);
-    b.want(rb, 0, { attempt: 2 });
-    c.want(rc, 0);
-    expect(c.grants()).toEqual([]);
-    expect(lastQueued(c.sent)).toEqual({
-      type: 'queued',
-      requestId: rc,
-      ahead: 2,
-      reason: otherOf(1)
-    });
-  });
-
-  it('grants a rerun at once on an empty machine and runs it alone', () => {
-    const seen: { waiting: number; running: number }[] = [];
-    const h = harness({
-      policy: fakePolicy((i) => {
-        seen.push({ waiting: i.waiting.length, running: i.running.length });
-        return { admit: null };
-      })
-    });
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const ra = a.enqueue();
-    const rb = b.enqueue();
-    a.want(ra, 0, { attempt: 2 });
-    expect(a.grants().map((g) => g.attempt)).toEqual([2]);
-    expect(h.records('grant')).toEqual([
-      expect.objectContaining({ requestId: ra, attempt: 2, exclusive: true })
-    ]);
-    // The core granted before it asked the policy, which saw the grant and no waiting unit.
-    expect(seen.at(-1)).toEqual({ waiting: 0, running: 1 });
-    expect(h.records('decision')).toEqual([]);
-    b.want(rb, 0);
-    expect(b.grants()).toEqual([]);
-    expect(lastQueued(b.sent)?.reason).toEqual(otherOf(1));
-  });
-
-  it('returns to normal admission when the rerun’s request is cancelled', () => {
-    const h = harness();
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const c = h.client();
-    c.hello();
-    const ra = a.enqueue();
-    const rb = b.enqueue();
-    const rc = c.enqueue();
-    a.want(ra, 0);
-    b.want(rb, 0, { attempt: 2 });
-    c.want(rc, 0);
-    expect(c.grants()).toEqual([]);
-    b.send({ type: 'cancel', requestId: rb });
-    expect(c.grants().map((g) => g.requestId)).toEqual([rc]);
-  });
-
-  it('returns to normal admission when the rerun’s connection closes', () => {
-    const h = harness();
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const c = h.client();
-    c.hello();
-    const ra = a.enqueue();
-    const rb = b.enqueue();
-    const rc = c.enqueue();
-    a.want(ra, 0);
-    b.want(rb, 0, { attempt: 2 });
-    c.want(rc, 0);
-    expect(c.grants()).toEqual([]);
-    b.drop();
-    expect(c.grants().map((g) => g.requestId)).toEqual([rc]);
-  });
-
-  it('takes two reruns in arrival order of their requests', () => {
-    const h = harness({ ready: false });
-    const a = h.client();
-    a.hello();
-    const b = h.client();
-    b.hello();
-    const ra = a.enqueue();
-    const rb = b.enqueue();
-    b.want(rb, 0, { attempt: 2 });
-    a.want(ra, 0, { attempt: 2 });
-    h.core.ready(h.history);
-    expect(a.grants().map((g) => g.requestId)).toEqual([ra]);
-    expect(b.grants()).toEqual([]);
-    expect(lastQueued(b.sent)?.reason).toEqual(selfOf(1));
+    const [a, b, c] = [h.client(), h.client(), h.client()];
+    for (const x of [a, b, c]) x.hello();
+    a.want(a.enqueue(), 0);
+    b.want(b.enqueue(), 0, { attempt: 2, exclusive: true });
+    c.want(c.enqueue(), 0);
+    expect(b.grants()).toHaveLength(1);
+    expect(c.grants()).toHaveLength(1);
+    expect(h.records('grant').map((g) => g.exclusive)).toEqual([false, false, false]);
   });
 });
 

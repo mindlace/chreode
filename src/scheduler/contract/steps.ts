@@ -40,8 +40,6 @@ export interface StepRunnerOptions {
   env: NodeJS.ProcessEnv;
 }
 
-export const RERUN_DRAIN_MS = 10 * 60_000;
-
 export interface RunReport {
   exitCode: number;
   steps: StepResult[];

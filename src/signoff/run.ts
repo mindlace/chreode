@@ -16,7 +16,7 @@ import { versionOnlyPaths } from '../git/version-only.js';
 import { repoInfo, type RepoInfo } from '../github/status.js';
 import { defaultExec, runShell, type Exec } from '../run/exec.js';
 import { withGrant } from '../run/granted.js';
-import { runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
+import { failureLine, runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
 import { openSession } from '../scheduler/client/index.js';
 import {
   repoId,
@@ -285,7 +285,7 @@ export async function runSignoffReport(
     ...defaultDeps(config, opts, { CHREODE_HEAD: head, CHREODE_FLAKE_LOG: d.flakeLog }, ctx),
     ...overrides
   };
-  const results: StepResult[] = [];
+  let results: StepResult[] = [];
   let stepsFailed = false;
   if (plan.steps.length > 0) {
     const recordPass = passRecorder(passes, plan.steps, { head, now: d.now, exec: d.exec });
@@ -294,7 +294,7 @@ export async function runSignoffReport(
       units: unitsFor(plan.steps, d.repo(), d.cwd())
     });
     try {
-      await runScheduledSteps(plan.steps, {
+      results = await runScheduledSteps(plan.steps, {
         session,
         runStep: d.runStep,
         readTelemetry: d.readTelemetry,
@@ -315,15 +315,8 @@ export async function runSignoffReport(
       await session.close();
     }
   }
-  const last = results.at(-1);
-  if (
-    last !== undefined &&
-    last.outcome !== 'passed' &&
-    last.outcome !== 'allowed-stderr' &&
-    last.outcome !== 'passed-on-rerun'
-  ) {
-    stepsFailed = true;
-  }
+  const failures = failureLine(results);
+  if (failures !== null) stepsFailed = true;
   const allowedStderr = results.filter((r) => r.outcome === 'allowed-stderr').map((r) => r.label);
 
   // 6. Flakes: after the steps, passed or failed, so a flake is charged to the run that saw
@@ -346,6 +339,7 @@ export async function runSignoffReport(
       passes.forget(plan.covered);
     }
   }
+  if (failures !== null) d.error(`\n${failures}`);
   if (stepsFailed || escalated) return { exitCode: 1, steps: results };
 
   // What was tested must be exactly HEAD.

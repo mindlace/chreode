@@ -5,7 +5,7 @@ import { committedPaths, isWorktree, resolveRef } from '../git/change-set.js';
 import { resolveCheckBase, writeCheckNote } from '../git/check-note.js';
 import { versionOnlyPaths } from '../git/version-only.js';
 import { defaultExec, type Exec } from '../run/exec.js';
-import { runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
+import { failureLine, runScheduledSteps, stepRunner, unitsFor } from '../run/scheduled.js';
 import { openSession } from '../scheduler/client/index.js';
 import {
   repoId,
@@ -68,12 +68,6 @@ function defaultDeps(): CheckDeps {
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
-
-const PASSES: ReadonlySet<StepResult['outcome']> = new Set([
-  'passed',
-  'allowed-stderr',
-  'passed-on-rerun'
-]);
 
 /** Why the checkout no longer matches `head`, or null when it is clean and unmoved. */
 function checkoutChange(head: string, exec: Exec): string | null {
@@ -204,8 +198,11 @@ export async function runCheck(
   }
 
   // 6. A failed step
-  const last = results[results.length - 1];
-  if (last !== undefined && !PASSES.has(last.outcome)) return fail(results);
+  const failures = failureLine(results);
+  if (failures !== null) {
+    d.error(`\n${failures}`);
+    return fail(results);
+  }
 
   // 7. What was tested must be exactly HEAD
   const changed = checkoutChange(head, d.exec);

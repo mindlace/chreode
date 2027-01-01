@@ -15,8 +15,7 @@ unavoidable**:
 
 - **Deterministic** — the same change gets the same verdict, every time, on
   any machine. No "it passed when I re-ran it". One exception: a step that
-  failed alongside other work is rerun once alone, and a pass is recorded as a
-  flake.
+  failed alongside other work is rerun once, and a pass is recorded as a flake.
 - **Selective** — the feedback discriminates: a change that weakens the
   codebase fails, and says why, in terms the agent can act on.
 - **Unavoidable** — the agent cannot route around it: no wrapping the gate in
@@ -85,9 +84,11 @@ command is killed.
    [already passed](#steps-that-already-passed). The plan and every skipped step's reason are printed.
 5. **Run** the steps in order. Each step waits for a grant from the machine's scheduler,
    which runs work from every chreode repo side by side when the machine can carry it. A
-   step that fails alongside other work is rerun once alone. Each step runs in its own
-   process group with a hard timeout; policed steps fail on unexpected stderr. Children see
-   `CHREODE_SIGNOFF=1`.
+   failed step does not stop the others: the run ends by naming every failure in one line,
+   `[chreode] FAILED at: lint (exit 1), test (exit 1)`. A step that fails alongside other
+   work is rerun once, after the run's other steps, unless it says `rerun: false`. Each step
+   runs in its own process group with a hard timeout; policed steps fail on unexpected
+   stderr. Children see `CHREODE_SIGNOFF=1`.
 6. **Tail**: refuse if the steps changed the checkout; push; post `<statusContext>` = success
    naming the signer and disclosing any `--skip`'d steps, stderr waived by `--allow-stderr`,
    and `base=<ref>` for `--base`; write the note. A partial run (any of those three) writes
@@ -127,7 +128,7 @@ step when all of these hold:
 - no path changed since then fires one of the step's triggers;
 - the pass is under 24 hours old, since some steps read published data.
 
-So after a failure, a fix reruns the step that failed and only the others its paths trigger.
+So after a failure, a fix reruns the steps that failed and only the others its paths trigger.
 Changes that came with a merge of `origin/<baseBranch>` count too. The note and status are those
 of a full run, and the note names the skipped steps.
 
@@ -156,7 +157,7 @@ when it goes wrong are in [docs/scheduler.md](docs/scheduler.md).
 ## Flakes
 
 A test that fails and then passes on retry is a flake, and a flake is a bug. So is a step
-that fails alongside other work and passes when rerun alone. chreode records each one, files
+that fails alongside other work and passes when rerun. chreode records each one, files
 it as a GitHub issue, and fails signoff when the same flake keeps coming back. The doctrine
 and the fix playbook are in [docs/flakes.md](docs/flakes.md).
 
@@ -247,8 +248,8 @@ with inherited output; the first failure fails the step and names the files and 
 
 **4. Timing check.** `timingStep({ when, timeoutMs? })` adds a step (label `timing`, stderr policed)
 that fails when a branch adds a timing crutch to a test. Place it with the test steps; it runs only
-when there is a range to check. It reads the lines added in `origin/<baseBranch>...HEAD`, so legacy
-code never blocks a merge and an edit that only reformats a line is quiet. It runs no tests. Four
+when there is a range to check, and is never rerun. It reads the lines added in
+`origin/<baseBranch>...HEAD`, so legacy code never blocks a merge and an edit that only reformats a line is quiet. It runs no tests. Four
 rules, each with a stable id:
 
 - `fixed-wait`: a new `waitForTimeout(`, a `setTimeout` promise (including an awaited
@@ -351,16 +352,17 @@ ignores the distinction.
 
 **Steps** run in config order.
 
-| Field          | Type                        | Meaning                                                                                        |
-| -------------- | --------------------------- | ---------------------------------------------------------------------------------------------- |
-| `label`        | string                      | Unique, no whitespace. Used by `--skip`, the note and the status.                              |
-| `run`          | `string \| (ctx) => string` | Shell command. `ctx` is `{ base, head, paths, triggers, isWorktree }`.                         |
-| `when`         | string[]                    | Planned if any listed trigger fired.                                                           |
-| `if`           | `(ctx) => boolean`          | Extra predicate, e.g. only in a worktree.                                                      |
-| `supersededBy` | string[]                    | Dropped when any listed step will also run.                                                    |
-| `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                                           |
-| `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                                              |
-| `holds`        | string[]                    | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together. |
+| Field          | Type                        | Meaning                                                                                                                                  |
+| -------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `label`        | string                      | Unique, no whitespace. Used by `--skip`, the note and the status.                                                                        |
+| `run`          | `string \| (ctx) => string` | Shell command. `ctx` is `{ base, head, paths, triggers, isWorktree }`.                                                                   |
+| `when`         | string[]                    | Planned if any listed trigger fired.                                                                                                     |
+| `if`           | `(ctx) => boolean`          | Extra predicate, e.g. only in a worktree.                                                                                                |
+| `supersededBy` | string[]                    | Dropped when any listed step will also run.                                                                                              |
+| `policeStderr` | boolean                     | Fail a clean exit that wrote non-allowlisted stderr.                                                                                     |
+| `timeoutMs`    | number                      | Hard ceiling; default 10 minutes.                                                                                                        |
+| `holds`        | string[]                    | Machine-wide resources, such as `port:4173`. Steps that hold the same name never run together.                                           |
+| `rerun`        | boolean                     | Rerun once after a failure alongside other work; default true. Say false for a step that gives the same answer every time, such as lint. |
 
 **`afterMerge`** runs only when merging `origin/<baseBranch>` changed the branch. It must
 leave the checkout clean (signoff refuses to run otherwise), so use `npm ci`, which installs
