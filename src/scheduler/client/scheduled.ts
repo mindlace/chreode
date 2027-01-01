@@ -251,7 +251,7 @@ export function scheduledSession(first: Established, deps: ClientDeps): Session 
         const text = describeWait(message.reason);
         deps.onWait(text);
         const line = waitLine(labelOf(want.unitIndex), text);
-        if (line !== lastLine) say(line);
+        if (deps.quietWaits !== true && line !== lastLine) say(line);
         return;
       }
       case 'grant': {

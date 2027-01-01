@@ -4,6 +4,7 @@ import { underGrant } from '../scheduler/contract/env.js';
 import type { StepAttempt } from '../scheduler/contract/index.js';
 import type { PlannedStep } from '../signoff/plan.js';
 import { forwardToGroup, type SignalSource } from './group.js';
+import { keepOutput, type KeptOutput } from './output.js';
 import { decidePolicedOutcome } from './stderr.js';
 
 export { INTERRUPT_GRACE_MS, type SignalSource } from './group.js';
@@ -20,6 +21,8 @@ export interface RunResult {
 export interface RunOptions {
   /** stdout stays live; stderr is piped, buffered and returned. */
   captureStderr?: boolean;
+  /** A file descriptor that takes stdout, and stderr unless it is captured. */
+  outputFd?: number;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   /** Where SIGINT/SIGTERM arrive; defaults to the process. Injectable for tests. */
@@ -45,10 +48,11 @@ export function runWithTimeout(
 ): Promise<RunResult> {
   const capture = opts.captureStderr ?? false;
   const signals: SignalSource = opts.signals ?? process;
+  const out = opts.outputFd ?? 'inherit';
   return new Promise((resolve) => {
     const child = spawn(cmd, {
       shell: true,
-      stdio: capture ? ['inherit', 'inherit', 'pipe'] : 'inherit',
+      stdio: ['inherit', out, capture ? 'pipe' : out],
       detached: true,
       env: opts.env ?? process.env,
       cwd: opts.cwd
@@ -120,10 +124,72 @@ export interface StepRunOptions {
   writeStderr?: (s: string) => void;
   runImpl?: (cmd: string, timeoutMs: number, opts: RunOptions) => Promise<RunResult>;
   now?: () => number;
+  /** Keep the step's output apart and print it whole when the step ends. */
+  keepOutput?: boolean;
+  writeStdout?: (chunk: Uint8Array) => void;
+  openOutput?: (label: string) => KeptOutput | null;
+}
+
+/** How an attempt ended and what is printed about it. */
+interface Verdict {
+  outcome: StepAttempt['outcome'];
+  print: () => void;
+}
+
+function judge(
+  step: PlannedStep,
+  r: RunResult,
+  opts: StepRunOptions,
+  error: (m: string) => void,
+  writeStderr: (s: string) => void
+): Verdict {
+  const withStderr = (outcome: Verdict['outcome'], text: string): Verdict => ({
+    outcome,
+    print: () => {
+      if (r.stderr) writeStderr(r.stderr);
+      error(text);
+    }
+  });
+  const passed: Verdict = { outcome: 'passed', print: () => {} };
+  const failedExit = `\n[chreode] FAILED at: ${step.label} (exit ${r.code})`;
+
+  // First: a run that was cancelled stops, even when the step then outlived its timeout.
+  if (r.interrupted) return withStderr('interrupted', `\n[chreode] INTERRUPTED at: ${step.label}`);
+  if (r.timedOut) return withStderr('timed-out', timeoutMessage(step.label, step.timeoutMs));
+  if (!step.policeStderr) {
+    return r.code === 0 ? passed : { outcome: 'failed', print: () => error(failedExit) };
+  }
+
+  const outcome = decidePolicedOutcome({ code: r.code, stderr: r.stderr }, opts.allowlist);
+  if (outcome.kind === 'pass') return passed;
+  if (outcome.kind === 'fail-exit') return withStderr('failed', failedExit);
+  const offending = (text: string) => () => {
+    error(text);
+    for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
+  };
+  if (opts.allowStderr) {
+    return {
+      outcome: 'allowed-stderr',
+      print: offending(
+        `\n[chreode] ${step.label} wrote unexpected stderr, allowed by --allow-stderr:`
+      )
+    };
+  }
+  return {
+    outcome: 'failed-stderr',
+    print: offending(
+      `\n[chreode] FAILED at: ${step.label}: it exited 0 but wrote unexpected stderr.\n` +
+        `[chreode] A passing step that logs errors is still a failure: fix it at the source.\n` +
+        `[chreode] Allowlisting genuinely benign noise is a reviewed change to stderrAllowlist\n` +
+        `[chreode] in chreode.config.ts, with a reason. --allow-stderr bypasses for one run.\n` +
+        `[chreode] Offending lines:`
+    )
+  };
 }
 
 /** Run one planned step and describe the attempt instead of throwing. Prints what the
- *  signoff run has always printed. `env` overlays the child's environment; `onSpawn` gets the child's pid. */
+ *  signoff run has always printed, or with `keepOutput` a line at the start and the rest as one
+ *  block at the end. `env` overlays the child's environment; `onSpawn` gets the child's pid. */
 export async function runStepAttempt(
   step: PlannedStep,
   opts: StepRunOptions,
@@ -132,64 +198,38 @@ export async function runStepAttempt(
 ): Promise<StepAttempt> {
   const log = opts.log ?? ((m: string) => console.log(m));
   const error = opts.error ?? ((m: string) => console.error(m));
+  const writeStdout = opts.writeStdout ?? ((b: Uint8Array) => void process.stdout.write(b));
   const writeStderr = opts.writeStderr ?? ((s: string) => void process.stderr.write(s));
   const runImpl = opts.runImpl ?? runWithTimeout;
   const now = opts.now ?? Date.now;
 
-  log(`\n[chreode] ${step.label}: ${step.command}`);
-  const startedAt = now();
-  const r = await runImpl(step.command, step.timeoutMs, {
-    captureStderr: step.policeStderr,
-    env: underGrant({ ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1' }, env),
-    onSpawn
-  });
-  const durationMs = now() - startedAt;
-  const attempt = (outcome: StepAttempt['outcome']): StepAttempt => ({
-    outcome,
-    exitCode: r.code,
-    durationMs
-  });
-
-  // First: a run that was cancelled stops, even when the step then outlived its timeout.
-  if (r.interrupted) {
-    if (r.stderr) writeStderr(r.stderr);
-    error(`\n[chreode] INTERRUPTED at: ${step.label}`);
-    return attempt('interrupted');
-  }
-  if (r.timedOut) {
-    if (r.stderr) writeStderr(r.stderr);
-    error(timeoutMessage(step.label, step.timeoutMs));
-    return attempt('timed-out');
-  }
-  if (!step.policeStderr) {
-    if (r.code !== 0) {
-      error(`\n[chreode] FAILED at: ${step.label} (exit ${r.code})`);
-      return attempt('failed');
+  const apart = opts.keepOutput === true;
+  const kept = apart ? (opts.openOutput ?? keepOutput)(step.label) : null;
+  try {
+    if (apart) {
+      const where = kept === null ? '' : ` (output: ${kept.path})`;
+      log(`[chreode] ${step.label}: started: ${step.command}${where}`);
+    } else {
+      log(`\n[chreode] ${step.label}: ${step.command}`);
     }
-    return attempt('passed');
-  }
-
-  const outcome = decidePolicedOutcome({ code: r.code, stderr: r.stderr }, opts.allowlist);
-  if (outcome.kind === 'fail-exit') {
-    if (outcome.rawStderr) writeStderr(outcome.rawStderr);
-    error(`\n[chreode] FAILED at: ${step.label} (exit ${r.code})`);
-    return attempt('failed');
-  }
-  if (outcome.kind === 'fail-stderr') {
-    if (opts.allowStderr) {
-      error(`\n[chreode] ${step.label} wrote unexpected stderr, allowed by --allow-stderr:`);
-      for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
-      return attempt('allowed-stderr');
+    const startedAt = now();
+    const r = await runImpl(step.command, step.timeoutMs, {
+      captureStderr: step.policeStderr,
+      env: underGrant({ ...(opts.env ?? process.env), CHREODE_SIGNOFF: '1' }, env),
+      onSpawn,
+      ...(kept === null ? {} : { outputFd: kept.fd })
+    });
+    const durationMs = now() - startedAt;
+    const { outcome, print } = judge(step, r, opts, error, writeStderr);
+    if (apart) {
+      // Nothing here waits, so no other step's lines fall inside the block.
+      const shown = outcome === 'failed-stderr' ? 'failed' : outcome;
+      log(`[chreode] ${step.label}: ${shown} in ${formatDuration(durationMs)}`);
+      kept?.print(writeStdout);
     }
-    error(
-      `\n[chreode] FAILED at: ${step.label}: it exited 0 but wrote unexpected stderr.\n` +
-        `[chreode] A passing step that logs errors is still a failure: fix it at the source.\n` +
-        `[chreode] Allowlisting genuinely benign noise is a reviewed change to stderrAllowlist\n` +
-        `[chreode] in chreode.config.ts, with a reason. --allow-stderr bypasses for one run.\n` +
-        `[chreode] Offending lines:`
-    );
-    for (const line of outcome.offendingLines) writeStderr(`${line}\n`);
-    return attempt('failed-stderr');
+    print();
+    return { outcome, exitCode: r.code, durationMs };
+  } finally {
+    kept?.discard();
   }
-  return attempt('passed');
 }

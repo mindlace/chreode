@@ -33,4 +33,17 @@ describe('forwardToGroup', () => {
     expect(calls).toEqual([[PID, 'SIGTERM']]);
     expect(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM')).toBe(0);
   });
+
+  it('twelve at once share one listener, each hears the signal, and the last takes it away', () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const signals = new EventEmitter();
+    const steps = Array.from({ length: 12 }, (_, i) => forwardToGroup({ pid: PID + i }, signals));
+    expect(signals.listenerCount('SIGTERM')).toBe(1);
+    signals.emit('SIGTERM');
+    expect(kill).toHaveBeenCalledTimes(12);
+    steps[0]!.dispose();
+    expect(signals.listenerCount('SIGTERM')).toBe(1);
+    for (const step of steps) step.dispose();
+    expect(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM')).toBe(0);
+  });
 });

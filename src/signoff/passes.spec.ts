@@ -14,6 +14,7 @@ const step = (label: string, when: string, supersededBy: string[] = []): Resolve
   run: `run ${label}`,
   when: [when],
   supersededBy,
+  after: [],
   policeStderr: false,
   timeoutMs: 1000,
   holds: [],

@@ -88,6 +88,27 @@ describe('validateConfig', () => {
     ]);
   });
 
+  it('takes after, empty by default, and has no parallel setting', () => {
+    const fmt = { label: 'fmt', run: 'x', when: ['f'], after: ['lint'] };
+    const config = validateConfig({ steps: [lint, fmt] });
+    expect(config.steps.map((s) => s.after)).toEqual([[], ['lint']]);
+    expect(problems({ parallel: true, steps: [lint] })).toEqual(['config: unknown key "parallel"']);
+  });
+
+  it('rejects an after of the wrong type, of itself, unknown or in a cycle', () => {
+    const at = (label: string, after: unknown) => ({ label, run: 'x', when: ['f'], after });
+    expect(problems({ steps: [at('a', 'b')] })).toEqual([
+      'steps[0].after: must be an array of step labels'
+    ]);
+    expect(problems({ steps: [at('a', ['a', 'nope'])] })).toEqual([
+      'step "a": after names itself',
+      'step "a": after names unknown step "nope"'
+    ]);
+    expect(
+      problems({ steps: [at('a', ['b']), at('b', ['c', 'd']), at('c', []), at('d', ['b'])] })
+    ).toEqual(['steps: after makes a cycle: b -> d -> b']);
+  });
+
   it('allows a `when` trigger that no rule emits (the unknown-path fallback can fire it)', () => {
     expect(
       problems({

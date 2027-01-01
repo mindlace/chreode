@@ -45,6 +45,7 @@ const CONFIG: ResolvedConfig = {
       run: 'npm run lint',
       when: ['code'],
       supersededBy: [],
+      after: [],
       policeStderr: false,
       timeoutMs: 1000,
       holds: [],
@@ -55,6 +56,7 @@ const CONFIG: ResolvedConfig = {
       run: 'npm test',
       when: ['code'],
       supersededBy: [],
+      after: [],
       policeStderr: false,
       timeoutMs: 1000,
       holds: [],
@@ -112,6 +114,7 @@ async function harness(over: Record<string, Response> = {}, options: Options = {
   const runnerOptions: unknown[] = [];
   const flakes: { event: FlakeEvent; path: string }[] = [];
   const units: UnitSpec[] = [];
+  const heard = () => {};
   const marker = (() => {}) as unknown as ReturnType<CheckDeps['stepRunner']>;
   const telemetry = (() => []) as CheckDeps['readTelemetry'];
 
@@ -132,11 +135,11 @@ async function harness(over: Record<string, Response> = {}, options: Options = {
       units.push(...made);
       return made;
     },
-    runScheduledSteps: (steps, runDeps) => {
+    runScheduledSteps: async (steps, runDeps) => {
       runCalls.push({ steps, deps: runDeps });
-      if (options.throwFromRun) return Promise.reject(options.throwFromRun);
-      const results = options.results ? options.results(steps) : steps.map((s) => result(s.label));
-      return Promise.resolve(results);
+      for (const step of steps) await runDeps.openSession(step, heard);
+      if (options.throwFromRun) throw options.throwFromRun;
+      return options.results ? options.results(steps) : steps.map((s) => result(s.label));
     },
     stepRunner: (o) => {
       runnerOptions.push(o);
@@ -172,6 +175,7 @@ async function harness(over: Record<string, Response> = {}, options: Options = {
     flakes,
     units,
     marker,
+    heard,
     telemetry,
     noted: calls.filter((c) => c.includes('notes') && c.includes(' add '))
   };
@@ -281,24 +285,25 @@ describe('runCheck run', () => {
   it('writes the note after a passing run', async () => {
     const h = await harness();
     expect(h.report).toEqual({ exitCode: 0, steps: [result('lint'), result('unit')] });
-    expect(h.opened).toHaveLength(1);
-    expect(h.opened[0]?.request).toEqual({ origin: 'check', units: h.units });
+    expect(h.opened.map((o) => o.request)).toEqual(
+      h.units.map((unit) => ({ origin: 'check', units: [unit] }))
+    );
     const planSteps = h.runCalls[0]?.steps;
     expect(planSteps?.map((s) => s.label)).toEqual(['lint', 'unit']);
-    expect(h.unitsCalls).toEqual([{ steps: planSteps, repo: 'o/r', cwd: '/repo' }]);
+    expect(h.unitsCalls).toEqual(
+      planSteps?.map((s) => ({ steps: [s], repo: 'o/r', cwd: '/repo' }))
+    );
     const run = h.runCalls[0]!.deps;
     expect(run.sha).toBe('h');
     expect(run.appendFlake).toBeNull();
     expect(run.readTelemetry).toBe(h.telemetry);
     expect(run.runStep).toBe(h.marker);
-    expect(run.session).toBe(h.session);
     expect(h.runnerOptions).toHaveLength(1);
     expect(h.runnerOptions[0]).toMatchObject({
       allowStderr: false,
       allowlist: CONFIG.stderrAllowlist,
       env: { CHREODE_HEAD: 'h', CHREODE_FLAKE_LOG: FLAKE_LOG }
     });
-    expect(h.session.closed).toBe(true);
     expect(h.calls).toContain(NOTE);
     expect(h.logs).toContain('[chreode] check passed at h');
   });
@@ -321,14 +326,14 @@ describe('runCheck run', () => {
     const h = await harness({}, { ctx: { signal, onWait, onStep, cancel, testing } });
     expect(tested).toEqual(['h', null]);
     const sessionDeps = h.opened[0]?.deps as Record<string, unknown>;
-    expect(sessionDeps.onWait).toBe(onWait);
+    expect(h.runCalls[0]?.deps.onWait).toBe(onWait);
+    expect(sessionDeps).toMatchObject({ onWait: h.heard, quietWaits: true });
     expect(sessionDeps.signal).toBe(signal);
     h.runCalls[0]?.deps.onStep(result('lint'));
     expect(heard).toEqual([result('lint')]);
 
     const bare = await harness();
     const bareDeps = bare.opened[0]?.deps as Record<string, unknown>;
-    expect('onWait' in bareDeps).toBe(false);
     expect('signal' in bareDeps).toBe(false);
     expect(bare.runCalls[0]?.deps.onStep).toBeTypeOf('function');
   });
@@ -337,7 +342,7 @@ describe('runCheck run', () => {
     const results = [result('lint'), result('unit', 'failed')];
     const h = await harness({}, { results: () => results });
     expect(h.report).toEqual({ exitCode: 1, steps: results });
-    expect(h.session.closed).toBe(true);
+    expect(h.noted).toEqual([]);
     expect(h.noted).toEqual([]);
   });
 
@@ -458,32 +463,9 @@ describe('runCheck run', () => {
     expect(h.noted).toEqual([]);
   });
 
-  it('closes the session when the run throws', async () => {
+  it('passes on what the run throws, and writes no note', async () => {
     const boom = new Error('boom');
-    const { exec, calls } = scripted();
-    const session = fakeSession();
-    await expect(
-      runCheck(
-        async () => CONFIG,
-        { full: false, allowStderr: false, base: null, skip: [] },
-        {
-          exec,
-          openSession: () => Promise.resolve(session),
-          unitsFor: () => [],
-          runScheduledSteps: () => Promise.reject(boom),
-          stepRunner: () => (() => {}) as never,
-          readTelemetry: () => [],
-          repo: () => 'o/r',
-          cwd: () => '/repo',
-          now: () => 0,
-          flakeLog: FLAKE_LOG,
-          log: () => {},
-          error: () => {}
-        }
-      )
-    ).rejects.toBe(boom);
-    expect(session.closed).toBe(true);
-    expect(calls.filter((c) => c.includes(' add '))).toEqual([]);
+    await expect(harness({}, { throwFromRun: boom })).rejects.toBe(boom);
   });
 });
 

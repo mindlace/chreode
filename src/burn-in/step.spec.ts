@@ -31,9 +31,14 @@ describe('burnInStep', () => {
     expect(step.if?.(ctx('h', 'h'))).toBe(false);
   });
 
-  it('takes a timeout and validates as a step', () => {
-    const step = burnInStep({ when: ['unit'], timeoutMs: 20 * 60_000 });
-    const config = validateConfig({ steps: [step] });
-    expect(config.steps[0]).toMatchObject({ label: 'burn-in', timeoutMs: 1_200_000 });
+  it('takes a timeout and the steps it comes after, and validates as a step', () => {
+    const step = burnInStep({ when: ['unit'], after: ['test'], timeoutMs: 20 * 60_000 });
+    const test = { label: 'test', run: 'npm test', when: ['unit'] };
+    const config = validateConfig({ steps: [step, test] });
+    expect(config.steps[0]).toMatchObject({
+      label: 'burn-in',
+      after: ['test'],
+      timeoutMs: 1_200_000
+    });
   });
 });

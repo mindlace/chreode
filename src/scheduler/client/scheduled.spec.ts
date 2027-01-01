@@ -140,6 +140,17 @@ describe('scheduled session', () => {
     expect(deps.logs).toEqual([]);
   });
 
+  it('quietWaits: reports the reason and prints nothing', async () => {
+    const { session, conn, deps } = await open({ quietWaits: true });
+    const acquiring = session.acquire(0);
+    await flush();
+    conn.send({ type: 'queued', requestId: 'r1', ahead: 1, reason: { kind: 'ahead', units: 1 } });
+    conn.send(grantFor(0));
+    await acquiring;
+    expect(deps.waits).toEqual([describeWait({ kind: 'ahead', units: 1 }), null]);
+    expect(deps.logs).toEqual([]);
+  });
+
   it('reports each queued reason and logs a changed one once', async () => {
     const { session, conn, deps } = await open();
     const ahead = { kind: 'ahead', units: 2 } as const;

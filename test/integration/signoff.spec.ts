@@ -18,6 +18,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = join(ROOT, 'src/cli.ts');
 const TSX = join(ROOT, 'node_modules/.bin/tsx');
 
+const BUILT = join(ROOT, 'dist/cli.js');
+
 const CONFIG = `const step = (label) =>
   'echo ' + label + ' >> "$RAN_LOG" && echo "' + label + ' $CHREODE_HEAD $CHREODE_FLAKE_LOG" >> "$ENV_LOG"' +
   ' && { test "$FLAKE_STEP" != ' + label + ' || flake; }' +
@@ -293,6 +295,41 @@ describe('chreode signoff, end to end', { timeout: 60_000 }, () => {
     const full = signoff(sb, [], { CHREODE_FULL: '1' });
     expect(full.status, full.out).toBe(0);
     expect(ran(sb)).toEqual(['lint', 'unit']);
+  });
+
+  it('two steps that each wait for the other both pass', () => {
+    const sched = mkdtempSync(join(tmpdir(), 'chs-'));
+    const env: NodeJS.ProcessEnv = { ...sb.env, CHREODE_SCHEDULER_DIR: sched };
+    delete env.CHREODE_LOCK_PATH;
+    // The built CLI: the scheduler is a process of its own, started with plain node.
+    const built = (...args: string[]) =>
+      spawnSync(process.execPath, [BUILT, ...args], { cwd: sb.work, env, encoding: 'utf8' });
+    try {
+      // Steps never run before are admitted together whatever this machine has free.
+      writeFileSync(
+        join(sched, 'policy.json'),
+        JSON.stringify({ policy: 'fit-fifo', params: { unknownBytes: 1, brakeAfterMs: 1e12 } })
+      );
+      // Opening a named pipe waits for its other end, so neither step can end alone.
+      const [one, two] = [join(sb.dir, 'one'), join(sb.dir, 'two')];
+      execFileSync('mkfifo', [one, two]);
+      const steps = [
+        { label: 'a', run: `echo a > ${one} && read x < ${two} && echo a met $x` },
+        { label: 'b', run: `read x < ${one} && echo b > ${two} && echo b met $x` }
+      ].map((s) => ({ ...s, when: ['all'], timeoutMs: 20_000 }));
+      const config = `export default ${JSON.stringify({ steps })};\n`;
+      commit(sb.work, 'chreode.config.ts', config, 'build: run steps side by side');
+
+      const r = built('signoff');
+      const out = `${r.stdout}${r.stderr}`;
+      expect(r.status, out).toBe(0);
+      expect(out).toMatch(/^\[chreode\] a: passed in \d+s\na met b$/m);
+      expect(out).toMatch(/^\[chreode\] b: passed in \d+s\nb met a$/m);
+      expect(statusPosts(sb)).toHaveLength(1);
+    } finally {
+      built('scheduler', 'stop');
+      rmSync(sched, { recursive: true, force: true });
+    }
   });
 });
 

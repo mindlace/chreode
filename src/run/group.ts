@@ -3,6 +3,38 @@ export interface SignalSource {
   off(event: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
 }
 
+type Listener = () => void;
+
+/** Who hears the signals of each source. One pair of listeners per source serves them all, so
+ *  many steps at once do not set off Node's warning about leaked listeners. */
+const hearing = new WeakMap<SignalSource, { all: Set<Listener>; fanOut: Listener }>();
+
+/** Calls `fn` on every SIGINT or SIGTERM arriving at `signals`, until the returned function is
+ *  called. */
+export function onInterrupt(signals: SignalSource, fn: Listener): () => void {
+  let shared = hearing.get(signals);
+  if (shared === undefined) {
+    const all = new Set<Listener>();
+    const fanOut = () => {
+      for (const listener of [...all]) listener();
+    };
+    shared = { all, fanOut };
+    hearing.set(signals, shared);
+    signals.on('SIGINT', fanOut);
+    signals.on('SIGTERM', fanOut);
+  }
+  const { all, fanOut } = shared;
+  // Its own function, so that the same `fn` may be given twice.
+  const listener = () => fn();
+  all.add(listener);
+  return () => {
+    if (!all.delete(listener) || all.size > 0) return;
+    hearing.delete(signals);
+    signals.off('SIGINT', fanOut);
+    signals.off('SIGTERM', fanOut);
+  };
+}
+
 /** After forwarding SIGINT/SIGTERM, how long a step gets to exit before its group is SIGKILLed. */
 export const INTERRUPT_GRACE_MS = 3_000;
 
@@ -53,8 +85,7 @@ export function forwardToGroup(
     graceTimer = setTimeout(() => killGroup('SIGKILL'), INTERRUPT_GRACE_MS);
     graceTimer.unref();
   };
-  signals.on('SIGINT', onSignal);
-  signals.on('SIGTERM', onSignal);
+  const unlisten = onInterrupt(signals, onSignal);
   return {
     killGroup,
     interrupted: () => interrupted,
@@ -63,8 +94,7 @@ export function forwardToGroup(
       // Reap survivors of the leader's exit (e.g. TERM-ignoring grandchildren). A process
       // alone has no survivors once it has exited, and its pid may already be reused.
       if (interrupted && target === 'group') killGroup('SIGKILL');
-      signals.off('SIGINT', onSignal);
-      signals.off('SIGTERM', onSignal);
+      unlisten();
     }
   };
 }
