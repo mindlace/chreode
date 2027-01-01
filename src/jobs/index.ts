@@ -17,6 +17,9 @@ export { QUEUED_LIMIT_MS, START_SLACK_MS } from './store.js';
 /** How long the default startOf lets its command run; the command normally ends in milliseconds. */
 export const START_OF_LIMIT_MS = 2_000;
 
+/** How long a job's own look at its checkout lets git run before it counts as no answer. */
+export const GIT_LIMIT_MS = 5_000;
+
 export const SUBMIT_LOCK_POLL_MS = 50;
 export const SUBMIT_LOCK_MAX_WAIT_MS = 60_000;
 
@@ -110,6 +113,19 @@ export function defaultJobsDeps(): JobsDeps {
       return () => {
         process.off('SIGTERM', fn);
       };
+    },
+    git: (cwd, args) =>
+      execFileSync('git', ['-C', cwd, ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: GIT_LIMIT_MS,
+        killSignal: 'SIGKILL'
+      }),
+    every: (ms, fn) => {
+      const timer = setInterval(fn, ms);
+      timer.unref();
+      return () => clearInterval(timer);
     },
     now: Date.now,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

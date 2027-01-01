@@ -182,6 +182,7 @@ export async function runSignoffReport(
     if (config.afterMerge) {
       d.log(`[chreode] afterMerge: ${config.afterMerge}`);
       const before = d.exec('git', ['rev-parse', 'HEAD']).trim();
+      ctx?.testing(before);
       const command = config.afterMerge;
       const ran = await withGrant(
         {
@@ -228,6 +229,7 @@ export async function runSignoffReport(
 
   // 3. Resolve base
   const head = d.exec('git', ['rev-parse', 'HEAD']).trim();
+  ctx?.testing(head);
   let base: BaseInfo['base'];
   let source: BaseInfo['source'] | 'flag';
   try {
@@ -353,6 +355,7 @@ export async function runSignoffReport(
   }
 
   // 7. Tail
+  ctx?.testing(null);
   if (ctx?.signal.aborted) {
     d.error('[chreode] signoff was cancelled before the push; nothing was pushed or posted');
     return { exitCode: 1, steps: results };

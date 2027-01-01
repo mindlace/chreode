@@ -119,6 +119,7 @@ export async function runCheck(
 
   // 2. Resolve the base
   const head = d.exec('git', ['rev-parse', 'HEAD']).trim();
+  ctx?.testing(head);
   let base: string;
   try {
     base =
@@ -214,6 +215,7 @@ export async function runCheck(
   }
 
   // 8. Cancelled
+  ctx?.testing(null);
   if (ctx?.signal.aborted) return fail(results);
 
   // 9. The note

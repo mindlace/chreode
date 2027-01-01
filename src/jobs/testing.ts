@@ -158,6 +158,10 @@ export interface Harness {
   killed: { pid: number; signal: NodeJS.Signals }[];
   lock: { paths: string[]; held: boolean };
   sigterm: { fire(): void; listeners(): number };
+  /** What git says of the worktree, for the runner's polls. */
+  git: { head: string | Error; status: string | Error; calls: string[] };
+  /** The timers of `every`: `fire` advances the clock by their period and calls each once. */
+  timers: { fire(): void; count(): number };
   /**
    * Writes a job directory with this record, an empty output.log and, when given, runner.pid
    * and runner.start.
@@ -182,6 +186,7 @@ export function record(over: Partial<JobRecord> = {}): JobRecord {
     runnerPid: null,
     waitingFor: null,
     steps: [],
+    testing: null,
     ...over
   };
 }
@@ -208,6 +213,8 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
   const killed: Harness['killed'] = [];
   const lock: Harness['lock'] = { paths: [], held: false };
   const listeners = new Set<() => void>();
+  const git: Harness['git'] = { head: 'a'.repeat(40), status: '', calls: [] };
+  const timers = new Set<{ ms: number; fn: () => void }>();
   let nextPid = 4001;
 
   const deps: JobsDeps = {
@@ -253,6 +260,19 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
         listeners.delete(fn);
       };
     },
+    git: (cwd, args) => {
+      git.calls.push(`${cwd}: ${args.join(' ')}`);
+      const answer = args.includes('rev-parse') ? git.head : git.status;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    every: (ms, fn) => {
+      const timer = { ms, fn };
+      timers.add(timer);
+      return () => {
+        timers.delete(timer);
+      };
+    },
     now: () => clock.t,
     sleep: async (ms) => {
       clock.t += ms;
@@ -283,6 +303,16 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
         for (const fn of [...listeners]) fn();
       },
       listeners: () => listeners.size
+    },
+    git,
+    timers: {
+      fire: () => {
+        for (const { ms, fn } of [...timers]) {
+          clock.t += ms;
+          fn();
+        }
+      },
+      count: () => timers.size
     },
     put(o, pidFile, startFile) {
       const rec = record(o);

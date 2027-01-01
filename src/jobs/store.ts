@@ -47,7 +47,7 @@ export function readStored(deps: JobsDeps, id: string): JobRecord | null {
 }
 
 /** A file in the job directory that holds one decimal number; null when it holds none. */
-function readNumberFile(deps: JobsDeps, id: string, name: string): number | null {
+export function readNumberFile(deps: JobsDeps, id: string, name: string): number | null {
   try {
     const text = deps.fs.readFileSync(path.join(jobDir(deps, id), name), 'utf8').trim();
     return /^\d+$/.test(text) ? Number(text) : null;

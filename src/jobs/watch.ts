@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { JobRecord, WatchOptions } from '../scheduler/contract/index.js';
 import type { JobsDeps } from './deps.js';
 import { isFinal, jobDir, readJob } from './store.js';
+import { touchWatched, WATCH_TOUCH_MS } from './wanted.js';
 
 export const WATCH_POLL_MS = 250;
 export const CANCEL_WAIT_MS = 10_000;
@@ -36,10 +37,15 @@ function copyOutput(deps: JobsDeps, id: string, offset: number, out: WatchOption
 export async function watchJob(deps: JobsDeps, id: string, opts: WatchOptions): Promise<JobRecord> {
   const start = deps.now();
   let offset = 0;
+  let touchedAt: number | null = null;
   for (;;) {
     const job = readJob(deps, id);
     if (!job) throw noSuchJob(id);
     if (opts.signal?.aborted) return job;
+    if (!isFinal(job.state) && (touchedAt === null || deps.now() - touchedAt >= WATCH_TOUCH_MS)) {
+      touchedAt = deps.now();
+      touchWatched(deps, id);
+    }
     offset = copyOutput(deps, id, offset, opts.out);
     if (isFinal(job.state)) return job;
     if (opts.waitMs !== null && deps.now() >= start + opts.waitMs) return job;
@@ -47,7 +53,23 @@ export async function watchJob(deps: JobsDeps, id: string, opts: WatchOptions): 
   }
 }
 
-export async function cancelJob(deps: JobsDeps, id: string): Promise<JobRecord> {
+/** Adds the reason to the job's output. Never fails a cancel. */
+function sayWhy(deps: JobsDeps, id: string, why: string): void {
+  try {
+    deps.fs.writeFileSync(path.join(jobDir(deps, id), 'output.log'), cancelledLine(why) + '\n', {
+      flag: 'a'
+    });
+  } catch {
+    // the job ends all the same
+  }
+}
+
+export function cancelledLine(why: string): string {
+  return `[chreode] cancelled: ${why}`;
+}
+
+/** Ends the job and waits up to CANCEL_WAIT_MS for it; `why` goes into the job's output. */
+export async function cancelJob(deps: JobsDeps, id: string, why?: string): Promise<JobRecord> {
   let job = readJob(deps, id);
   if (!job) throw noSuchJob(id);
   const start = deps.now();
@@ -58,6 +80,7 @@ export async function cancelJob(deps: JobsDeps, id: string): Promise<JobRecord> 
       signalled = true;
       try {
         deps.kill(job.runnerPid, 'SIGTERM');
+        if (why !== undefined) sayWhy(deps, id, why);
       } catch (err) {
         // ESRCH: the runner is gone; the watch carries on and the job will read lost.
         // Anything else means nothing was signalled and nothing will cancel the job.

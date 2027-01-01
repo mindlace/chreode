@@ -3,7 +3,8 @@ import { JOB_RETENTION_MS, JobRefused } from '../scheduler/contract/index.js';
 import type { JobSpec } from '../scheduler/contract/index.js';
 import { readJob, readStored, writeRecord } from './store.js';
 import { submitJob } from './submit.js';
-import { harness, record } from './testing.js';
+import { harness, record, type Harness } from './testing.js';
+import { CANCEL_WAIT_MS } from './watch.js';
 
 const spec = (over: Partial<JobSpec> = {}): JobSpec => ({
   kind: 'signoff',
@@ -59,31 +60,75 @@ describe('submitJob', () => {
     expect(h.lock.held).toBe(false);
   });
 
+  /** A runner that ends as cancelled at the first sleep after its SIGTERM. */
+  const endsOnSigterm = (h: Harness, seen: { lockHeld: boolean }[] = []) => {
+    h.deps.sleep = async (ms) => {
+      h.clock.t += ms;
+      seen.push({ lockHeld: h.lock.held });
+      for (const { pid } of h.killed.splice(0)) h.alive.delete(pid);
+    };
+  };
+
   it.each([
     ['argv', { argv: ['--full', '-x'] }],
+    ['argv order', { argv: ['-x', '--full'] }],
     ['head', { head: 'def' }],
     ['kind', { kind: 'check' as const }]
-  ])('refuses when only %s differs in the same cwd', async (_name, over) => {
+  ])('replaces the active job when its %s differs in the same cwd', async (_name, over) => {
     const h = harness();
     h.ids.push('aaaaaaaa', 'bbbbbbbb');
-    const first = await submitJob(h.deps, spec());
-    const refused = submitJob(h.deps, spec(over));
-    await expect(refused).rejects.toBeInstanceOf(JobRefused);
-    await expect(refused).rejects.toThrow(first.job.id);
-    await expect(refused).rejects.toThrow('signoff');
-    await expect(refused).rejects.toHaveProperty(
-      'message',
-      `job ${first.job.id} (signoff) is already active in this worktree; wait for it with: npx chreode wait ${first.job.id}`
+    await submitJob(h.deps, spec({ argv: ['--full'] }));
+    const seen: { lockHeld: boolean }[] = [];
+    endsOnSigterm(h, seen);
+    const next = await submitJob(h.deps, spec(over));
+    expect(next).toMatchObject({ joined: false, job: { id: 'bbbbbbbb' } });
+    expect(readJob(h.deps, 'aaaaaaaa')?.state).toBe('lost');
+    expect(seen).toEqual([{ lockHeld: false }]);
+    expect(h.lock.held).toBe(false);
+    expect(h.mem.files.get('/s/jobs/aaaaaaaa/output.log')?.toString()).toBe(
+      `[chreode] cancelled: replaced by a new ${next.job.kind} in this worktree\n`
     );
+  });
+
+  const refusal =
+    'job aaaaaaaa (signoff) is already active in this worktree; wait for it with: npx chreode wait aaaaaaaa';
+
+  it('refuses, naming the job, when it has not ended within the cancel limit', async () => {
+    const h = harness();
+    h.ids.push('aaaaaaaa', 'bbbbbbbb');
+    await submitJob(h.deps, spec());
+    const refused = submitJob(h.deps, spec({ head: 'def' }));
+    await expect(refused).rejects.toBeInstanceOf(JobRefused);
+    await expect(refused).rejects.toHaveProperty('message', refusal);
+    expect(h.clock.t).toBe(1_000_000 + CANCEL_WAIT_MS);
+    expect(h.killed).toEqual([{ pid: 4001, signal: 'SIGTERM' }]);
     expect(h.lock.held).toBe(false);
     expect(h.spawned).toHaveLength(1);
   });
 
-  it('treats argv order as a difference', async () => {
+  it('refuses when the runner cannot be signalled, and writes nothing into its output', async () => {
     const h = harness();
-    h.ids.push('aaaaaaaa', 'bbbbbbbb');
-    await submitJob(h.deps, spec({ argv: ['a', 'b'] }));
-    await expect(submitJob(h.deps, spec({ argv: ['b', 'a'] }))).rejects.toBeInstanceOf(JobRefused);
+    h.ids.push('aaaaaaaa');
+    await submitJob(h.deps, spec());
+    h.deps.kill = () => {
+      throw Object.assign(new Error('no'), { code: 'EPERM' });
+    };
+    await expect(submitJob(h.deps, spec({ head: 'def' }))).rejects.toThrow(refusal);
+    expect(h.mem.files.get('/s/jobs/aaaaaaaa/output.log')?.length).toBe(0);
+  });
+
+  it('refuses rather than cancels a job an older chreode made, or for a dry run', async () => {
+    const old = harness();
+    old.put({ id: 'aaaaaaaa', argv: ['--full'], testing: undefined }, '7');
+    old.alive.add(7);
+    await expect(submitJob(old.deps, spec({ head: 'def' }))).rejects.toThrow(refusal);
+    expect(old.killed).toEqual([]);
+
+    const h = harness();
+    h.ids.push('aaaaaaaa');
+    await submitJob(h.deps, spec());
+    await expect(submitJob(h.deps, spec({ argv: ['--dry-run'] }))).rejects.toThrow(refusal);
+    expect(h.killed).toEqual([]);
   });
 
   it('allows a signoff in another cwd', async () => {

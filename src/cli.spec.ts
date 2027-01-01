@@ -383,7 +383,9 @@ describe('main', () => {
   const ctx: RunContext = {
     signal: new AbortController().signal,
     onWait: () => {},
-    onStep: () => {}
+    onStep: () => {},
+    cancel: () => {},
+    testing: () => {}
   };
   const env = {
     CHREODE_FULL: '1',

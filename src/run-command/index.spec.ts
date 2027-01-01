@@ -315,7 +315,9 @@ describe('runCommand', () => {
     const ctx: RunContext = {
       signal: new AbortController().signal,
       onWait: () => {},
-      onStep: () => {}
+      onStep: () => {},
+      cancel: () => {},
+      testing: () => {}
     };
     const withCtx = setup();
     const a = runCommand(flags(), ctx, withCtx.deps);
@@ -395,7 +397,9 @@ describe('runCommand', () => {
       const ctx: RunContext = {
         signal: new AbortController().signal,
         onWait: () => {},
-        onStep: () => {}
+        onStep: () => {},
+        cancel: () => {},
+        testing: () => {}
       };
       const done = runCommand(json(), ctx, t.deps);
       (await started(t)).emit('exit', 0, null);

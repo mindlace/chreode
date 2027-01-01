@@ -22,8 +22,8 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-it('runs a real detached job runner to the end', async () => {
-  const api = createJobs({
+function realJobs() {
+  return createJobs({
     spawnRunner: (id, spec, outputFd) => {
       const child = spawn(TSX, [FIXTURE, id], {
         detached: true,
@@ -37,6 +37,10 @@ it('runs a real detached job runner to the end', async () => {
       return child.pid;
     }
   });
+}
+
+it('runs a real detached job runner to the end', async () => {
+  const api = realJobs();
   const { job, joined } = await api.submitJob({
     kind: 'run',
     cwd: dir,
@@ -52,4 +56,16 @@ it('runs a real detached job runner to the end', async () => {
   expect(done.runnerPid).toEqual(expect.any(Number));
   expect(out.text()).toContain('fixture ran run --label x --no-detach -- true');
   expect(readFileSync(join(dir, 'jobs', job.id, 'runner.pid'), 'utf8')).toBe(String(job.runnerPid));
+});
+
+it('a job that cancels itself ends the command it is running', async () => {
+  const api = realJobs();
+  const argv = ['--', 'cancel-itself'];
+  const env = { ...process.env };
+  const { job } = await api.submitJob({ kind: 'run', cwd: dir, argv, head: null, env });
+  const out = sink();
+  const done = await api.watchJob(job.id, { waitMs: null, out });
+  expect(done).toMatchObject({ state: 'cancelled', exitCode: 130 });
+  expect(out.text()).toContain('[chreode] cancelled: the fixture asked\n');
+  expect(out.text()).toContain('was killed by SIGTERM');
 });

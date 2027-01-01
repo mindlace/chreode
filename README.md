@@ -66,7 +66,8 @@ npx chreode scheduler stop      # stop the scheduler
 Wire them into `package.json` as `"signoff": "chreode signoff"` and
 `"branch-protection": "chreode protect"`. Run signoff instead of pushing: it pushes for you.
 Signoff is a job: the command submits it and watches it, and the work carries on if the
-command is killed.
+command is killed, as long as the code is unchanged. A new commit, a different signoff or check in
+the same worktree, or edits while nobody is watching cancel it.
 
 ### `chreode signoff`
 
