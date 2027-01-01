@@ -188,6 +188,31 @@
     </section>
   </section>
 
+  <section id="sec-unwanted">
+    <h2>Drop work nobody wants</h2>
+    <p>Today a job outlives the command that asked for it, and only Ctrl-C at a terminal or
+      <code>chreode cancel</code> ends it. That is right when an agent's shell command times out: the
+      signoff is still good. It is wrong when the agent stopped it to add a fix. The two look the same
+      from the command's exit, so chreode goes by the code instead.</p>
+    <ul>
+      <li><strong>A new commit ends the old run.</strong> When HEAD in a worktree is no longer the
+        commit a <code>signoff</code> or <code>check</code> is testing, that job is cancelled, its
+        running steps included. It could not pass anyway: a run that ends on another commit posts
+        nothing.</li>
+      <li><strong>A new request replaces the old one.</strong> A different <code>signoff</code> or
+        <code>check</code> in the same worktree cancels the one there, instead of being refused. The
+        same request at the same commit still joins it.</li>
+      <li><strong>Edits count once nobody is watching.</strong> If the asking command has gone and
+        tracked files have changed, the job is cancelled.</li>
+      <li><strong>An unwatched <code>chreode run</code> is dropped only while it waits.</strong> If it
+        is still in the queue 5 minutes after its last watcher left, it is cancelled. Once started it
+        runs to its end, since stopping it halfway may do harm.</li>
+    </ul>
+    <p>A signoff on unchanged code carries on unwatched, and <code>chreode wait</code> still finds it.
+      Merging main moves HEAD too, so the run's own merge step is not counted. Each cancelled job says
+      why in its output. Steps that had already passed stay recorded.</p>
+  </section>
+
   <section id="sec-guard">
     <h2>When memory runs short</h2>
 
@@ -273,20 +298,21 @@
         <tr><th scope="row">2</th><td>chreode</td><td>The memory guard replaces the brakes, and the log records page reads.</td></tr>
         <tr><th scope="row">3</th><td>chreode</td><td>Skip steps that already passed.</td></tr>
         <tr><th scope="row">4</th><td>chreode</td><td>Report every failure. Rerun a failed step beside other work.</td></tr>
-        <tr><th scope="row">5</th><td>chreode</td><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
-        <tr><th scope="row">6</th><td>sfhousing</td><td>A free port for each browser test run.</td></tr>
-        <tr><th scope="row">7</th><td>sfhousing</td><td>Turn on <code>parallel</code>, with <code>after</code> where steps share files. Includes the timed comparison.</td></tr>
-        <tr><th scope="row">8</th><td>chreode</td><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
-        <tr><th scope="row">9</th><td>chreode</td><td>Stop and requeue.</td></tr>
-        <tr><th scope="row">10</th><td>chreode</td><td>Memory budget to 75%.</td></tr>
-        <tr><th scope="row">11</th><td>chreode</td><td>Remove named holds, once no worktree uses them.</td></tr>
+        <tr><th scope="row">5</th><td>chreode</td><td>Drop work nobody wants.</td></tr>
+        <tr><th scope="row">6</th><td>chreode</td><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
+        <tr><th scope="row">7</th><td>sfhousing</td><td>A free port for each browser test run.</td></tr>
+        <tr><th scope="row">8</th><td>sfhousing</td><td>Turn on <code>parallel</code>, with <code>after</code> where steps share files. Includes the timed comparison.</td></tr>
+        <tr><th scope="row">9</th><td>chreode</td><td>Share between worktrees, longest step first, and a limit on how long a large job can be passed.</td></tr>
+        <tr><th scope="row">10</th><td>chreode</td><td>Stop and requeue.</td></tr>
+        <tr><th scope="row">11</th><td>chreode</td><td>Memory budget to 75%.</td></tr>
+        <tr><th scope="row">12</th><td>chreode</td><td>Remove named holds, once no worktree uses them.</td></tr>
       </tbody>
     </table>
-    <p>PRs 1 to 4 help at once and go out as one release. PR 5 is the largest and brings most of the
-      gain for a lone agent, through PR 7.</p>
+    <p>PRs 1 to 5 help at once and go out as one release. PR 6 is the largest and brings most of the
+      gain for a lone agent, through PR 8.</p>
     <aside data-kind="note"><strong>Files sfhousing's steps may share</strong> <code>.svelte-kit/</code>
       (the type check, unit tests and the app build), and <code>.wrangler/</code> with its local
-      database (browser tests and burn-in). PR 7 lists what each step writes before choosing the
+      database (browser tests and burn-in). PR 8 lists what each step writes before choosing the
       <code>after</code> links.</aside>
   </section>
 
