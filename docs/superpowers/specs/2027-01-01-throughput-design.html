@@ -1,0 +1,302 @@
+<article>
+  <header>
+    <h1>Throughput first</h1>
+    <p>One scheduling rule in place of a set of brakes: run as much requested work at once as memory
+      allows, whether one agent is asking or ten.</p>
+  </header>
+
+  <section id="sec-purpose">
+    <h2>Purpose</h2>
+    <p>chreode exists to manage test contention on one machine and to finish the requested work as
+      soon as possible. Today it mostly protects the machine. This design makes throughput the goal
+      and memory the limit.</p>
+    <p>Four promises follow, and each gets a test:</p>
+    <ol>
+      <li><strong>An empty machine never waits.</strong> If chreode is running nothing, the first
+        choice in the queue starts at once, whatever the machine shows.</li>
+      <li><strong>Every wait has a real reason.</strong> Beside other work, a job waits only because
+        memory does not fit it, chreode's own jobs fill the cores, memory is thrashing, or it comes
+        after another step.</li>
+      <li><strong>A lone agent gets the whole machine.</strong> Sharing starts when a second worktree
+        asks.</li>
+      <li><strong>chreode manages only what it dispatched.</strong> Other programs are never
+        stopped, and their CPU use never delays a job.</li>
+    </ol>
+  </section>
+
+  <section id="sec-evidence">
+    <h2>Evidence</h2>
+    <p>From the scheduler's log on a 15-core machine with 25.8 GB of memory, 27 December 2026 to
+      1 January 2027. CPU use is read at scheduling decisions, so those figures are approximate.</p>
+    <table id="tbl-evidence">
+      <caption>Where the time goes</caption>
+      <thead>
+        <tr><th scope="col">Finding</th><th scope="col">Measured</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Typical cores in use, one worktree asking</th><td>1.2 of 15</td></tr>
+        <tr><th scope="row">Typical cores in use, several asking</th><td>3.9 of 15</td></tr>
+        <tr><th scope="row">Busy time with exactly one job running</th><td>489 of 669 minutes; others were waiting for 296 of them</td></tr>
+        <tr><th scope="row">First in the queue held by the 8-second pause</th><td>249 minutes</td></tr>
+        <tr><th scope="row">Held for memory</th><td>128 minutes</td></tr>
+        <tr><th scope="row">Held by a brake</th><td>31 minutes; 21 of them on a macOS "warning" alone, with almost no swap writes</td></tr>
+        <tr><th scope="row">Measuring outside load on an empty machine</th><td>19 minutes</td></tr>
+        <tr><th scope="row">Held for cores</th><td>17 minutes</td></tr>
+        <tr><th scope="row">Failed steps rerun alone (whole log, from 28 November)</th><td>15 reruns: 13 failed again, 2 passed</td></tr>
+      </tbody>
+    </table>
+    <p>The largest cause is not in the table. A signoff asks for its steps one at a time, so a lone
+      agent never offers the scheduler more than one job.</p>
+    <p><strong>What to expect.</strong> Packing the steps of past signoffs by their real durations and
+      peak memory into today's 15.5 GB budget takes one of 1,350 seconds to about 870, and most others
+      down by a third to a half. That is a best case: it assumes steps do not slow each other, and it
+      ignores steps that must take turns.</p>
+  </section>
+
+  <section id="sec-basis">
+    <h2>What it is based on</h2>
+    <ul>
+      <li><strong>List scheduling</strong> (Graham): never leave a resource idle while waiting work
+        fits. For basic job models, any order then finishes within about twice the best possible
+        time. <a href="https://www.csc.kth.se/tcs/projects/publications/PPrecCmax.pdf">Svensson's paper</a>
+        covers the bound.</li>
+      <li><strong>Two kinds of resource</strong> (<a href="https://research.google.com/pubs/archive/43438.pdf">Borg</a>):
+        short CPU slows work, short memory kills it. So memory is reserved and CPU is shared.</li>
+      <li><strong>Dominant Resource Fairness</strong>
+        (<a href="https://www.cs.berkeley.edu/%7Ealig/papers/drf.pdf">Ghodsi et al.</a>): serve
+        whoever holds the smallest share of the resource they use most.</li>
+      <li><strong>Measure lost work, not proxies</strong>
+        (<a href="https://www.pdl.cmu.edu/PDL-FTP/NVM/tmo_asplos22.pdf">Meta's TMO</a>): the amount of
+        swap in use says little. macOS has no stall measure that we use, so pages read back in from
+        swap stand in for it.</li>
+    </ul>
+  </section>
+
+  <section id="sec-rule">
+    <h2>The scheduling rule</h2>
+    <p>A new policy, <code>throughput</code>, replaces <code>fit-fifo</code> as the default. It runs
+      whenever a job arrives, a job ends or a new sample is read.</p>
+    <ol>
+      <li><strong>Choose the worktree with the smallest share.</strong> Its share is the larger of its
+        part of the memory budget and its part of the cores. Ties go to the one that has waited
+        longest. The worktree is the git root of the directory the job was asked from.</li>
+      <li><strong>Choose its next job.</strong> A single command (<code>chreode run</code> or a direct
+        run) goes before signoff and check steps, because an agent is waiting on it. Among steps, the
+        one expected to take longest goes first, so that it is not left to run by itself at the end.
+        A step with no history counts as longest.</li>
+      <li><strong>Start it if nothing is running.</strong> No other test applies.</li>
+      <li><strong>Otherwise start it if it fits.</strong> Its expected memory must fit the budget, and
+        chreode's own jobs must be using fewer than all but one of the cores.</li>
+      <li><strong>If memory does not fit it, hold its place.</strong> Work out when enough memory will
+        be free from the running jobs' expected ends. Another job may start meanwhile only if it
+        should end by then, or if it fits in what will be left over. One job holds a place at a time,
+        and keeps it until it starts.</li>
+    </ol>
+
+    <section id="sec-memory">
+      <h3>Memory</h3>
+      <p>Estimates stay as they are: the most a command used in its last ten runs, or 6 GB for one with
+        no history. A running job counts as the larger of its estimate and what it uses now. The
+        budget stays at 60% of memory until <a href="#sec-requeue">requeueing</a> has shipped. A job
+        larger than the budget counts as the whole budget, so it runs by itself rather than never.</p>
+    </section>
+
+    <section id="sec-cores">
+      <h3>Cores</h3>
+      <p>Nothing is reserved by past peak. A running job counts as the cores it is using now. Until its
+        first reading, about two seconds, it counts as its past typical peak, so that a burst does not
+        start on stale numbers.</p>
+      <p><code>CHREODE_CORES</code>, which test runners use to choose their worker count, becomes the
+        free cores or half the machine's cores, whichever is more. On an empty machine it is every
+        core. It stays advice.</p>
+    </section>
+
+    <section id="sec-removed">
+      <h3>What goes away</h3>
+      <table id="tbl-removed">
+        <caption>Rules removed from the scheduler</caption>
+        <thead>
+          <tr><th scope="col">Rule</th><th scope="col">Why</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Cores reserved by past peak</th><td>Suites use what they are given, so the estimate grows until each one demands an empty machine.</td></tr>
+          <tr><th scope="row">Outside CPU load</th><td>chreode is where test work goes. Work that skips it should be sent through it.</td></tr>
+          <tr><th scope="row">8-second pause after each start</th><td>Expected memory is already reserved. New commands reserve 6 GB, so they need no exception either.</td></tr>
+          <tr><th scope="row">At most 5 jobs at once</th><td>Memory and cores already limit it.</td></tr>
+          <tr><th scope="row">Swap-write, kernel CPU and "warning" brakes</th><td>Replaced by the memory guard below.</td></tr>
+          <tr><th scope="row">Reruns alone on the machine</th><td>They stop everyone and rarely change the result.</td></tr>
+          <tr><th scope="row">Named holds such as <code>port:4173</code></th><td>Repos pick free ports. See <a href="#sec-ports">Ports</a>.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </section>
+
+  <section id="sec-steps">
+    <h2>Steps run side by side</h2>
+    <p><code>signoff</code> and <code>check</code> ask for every planned step at once.</p>
+
+    <section id="sec-after">
+      <h3>Steps that must take turns</h3>
+      <p>A step may list others in a new field, <code>after</code>. It waits until each of those that is
+        planned has ended, passed or failed. This is for steps in one worktree that write the same
+        files. A cycle or an unknown label is a config error.</p>
+      <pre><code data-lang="ts">{ label: 'burn-in', run: '…', when: ['unit', 'e2e'], after: ['test:e2e'] }</code></pre>
+      <aside data-kind="warning"><strong>Warning</strong> Steps that run one at a time today can hide
+        shared files. Existing configs must not change behaviour on an upgrade, so a config opts in
+        with <code>parallel: true</code>. Without it, each step comes after the one before.</aside>
+    </section>
+
+    <section id="sec-failures">
+      <h3>Failures</h3>
+      <ul>
+        <li>A failed step does not stop the others. The run reports every failure at the end, so one
+          round of fixes can cover them all.</li>
+        <li>A step that fails while sharing the machine is rerun once, as an ordinary job, after the
+          other steps of its run have ended. Other agents' work carries on beside it. If it then passes,
+          it counts as passed and is recorded as a flake, as now.</li>
+        <li>The <code>timing</code> and <code>lint</code> kinds of step give the same answer every
+          time. A step can say so with <code>rerun: false</code>.</li>
+      </ul>
+    </section>
+
+    <section id="sec-output">
+      <h3>Output</h3>
+      <p>Steps running together would mix their lines. Each step's output is kept apart and printed
+        whole when it ends, with one live line as each step starts and ends. The run finishes with a
+        list of failed steps. The check for unexpected stderr works per step, as now.</p>
+    </section>
+
+    <section id="sec-skip">
+      <h3>Skip what already passed</h3>
+      <p>Today only a complete signoff is remembered. Each step's pass is now recorded with the commit
+        it passed on. On the next run, a planned step is skipped if all of these hold:</p>
+      <ul>
+        <li>that commit is an ancestor of HEAD;</li>
+        <li>the step's command is the same;</li>
+        <li>no file changed since then triggers the step, by the repo's own rules;</li>
+        <li>the pass is under 24 hours old, since some steps read published data.</li>
+      </ul>
+      <p>This trusts the rules exactly as far as a signoff already does. After a failure, a one-line fix
+        reruns the failed step and only the others it affects. If main moves, its changes count
+        too.</p>
+      <p>Records are kept in the worktree's own git directory, because installed packages and other
+        ignored files differ between worktrees. Only a clean pass is recorded: not a rerun, not one with
+        stderr waived. <code>--full</code> ignores the records. Steps replaced by another
+        (<code>supersededBy</code>) are dropped first, so a skipped <code>lint</code> does not bring
+        back <code>format</code>.</p>
+    </section>
+  </section>
+
+  <section id="sec-guard">
+    <h2>When memory runs short</h2>
+
+    <section id="sec-thrash">
+      <h3>Stop starting</h3>
+      <p>While other jobs run, nothing new starts if either holds for 10 seconds:</p>
+      <ul>
+        <li>macOS reports "critical" memory pressure; or</li>
+        <li>it reports "warning" <em>and</em> pages are being read back in from swap faster than
+          8 MB/s.</li>
+      </ul>
+      <p>Total swap and swap writes play no part: idle pages being pushed out is normal. The 8 MB/s
+        figure is a first guess. The log records page reads from the first release, and the figure is
+        set from them.</p>
+    </section>
+
+    <section id="sec-requeue">
+      <h3>Stop and requeue</h3>
+      <p>If pressure stays "critical" for 10 seconds, chreode stops the newest signoff or check step
+        and puts it back in the queue.</p>
+      <ul>
+        <li>Only steps that chreode dispatched for <code>signoff</code> or <code>check</code> can be
+          stopped. They are already safe to repeat, since a failed one may be rerun.</li>
+        <li><code>chreode run -- …</code> is never stopped. chreode dispatched it, but the command can
+          be anything, such as an upload, and repeating it may do harm.</li>
+        <li>Programs chreode did not start are never touched.</li>
+        <li>At least one job is always left running, and a step is stopped at most once per run.</li>
+        <li>The step's expected memory is raised to at least what it had reached. Being stopped is
+          neither a failure nor a flake, and its duration is left out of the history.</li>
+      </ul>
+      <p>The scheduler asks the client that owns the step, which ends the step's process group the way
+        a timeout or a cancel does now.</p>
+      <p>With this in place, the memory budget can rise from 60%. It goes to 75% in its own PR, kept
+        only if steps are rarely stopped.</p>
+    </section>
+  </section>
+
+  <section id="sec-ports">
+    <h2>Ports</h2>
+    <p>chreode has no idea what a port is. <code>port:4173</code> is a label sfhousing supplies so that
+      two runs never share it, and it means only one worktree on the machine can run browser tests at a
+      time. In sfhousing, each run picks a free port and passes it to its server and its tests. The
+      label then goes from sfhousing's config, and later the feature goes from chreode.</p>
+  </section>
+
+  <section id="sec-compat">
+    <h2>Old and new versions together</h2>
+    <p>Worktrees update at different times, and all share one scheduler.</p>
+    <ul>
+      <li>A client may now have several jobs waiting on one request. An older client still asks for one
+        at a time, and that keeps working.</li>
+      <li>A new client says what it understands in its hello, as it does now for wait reasons. Steps of
+        a client that does not understand "stop and requeue" are never chosen for it.</li>
+      <li>A new client that reaches an older scheduler asks for one step at a time.</li>
+      <li>With no scheduler at all, steps still run one at a time under the machine lock.</li>
+    </ul>
+  </section>
+
+  <section id="sec-proof">
+    <h2>How we know it works</h2>
+    <ul>
+      <li><strong>The same sfhousing commit, signed off both ways</strong> with <code>--full</code> and
+        nothing else running. The target is at least 30% less time, with the same steps passing and no
+        step hitting its time limit.</li>
+      <li><strong><code>chreode scheduler report</code></strong> gains three figures: cores in use while
+        work waits, waiting time by reason, and each run's total time beside its longest step.</li>
+      <li><strong>The four promises</strong> are unit tests of the policy.</li>
+    </ul>
+    <p>One comparison is enough for each claim. The suites that signoff runs anyway are not run again
+      to prove it.</p>
+  </section>
+
+  <section id="sec-prs">
+    <h2>Pull requests</h2>
+    <p>Each is useful by itself and can ship alone, in this order.</p>
+    <table id="tbl-prs">
+      <caption>One change per pull request</caption>
+      <thead>
+        <tr><th scope="col">PR</th><th scope="col">Repo</th><th scope="col">Change</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">1</th><td>chreode</td><td>Remove the pause, outside load, core reservations and job limit. An empty machine starts at once. Cores count as used now.</td></tr>
+        <tr><th scope="row">2</th><td>chreode</td><td>The memory guard replaces the brakes, and the log records page reads.</td></tr>
+        <tr><th scope="row">3</th><td>chreode</td><td>Skip steps that already passed.</td></tr>
+        <tr><th scope="row">4</th><td>chreode</td><td>Report every failure. Rerun a failed step beside other work.</td></tr>
+        <tr><th scope="row">5</th><td>chreode</td><td>Steps side by side: several jobs per request, <code>after</code>, <code>parallel</code> and separate output.</td></tr>
+        <tr><th scope="row">6</th><td>sfhousing</td><td>A free port for each browser test run.</td></tr>
+        <tr><th scope="row">7</th><td>sfhousing</td><td>Turn on <code>parallel</code>, with <code>after</code> where steps share files. Includes the timed comparison.</td></tr>
+        <tr><th scope="row">8</th><td>chreode</td><td>Share between worktrees, longest step first, and hold a place for a large job.</td></tr>
+        <tr><th scope="row">9</th><td>chreode</td><td>Stop and requeue.</td></tr>
+        <tr><th scope="row">10</th><td>chreode</td><td>Memory budget to 75%.</td></tr>
+        <tr><th scope="row">11</th><td>chreode</td><td>Remove named holds, once no worktree uses them.</td></tr>
+      </tbody>
+    </table>
+    <p>PRs 1 to 4 help at once and go out as one release. PR 5 is the largest and brings most of the
+      gain for a lone agent, through PR 7.</p>
+    <aside data-kind="note"><strong>Files sfhousing's steps may share</strong> <code>.svelte-kit/</code>
+      (the type check, unit tests and the app build), and <code>.wrangler/</code> with its local
+      database (browser tests and burn-in). PR 7 lists what each step writes before choosing the
+      <code>after</code> links.</aside>
+  </section>
+
+  <section id="sec-out">
+    <h2>Left out</h2>
+    <ul>
+      <li>Moving work to other machines.</li>
+      <li>Changing a job's worker count once it has started.</li>
+      <li>Making individual suites use less memory. It is the real limit, so it is the next place to
+        look once this has shipped.</li>
+      <li>A quiet machine for benchmarks. Today's port label never gave them one.</li>
+    </ul>
+  </section>
+</article>
