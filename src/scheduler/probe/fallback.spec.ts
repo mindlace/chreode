@@ -73,6 +73,7 @@ describe('fallbackProbe', () => {
       pressureLevel: 1,
       swapUsedBytes: null,
       swapOutPages: null,
+      swapInPages: null,
       compressorBytes: null,
       freeBytes: 123_456,
       kernelCpuMs: null,

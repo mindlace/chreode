@@ -6,8 +6,8 @@ import type {
   WaitReason,
   WaitingUnit
 } from '../contract/index.js';
-import { brakeSignals } from './brakes.js';
-import { DEFAULTS, resolveParams } from './params.js';
+import { SAMPLE_GAP_MS, thrashSignals } from './brakes.js';
+import { DEFAULTS, resolveParams, type FitFifoParams } from './params.js';
 
 const RECHECK_MS = 5000;
 const BRAKE_RECHECK_MS = 2000;
@@ -29,6 +29,15 @@ function earliestEnd(running: RunningUnit[]): number | null {
     if (earliest === null || end < earliest) earliest = end;
   }
   return earliest;
+}
+
+/** The signals to hold work back for: memory has thrashed for long enough, and still does. */
+function brakeSignals(input: PolicyInput, params: FitFifoParams): string[] {
+  const { now, sample } = input;
+  const since = input.thrashingSince ?? null;
+  if (sample === null || since === null || now - since < params.brakeAfterMs) return [];
+  if (now - sample.at > SAMPLE_GAP_MS) return [];
+  return thrashSignals(sample, input.previousSample, params);
 }
 
 function decide(input: PolicyInput): PolicyDecision {
@@ -67,11 +76,11 @@ function decide(input: PolicyInput): PolicyDecision {
     return admission(head.id, cores);
   }
 
-  // 3. brake
-  const signals = brakeSignals(input.sample, input.previousSample, cores, params);
+  // 3. memory is thrashing
+  const signals = brakeSignals(input, params);
   if (signals.length > 0) {
     refuseAll({ kind: 'brake', signals: [...signals] });
-    return decision(null, BRAKE_RECHECK_MS, [...signals]);
+    return decision(null, BRAKE_RECHECK_MS, signals);
   }
 
   // 4. the head fits: memory for what it is expected to need, and a core to start on
@@ -118,7 +127,7 @@ function decide(input: PolicyInput): PolicyDecision {
 
 export const fitFifo: Policy = {
   name: 'fit-fifo',
-  version: 4,
+  version: 5,
   defaults: { ...DEFAULTS },
   decide
 };

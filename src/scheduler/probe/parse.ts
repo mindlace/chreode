@@ -19,6 +19,7 @@ export interface VmStatReading {
   freeBytes: number | null;
   compressorBytes: number | null;
   swapOutPages: number | null;
+  swapInPages: number | null;
 }
 
 const UNITS: Record<string, number> = { B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3 };
@@ -75,7 +76,8 @@ export function parseVmStat(out: string): VmStatReading {
   return {
     freeBytes: bytes('Pages free'),
     compressorBytes: bytes('Pages occupied by compressor'),
-    swapOutPages: pages('Swapouts')
+    swapOutPages: pages('Swapouts'),
+    swapInPages: pages('Swapins')
   };
 }
 

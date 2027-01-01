@@ -30,6 +30,7 @@ export function darwinMachine(
       pressureLevel: sysctl?.pressureLevel ?? 1,
       swapUsedBytes: sysctl?.swapUsedBytes ?? null,
       swapOutPages: vm?.swapOutPages ?? null,
+      swapInPages: vm?.swapInPages ?? null,
       compressorBytes: vm?.compressorBytes ?? null,
       freeBytes: vm?.freeBytes ?? deps.os.freemem(),
       ...kernel.read(),

@@ -2,11 +2,13 @@
 
 ## What it does
 
-chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory, swap or kernel CPU show pressure (or the load average, where whole-machine CPU use cannot be measured), while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
+chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It never kills or slows work that is running. Units that hold the same named resource, such as a fixed port, never run together. What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
 **An empty machine never waits.** When chreode is running nothing, the first unit in the queue starts at once, whatever the machine shows. Two signoffs take turns: when a step ends, a unit that is already waiting is offered the room before the next step of the same signoff asks for it.
 
 **Beside other work**, the next unit starts as soon as its memory fits and the running units use fewer than all but one of the cores. There is no pause between starts and no limit on how many units run. A running unit counts as the cores it uses now; until that has been read, a few seconds after it starts, it counts as what its earlier runs used, or 1 with no history. CPU used by other programs is not counted, so it never holds a unit back. Nothing throttles a unit, so together the running units can use more than the machine has for a time.
+
+**When memory thrashes**, nothing new starts beside running work. That is when, for ten seconds without a break, macOS reports critical memory pressure, or reports a warning while pages are read back from swap faster than 8 MB a second. The first calm sample ends it. Swap in use, pages written to swap, kernel CPU and the load average play no part. Where memory pressure is not measured, as on Linux, this never holds a unit back.
 
 **How much memory a unit needs.** A command that has run before is taken to need the most any of its last ten runs used. A command line not seen before is sized from every run under its label, at the 90th percentile, so that one huge run does not make each new focused test look huge.
 
@@ -223,15 +225,13 @@ Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the
 { "policy": "fit-fifo", "params": { "memFraction": 0.5 } }
 ```
 
-| Parameter                 | Default | Meaning                                                                                                     |
-| ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `memFraction`             | 0.6     | Share of physical memory chreode units may be estimated to use.                                             |
-| `unknownBytes`            | 6e9     | Assumed peak of a unit with no history.                                                                     |
-| `brakePressureLevel`      | 2       | Brake at this memory pressure level or above.                                                               |
-| `brakeSwapOutPagesPerSec` | 500     | Brake when swap-out between two samples exceeds this rate.                                                  |
-| `brakeKernelCpuCores`     | 1.5     | Brake when kernel_task used more than this many cores between two readings.                                 |
-| `brakeLoadPerCore`        | 1.5     | Brake when the one-minute load average per core exceeds this, and whole-machine CPU use cannot be measured. |
-| `shortUnitMs`             | 30000   | A unit expected to take no longer may pass a blocked one while longer work holds that one back.             |
+| Parameter                | Default | Meaning                                                                                                     |
+| ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------- |
+| `memFraction`            | 0.6     | Share of physical memory chreode units may be estimated to use.                                             |
+| `unknownBytes`           | 6e9     | Assumed peak of a unit with no history.                                                                     |
+| `brakeSwapInPagesPerSec` | 500     | At a memory pressure warning, pages read back from swap each second above which memory counts as thrashing. |
+| `brakeAfterMs`           | 10000   | How long memory must thrash before nothing new starts.                                                      |
+| `shortUnitMs`            | 30000   | A unit expected to take no longer may pass a blocked one while longer work holds that one back.             |
 
 A name that is not in this table is ignored, so a file that still sets a parameter of an older version keeps working.
 

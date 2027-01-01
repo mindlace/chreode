@@ -93,13 +93,14 @@ const hot = {
   kernelCores: 0
 } satisfies MachineSample;
 
-const calm = { ...hot, pressureLevel: 1 } satisfies MachineSample;
-// the load limit is brakeLoadPerCore (1.5) x 12 cores = 18
-const loadInput = (loadAvg1: number) =>
+/** Critical memory pressure for `ms`, beside one running unit. */
+const thrashInput = (ms: number | null, over: Partial<PolicyInput> = {}) =>
   input({
     running: [running('r1')],
-    waiting: [waiting('a')],
-    sample: { ...calm, loadAvg1 }
+    waiting: [waiting('a'), waiting('b')],
+    sample: hot,
+    thrashingSince: ms === null ? null : NOW - ms,
+    ...over
   });
 
 const backfillRunning = [
@@ -158,6 +159,7 @@ const emptyHot = input({
   machine: fifteen,
   waiting: [waiting('a', est(100 * GB, 1000)), waiting('b'), waiting('c')],
   sample: { ...hot, busyCores: 15 },
+  thrashingSince: NOW - 60_000,
   lastAdmissionAt: NOW - 1
 });
 
@@ -170,9 +172,8 @@ const cases: PolicyInput[] = [
   besideInput(null, null),
   input({ running: [running('r1')] }),
   input({ running: [running('r1')], waiting: [waiting('a')], lastAdmissionAt: null }),
-  input({ running: [running('r1')], waiting: [waiting('a'), waiting('b')], sample: hot }),
-  loadInput(18.1),
-  loadInput(18),
+  thrashInput(10_000),
+  thrashInput(9_999),
   input({
     running: [running('r1', { estimate: est(20 * GB, 60_000) })],
     waiting: [waiting('a', est(40 * GB, 1000)), waiting('b')]
@@ -221,7 +222,7 @@ const cases: PolicyInput[] = [
 describe('fitFifo', () => {
   it('identifies itself', () => {
     expect(fitFifo.name).toBe('fit-fifo');
-    expect(fitFifo.version).toBe(4);
+    expect(fitFifo.version).toBe(5);
     expect(fitFifo.defaults).toEqual(DEFAULTS);
   });
 
@@ -257,12 +258,8 @@ describe('fitFifo', () => {
       });
     });
 
-    it('step 4: brake', () => {
-      expect(
-        decide(
-          input({ running: [running('r1')], waiting: [waiting('a'), waiting('b')], sample: hot })
-        )
-      ).toEqual({
+    it('brakes after ten seconds of thrashing', () => {
+      expect(decide(thrashInput(10_000))).toEqual({
         admit: null,
         braked: ['pressure'],
         reasons: {
@@ -273,16 +270,23 @@ describe('fitFifo', () => {
       });
     });
 
-    it('step 4: the load signal is judged against the machine cores', () => {
-      expect(decide(loadInput(18.1))).toEqual({
-        admit: null,
-        braked: ['load'],
-        reasons: { a: { kind: 'brake', signals: ['load'] } },
-        recheckInMs: 2000
-      });
-      const atLimit = decide(loadInput(18));
-      expect(atLimit.braked).toEqual([]);
-      expect(atLimit.admit).toBe('a');
+    it('does not brake for a moment of pressure', () => {
+      for (const d of [decide(thrashInput(9_999)), decide(thrashInput(null))]) {
+        expect(d.braked).toEqual([]);
+        expect(d.admit).toBe('a');
+      }
+    });
+
+    it('follows brakeAfterMs', () => {
+      expect(decide(thrashInput(500, { params: { brakeAfterMs: 500 } })).braked).toEqual([
+        'pressure'
+      ]);
+    });
+
+    it('does not brake on a sample more than ten seconds old', () => {
+      const at = (ms: number) => thrashInput(60_000, { sample: { ...hot, at: NOW - ms } });
+      expect(decide(at(10_000)).braked).toEqual(['pressure']);
+      expect(decide(at(10_001)).admit).toBe('a');
     });
 
     it('step 6: the head fits exactly', () => {

@@ -2,14 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULTS, resolveParams } from './params.js';
 
 describe('fit-fifo params', () => {
-  it('holds exactly the seven defaults', () => {
+  it('holds exactly the five defaults', () => {
     expect(DEFAULTS).toEqual({
       memFraction: 0.6,
       unknownBytes: 6e9,
-      brakePressureLevel: 2,
-      brakeSwapOutPagesPerSec: 500,
-      brakeKernelCpuCores: 1.5,
-      brakeLoadPerCore: 1.5,
+      brakeSwapInPagesPerSec: 500,
+      brakeAfterMs: 10_000,
       shortUnitMs: 30_000
     });
   });
@@ -20,14 +18,22 @@ describe('fit-fifo params', () => {
   });
 
   it('keeps a parameter set to 0', () => {
-    const p = resolveParams({ shortUnitMs: 0, brakeSwapOutPagesPerSec: 0 });
+    const p = resolveParams({ shortUnitMs: 0, brakeSwapInPagesPerSec: 0 });
     expect(p.shortUnitMs).toBe(0);
-    expect(p.brakeSwapOutPagesPerSec).toBe(0);
+    expect(p.brakeSwapInPagesPerSec).toBe(0);
   });
 
   it('ignores names it does not know', () => {
-    // maxRunning and settleMs were parameters once, so an old policy.json may name them.
-    const named = { somethingElse: 9, maxRunning: 2, settleMs: 0 };
+    // All but the first were parameters once, so an old policy.json may name them.
+    const named = {
+      somethingElse: 9,
+      maxRunning: 2,
+      settleMs: 0,
+      brakePressureLevel: 1,
+      brakeSwapOutPagesPerSec: 0,
+      brakeKernelCpuCores: 0,
+      brakeLoadPerCore: 0
+    };
     expect(resolveParams(named)).toEqual(DEFAULTS);
   });
 
@@ -64,8 +70,8 @@ describe('fit-fifo params', () => {
   });
 
   it('uses a finite number as given, whatever its size or sign', () => {
-    const p = resolveParams({ shortUnitMs: -1, brakeSwapOutPagesPerSec: 1e12 });
+    const p = resolveParams({ shortUnitMs: -1, brakeSwapInPagesPerSec: 1e12 });
     expect(p.shortUnitMs).toBe(-1);
-    expect(p.brakeSwapOutPagesPerSec).toBe(1e12);
+    expect(p.brakeSwapInPagesPerSec).toBe(1e12);
   });
 });

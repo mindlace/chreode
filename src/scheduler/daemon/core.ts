@@ -146,6 +146,7 @@ export function createCore(deps: CoreDeps): Core {
     stopped: false,
     sample: null,
     previousSample: null,
+    thrashingSince: null,
     braked: [],
     lastAdmissionAt: null,
     idleSince: deps.now(),
