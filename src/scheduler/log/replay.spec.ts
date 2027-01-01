@@ -78,7 +78,7 @@ describe('replay', () => {
     }
   });
 
-  it('a 0.4.x decision record, with none of the CPU fields, replays under fit-fifo 2', () => {
+  it('a 0.4.x decision record, with none of the CPU fields, replays under today’s fit-fifo', () => {
     const old = decision('w1') as Extract<LogRecord, { type: 'decision' }>;
     const unit = (label: string) => ({
       key: { repo: 'r', label, variant: '' },
@@ -120,7 +120,6 @@ describe('replay', () => {
     } satisfies PolicyInput['sample'];
     const empty: LogRecord = { ...old, input: { ...old.input, sample, waiting } };
     const beside: LogRecord = { ...old, input: { ...old.input, sample, waiting, running } };
-    expect(fitFifo.version).toBe(3);
     expect(replay([empty, beside], fitFifo, {})).toEqual({
       policy: 'fit-fifo',
       decisions: 2,

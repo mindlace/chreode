@@ -7,7 +7,6 @@ import {
   type WaitingUnit,
   type WaitReason
 } from '../contract/index.js';
-import { outsideCores } from './cpu.js';
 import { makeGrant } from './grants.js';
 import { reasonFor, waitingId, type CoreCtx, type RequestEntry } from './state.js';
 
@@ -76,34 +75,12 @@ function rerunStep(ctx: CoreCtx, rerun: RequestEntry): void {
   }
 }
 
-/** Adds the time since the last step to the request that has waited on purpose since then. */
-function countBusyWait({ state, deps }: CoreCtx): void {
-  for (const request of state.requests) {
-    if (request.busySince === null) continue;
-    request.busyWaitedMs += Math.max(0, deps.now() - request.busySince);
-    request.busySince = null;
-  }
-}
-
-/**
- * The candidates of an empty machine, given in arrival order: those that wanted a unit before it
- * emptied come first. Nothing starts until it has been measured, and in that time the request whose
- * unit ended asks again; being older, it would take every turn. A want made as it emptied is late.
- */
-function inTurn({ state }: CoreCtx, candidates: Candidate[]): Candidate[] {
-  const { emptiedAt } = state;
-  if (emptiedAt === null) return candidates;
-  const waited = (c: Candidate): boolean => (c.request.want?.wantedAt ?? emptiedAt) < emptiedAt;
-  return [...candidates.filter(waited), ...candidates.filter((c) => !waited(c))];
-}
-
 export function admissionStep(ctx: CoreCtx): void {
   const { state, deps } = ctx;
   const history = state.history;
   if (history === null || state.stopped) return;
 
   cancelRecheck(ctx);
-  countBusyWait(ctx);
   let candidates: Candidate[] = [];
   const rerun = state.requests.find((r) => r.want?.attempt === 2);
   if (rerun !== undefined) {
@@ -119,7 +96,6 @@ export function admissionStep(ctx: CoreCtx): void {
   }
 
   const held = state.grants.size;
-  if (held === 0) candidates = inTurn(ctx, candidates);
   const others: WaitReason = { kind: 'exclusive', role: 'other', running: held };
 
   // Step 3: a shared holds entry with a held grant.
@@ -171,20 +147,17 @@ export function admissionStep(ctx: CoreCtx): void {
       origin: c.request.spec.origin,
       enqueuedAt: c.request.enqueuedAt,
       wantedAt: want.wantedAt,
-      busyWaitedMs: c.request.busyWaitedMs,
       estimate: history.estimate(unit.key)
     };
   });
-  const now = deps.now();
   const input: PolicyInput = {
-    now,
+    now: deps.now(),
     machine: deps.machine,
     sample: state.sample,
     previousSample: state.previousSample,
     running,
     waiting,
     lastAdmissionAt: state.lastAdmissionAt,
-    outsideCores: outsideCores(state.outside, now, held === 0),
     params: deps.params
   };
 
@@ -202,12 +175,6 @@ export function admissionStep(ctx: CoreCtx): void {
 
   if (decision !== null) {
     state.braked = [...decision.braked];
-    // A wait on purpose is no stall: the clock starts again at the next step.
-    if (decision.deliberate === true) {
-      state.stallSince = null;
-      const head = candidates[0];
-      if (head !== undefined) head.request.busySince = deps.now();
-    }
     const ids = candidates.map((c) => c.id);
     // Nothing logged yet counts as no admission, no brake and no candidate.
     const previous = state.lastDecision ?? { admit: null, braked: [], ids: [] };
