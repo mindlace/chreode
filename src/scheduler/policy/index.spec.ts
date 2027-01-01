@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PolicyInput } from '../contract/index.js';
 import { fitFifo } from './fit-fifo.js';
 import { getPolicy } from './index.js';
+import { throughput } from './throughput.js';
 
 const input: PolicyInput = {
   now: 100_000,
@@ -30,6 +31,10 @@ describe('getPolicy', () => {
     expect(policy.name).toBe('fit-fifo');
     expect(policy.version).toBe(5);
     expect(Object.keys(policy.defaults)).toHaveLength(5);
+  });
+
+  it('returns the throughput policy', () => {
+    expect(getPolicy('throughput')).toBe(throughput);
   });
 
   it('throws for an unknown name and lists the known names', () => {

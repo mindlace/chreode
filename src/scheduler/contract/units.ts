@@ -22,6 +22,8 @@ export interface RequestSpec {
   origin: Origin;
   jobId: string | null;
   units: UnitSpec[];
+  /** The root of the worktree it was asked from, which shares the machine; absent from an older client. */
+  worktree?: string;
 }
 
 const SCHEME_AND_AUTHORITY = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;

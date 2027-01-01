@@ -1,7 +1,8 @@
 import type { Policy } from '../contract/index.js';
 import { fitFifo } from './fit-fifo.js';
+import { throughput } from './throughput.js';
 
-const POLICIES: Policy[] = [fitFifo];
+const POLICIES: Policy[] = [throughput, fitFifo];
 const registry = new Map<string, Policy>(POLICIES.map((policy) => [policy.name, policy]));
 
 export function getPolicy(name: string): Policy {

@@ -25,7 +25,7 @@ export interface TestClient {
   hello(pid?: number, knows?: unknown): void; // protocol PROTOCOL, pid default 100; knows is what this client sends
   enqueue(
     units?: Partial<UnitSpec>[],
-    opts?: { requestId?: string; origin?: Origin; jobId?: string | null }
+    opts?: { requestId?: string; origin?: Origin; jobId?: string | null; worktree?: string }
   ): string;
   want(
     requestId: string,
@@ -198,6 +198,7 @@ export function harness(
             requestId,
             origin: o.origin ?? 'run',
             jobId: o.jobId ?? null,
+            ...(o.worktree === undefined ? {} : { worktree: o.worktree }),
             units: specs.map((spec) => {
               units += 1;
               return {

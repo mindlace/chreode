@@ -288,6 +288,18 @@ describe('core messages', () => {
       { type: 'nope' },
       { type: 'enqueue', request: { requestId: 'r', origin: 'run', jobId: null, units: [] } },
       {
+        type: 'enqueue',
+        request: {
+          requestId: 'r',
+          origin: 'run',
+          jobId: null,
+          worktree: null,
+          units: [
+            { key: { repo: 'r', label: 'u', variant: '' }, cwd: '/', command: 'c', holds: [] }
+          ]
+        }
+      },
+      {
         type: 'want',
         requestId: 'r1',
         unitIndex: '0',

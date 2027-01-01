@@ -152,8 +152,9 @@ payloads.
 
 Every chreode repo on the machine shares one scheduler. `signoff`, `check` and `run` each run
 as a job, and the steps of a job ask the scheduler for a turn. The scheduler runs work side by
-side when the machine can carry it. Setting a repo up, the commands, tuning, and what to do
-when it goes wrong are in [docs/scheduler.md](docs/scheduler.md).
+side when the machine can carry it, and shares the machine between worktrees. Setting a repo
+up, the commands, tuning, and what to do when it goes wrong are in
+[docs/scheduler.md](docs/scheduler.md).
 
 ## Flakes
 

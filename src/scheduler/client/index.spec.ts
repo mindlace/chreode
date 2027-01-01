@@ -174,7 +174,13 @@ describe('openSession', () => {
     });
     expect(sched.last().received[1]).toEqual({
       type: 'enqueue',
-      request: { requestId: 'r1', origin: 'signoff', jobId: null, units: request.units }
+      request: {
+        requestId: 'r1',
+        origin: 'signoff',
+        jobId: null,
+        units: request.units,
+        worktree: '/work/app'
+      }
     });
     expect(deps.logs).toEqual([]);
   });

@@ -1,5 +1,5 @@
 import type { MachineSample } from '../contract/index.js';
-import type { FitFifoParams } from './params.js';
+import type { SharedParams } from './params.js';
 
 /** Samples further apart than this, or older than this, say nothing about the machine now. */
 export const SAMPLE_GAP_MS = 10_000;
@@ -18,7 +18,7 @@ function swapInRate(sample: MachineSample, previous: MachineSample | null): numb
 export function thrashSignals(
   sample: MachineSample,
   previous: MachineSample | null,
-  params: FitFifoParams
+  params: SharedParams
 ): string[] {
   if (sample.pressureLevel === 4) return ['pressure'];
   if (sample.pressureLevel !== 2) return [];

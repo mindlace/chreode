@@ -6,20 +6,16 @@ import type {
   WaitReason,
   WaitingUnit
 } from '../contract/index.js';
-import { SAMPLE_GAP_MS, thrashSignals } from './brakes.js';
-import { DEFAULTS, resolveParams, type FitFifoParams } from './params.js';
-
-const RECHECK_MS = 5000;
-const BRAKE_RECHECK_MS = 2000;
-
-/** The cores a unit uses now; until that has been read, its past peak, or 1 with no history. */
-function coresOf(unit: RunningUnit): number {
-  return unit.liveCores ?? unit.estimate?.peakCores ?? 1;
-}
-
-function liveBytes(unit: RunningUnit): number {
-  return unit.tree?.footprintBytes ?? unit.tree?.rssBytes ?? 0;
-}
+import {
+  allowance,
+  BRAKE_RECHECK_MS,
+  brakeSignals,
+  bytesOf,
+  expectedBytes,
+  loadOf,
+  RECHECK_MS
+} from './common.js';
+import { DEFAULTS, resolveParams } from './params.js';
 
 function earliestEnd(running: RunningUnit[]): number | null {
   let earliest: number | null = null;
@@ -31,20 +27,11 @@ function earliestEnd(running: RunningUnit[]): number | null {
   return earliest;
 }
 
-/** The signals to hold work back for: memory has thrashed for long enough, and still does. */
-function brakeSignals(input: PolicyInput, params: FitFifoParams): string[] {
-  const { now, sample } = input;
-  const since = input.thrashingSince ?? null;
-  if (sample === null || since === null || now - since < params.brakeAfterMs) return [];
-  if (now - sample.at > SAMPLE_GAP_MS) return [];
-  return thrashSignals(sample, input.previousSample, params);
-}
-
 function decide(input: PolicyInput): PolicyDecision {
   const params = resolveParams(input.params);
   const { now, running, waiting } = input;
   const { cores } = input.machine;
-  const needed = (unit: WaitingUnit): number => unit.estimate?.peakBytes ?? params.unknownBytes;
+  const needed = (unit: WaitingUnit): number => expectedBytes(unit, params);
   const reasons: Record<string, WaitReason> = {};
   const decision = (
     admit: string | null,
@@ -54,7 +41,7 @@ function decide(input: PolicyInput): PolicyDecision {
   // The next unit is looked at right after this one, with no pause.
   const admission = (id: string, freeCores: number): PolicyDecision => ({
     ...decision(id, 0),
-    cores: Math.max(1, Math.floor(Math.max(freeCores, cores / 2)))
+    cores: allowance(input.machine, freeCores)
   });
   // Every waiting unit other than the head and the admitted one is "ahead".
   const markAhead = (admitted: string | null): void => {
@@ -84,21 +71,9 @@ function decide(input: PolicyInput): PolicyDecision {
   }
 
   // 4. the head fits: memory for what it is expected to need, and a core to start on
-  let used = 0;
-  let usedCores = 0;
-  // What the short running units use: they are soon gone.
-  let shortUsed = 0;
+  const { roomBytes: room, freeCores, coresFull } = loadOf(input, params);
   const isShort = (unit: WaitingUnit | RunningUnit): boolean =>
     unit.estimate !== null && unit.estimate.durationMs <= params.shortUnitMs;
-  for (const unit of running) {
-    const bytes = Math.max(unit.estimate?.peakBytes ?? params.unknownBytes, liveBytes(unit));
-    used += bytes;
-    usedCores += coresOf(unit);
-    if (isShort(unit)) shortUsed += bytes;
-  }
-  const room = input.machine.totalMemBytes * params.memFraction - used;
-  const freeCores = Math.max(0, cores - usedCores);
-  const coresFull = usedCores >= cores - 1;
   const fits = (unit: WaitingUnit): boolean => needed(unit) <= room;
   if (fits(head) && !coresFull) {
     markAhead(head.id);
@@ -116,6 +91,9 @@ function decide(input: PolicyInput): PolicyDecision {
   const end = earliestEnd(running);
   // A short unit may pass whatever the running units' ends, but only while longer work holds the
   // head back. Once short units alone do, no more pass, so a stream of them cannot starve the head.
+  const shortUsed = running
+    .filter(isShort)
+    .reduce((total, unit) => total + bytesOf(unit, params), 0);
   const heldByLong = needed(head) > room + shortUsed;
   const mayPass = (unit: WaitingUnit): boolean =>
     unit.estimate !== null &&

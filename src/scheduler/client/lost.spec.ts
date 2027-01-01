@@ -61,7 +61,13 @@ describe('losing the scheduler while an acquire is pending', () => {
       { type: 'hello', protocol: 1, chreodeVersion: '9.9.9', pid: 100, knows: ['no-cores'] },
       {
         type: 'enqueue',
-        request: { requestId: 'r2', origin: 'signoff', jobId: null, units: request.units }
+        request: {
+          requestId: 'r2',
+          origin: 'signoff',
+          jobId: null,
+          units: request.units,
+          worktree: '/work/app'
+        }
       },
       {
         type: 'want',
@@ -247,7 +253,13 @@ describe('losing the scheduler while idle', () => {
     expect(sched.connections[1].received.slice(1)).toEqual([
       {
         type: 'enqueue',
-        request: { requestId: 'r2', origin: 'signoff', jobId: null, units: request.units }
+        request: {
+          requestId: 'r2',
+          origin: 'signoff',
+          jobId: null,
+          units: request.units,
+          worktree: '/work/app'
+        }
       },
       {
         type: 'want',
@@ -264,7 +276,13 @@ describe('losing the scheduler while idle', () => {
     expect(sched.connections[2].received.slice(1)).toEqual([
       {
         type: 'enqueue',
-        request: { requestId: 'r3', origin: 'signoff', jobId: null, units: request.units }
+        request: {
+          requestId: 'r3',
+          origin: 'signoff',
+          jobId: null,
+          units: request.units,
+          worktree: '/work/app'
+        }
       },
       {
         type: 'want',

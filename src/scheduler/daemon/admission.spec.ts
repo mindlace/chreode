@@ -8,6 +8,7 @@ import {
   type WaitReason
 } from '../contract/index.js';
 import { fitFifo } from '../policy/fit-fifo.js';
+import { throughput } from '../policy/throughput.js';
 import { FIRST_TICK_MS } from './sampling.js';
 import { harness, type TestClient } from './testing.js';
 
@@ -325,6 +326,51 @@ describe('admission step', () => {
     });
   });
 
+  describe('what a waiting client is told as the queue moves', () => {
+    /** One client whose want each later step gives the next of these reasons. */
+    async function toldOf(reasons: WaitReason[], knows?: unknown): Promise<WaitReason[]> {
+      let reason = reasons[0] as WaitReason;
+      const h = harness({
+        policy: fakePolicy((i) => ({
+          recheckInMs: 1000,
+          reasons: Object.fromEntries(i.waiting.map((w) => [w.id, reason]))
+        }))
+      });
+      const c = h.client();
+      c.hello(100, knows);
+      c.want(c.enqueue(), 0);
+      for (const next of reasons.slice(1)) {
+        reason = next;
+        await h.advance(1000);
+      }
+      expect(statusOf(c).waiting[0]?.reason.kind).toBe(reason.kind);
+      return queued(c.sent).map((q) => q.reason);
+    }
+    const ahead = (units: number): WaitReason => ({ kind: 'ahead', units });
+    const noCores: WaitReason = { kind: 'no-cores', neededCores: 1, freeCores: 0 };
+    const noRoom = (freeBytes: number): WaitReason => ({
+      kind: 'no-room',
+      neededBytes: 9e9,
+      freeBytes
+    });
+
+    it('is not told again when only its place changes', async () => {
+      expect(await toldOf([ahead(3), ahead(1), ahead(2)])).toEqual([ahead(3)]);
+    });
+
+    it('is told once of a wait for CPU while it moves in and out of first place', async () => {
+      const moves = [ahead(1), noCores, ahead(1), noCores, ahead(2)];
+      expect(await toldOf(moves)).toEqual([ahead(1), noCores]);
+      const older = await toldOf(moves, null);
+      expect(older).toEqual([ahead(1), { kind: 'brake', signals: ['cpu'] }]);
+    });
+
+    it('is told of free memory in whole gigabytes', async () => {
+      const moves = [noRoom(3.1e9), noRoom(3.9e9), noRoom(2.9e9)];
+      expect(await toldOf(moves)).toEqual([noRoom(3.1e9), noRoom(2.9e9)]);
+    });
+  });
+
   describe('a want with no reason', () => {
     const cases: [string, ReturnType<typeof fakePolicy>][] = [
       [
@@ -553,6 +599,119 @@ describe('admission step', () => {
         [ra, 1],
         [rb, 1]
       ]);
+    });
+  });
+
+  describe('with the throughput policy', () => {
+    const unit = (label: string) => ({ key: { repo: 'r', label, variant: '' } });
+    const release = (c: TestClient, grantId: string): void =>
+      c.send({
+        type: 'release',
+        grantId,
+        outcome: { state: 'passed', exitCode: 0, durationMs: 1000 }
+      });
+
+    it('keeps when a want was first held for memory, until it is granted', async () => {
+      // The budget is 10.3 GB, so nothing runs beside `big`.
+      const seen: PolicyInput[] = [];
+      let braked = false;
+      const h = harness({
+        policy: {
+          ...throughput,
+          decide: (i) => {
+            seen.push(i);
+            if (!braked) return throughput.decide(i);
+            const reasons = Object.fromEntries(i.waiting.map((w) => [w.id, ceiling]));
+            return { admit: null, braked: [], reasons, recheckInMs: 1000 };
+          }
+        },
+        estimates: {
+          [keyOf(unit('big').key)]: needing(10e9),
+          [keyOf(unit('small').key)]: needing(1e9)
+        }
+      });
+      const a = h.client();
+      a.hello();
+      const b = h.client();
+      b.hello();
+      a.want(a.enqueue([unit('small')]), 0);
+      const rb = b.enqueue([unit('big'), unit('big')]);
+      const start = h.now();
+      b.want(rb, 0);
+      expect(seen.at(-1)?.waiting[0]?.noRoomSince).toBeNull();
+      await h.advance(5000);
+      braked = true;
+      await h.advance(5000);
+      expect(seen.at(-1)?.waiting[0]?.noRoomSince).toBe(start);
+      braked = false;
+      release(a, 'g1');
+      expect(b.grants()).toHaveLength(1);
+      b.take();
+      release(b, 'g2');
+      b.want(rb, 1);
+      expect(seen.at(-1)?.waiting[0]?.noRoomSince).toBeNull();
+    });
+
+    it('lets a stream of small units pass a large one for five minutes only', async () => {
+      const h = harness({
+        policy: throughput,
+        estimates: {
+          [keyOf(unit('big').key)]: needing(10e9),
+          [keyOf(unit('small').key)]: needing(1e9)
+        }
+      });
+      const small = h.client();
+      small.hello();
+      const big = h.client();
+      big.hello();
+      const ask = () => small.want(small.enqueue([unit('small')]), 0);
+      ask();
+      ask();
+      big.want(big.enqueue([unit('big')]), 0);
+      const start = h.now();
+      // One small unit ends every 20 seconds, and another is asked for at once.
+      let next = 1;
+      while (big.grants().length === 0 && h.now() < start + 600_000) {
+        await h.advance(20_000);
+        release(small, small.grants()[next - 1]?.grantId ?? 'none');
+        next += 1;
+        ask();
+      }
+      expect(big.grants()).toHaveLength(1);
+      expect(h.now() - start).toBeLessThanOrEqual(340_000);
+      expect(h.now() - start).toBeGreaterThan(300_000);
+    });
+
+    it('shares between worktrees, by directory for a request that names none', async () => {
+      const labels = ['a1', 'a2', 'b1', 'b2'];
+      const h = harness({
+        policy: throughput,
+        ready: false,
+        estimates: Object.fromEntries(labels.map((l) => [keyOf(unit(l).key), needing(1e9)]))
+      });
+      const c = h.client();
+      c.hello();
+      const ask = (label: string, cwd: string, worktree?: string) =>
+        c.want(c.enqueue([{ ...unit(label), cwd }], { worktree }), 0);
+      ask('a1', '/a/one', '/a');
+      ask('a2', '/a/two', '/a');
+      ask('b1', '/b');
+      ask('b2', '/b');
+      h.core.ready(h.history);
+      await h.advance(0);
+      const order = h.records('grant').map((g) => g.unit.key.label);
+      expect(order).toEqual(['a1', 'b1', 'a2', 'b2']);
+    });
+
+    it('tells a client what the step after an admission says, not what that one said', async () => {
+      const h = harness({ policy: throughput, ready: false });
+      const c = h.client();
+      c.hello();
+      c.want(c.enqueue(), 0);
+      c.want(c.enqueue(), 0);
+      h.core.ready(h.history);
+      await h.advance(0);
+      expect(queued(c.sent).map((q) => q.reason.kind)).toEqual(['no-room']);
     });
   });
 
