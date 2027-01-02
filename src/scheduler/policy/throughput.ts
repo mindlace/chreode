@@ -11,12 +11,22 @@ import {
   BRAKE_RECHECK_MS,
   brakeSignals,
   bytesOf,
-  coresOf,
   expectedBytes,
+  coresOf,
   loadOf,
   RECHECK_MS
 } from './common.js';
 import { resolveThroughputParams, THROUGHPUT_DEFAULTS, type ThroughputParams } from './params.js';
+
+/** How long a unit takes to get up to speed: until then its live cores say too little. */
+const WARM_UP_MS = 30_000;
+
+/** The cores to count a running unit as: what it uses now, and no less than its past peak while it
+ *  warms up. */
+function countedCores(unit: RunningUnit, now: number): number {
+  const live = coresOf(unit);
+  return now - unit.grantedAt < WARM_UP_MS ? Math.max(live, unit.estimate?.peakCores ?? 1) : live;
+}
 
 /** An older client names no worktree; its unit's directory stands in for one. */
 function worktreeOf(unit: RunningUnit | WaitingUnit): string {
@@ -57,7 +67,7 @@ function inOrder(input: PolicyInput, budgetBytes: number, params: ThroughputPara
     const group = groups.get(worktreeOf(unit));
     if (group === undefined) continue;
     group.bytes += bytesOf(unit, params);
-    group.cores += coresOf(unit);
+    group.cores += countedCores(unit, input.now);
   }
   // The sorts are stable, so a tie that is left goes to the unit that arrived first.
   return [...groups.values()]
@@ -69,7 +79,7 @@ function inOrder(input: PolicyInput, budgetBytes: number, params: ThroughputPara
     .flatMap((group) => group.units.sort(compareInWorktree));
 }
 
-/** The unit held longest for memory, once that is too long to let any other pass it. */
+/** The unit held longest for memory or cores, once that is too long to let any other pass it. */
 function claimant(order: WaitingUnit[], now: number, passLimitMs: number): WaitingUnit | null {
   let held: WaitingUnit | null = null;
   let heldSince = now - passLimitMs;
@@ -95,7 +105,11 @@ function decide(input: PolicyInput): PolicyDecision {
   // 1. nothing waiting
   if (input.waiting.length === 0) return wait(RECHECK_MS);
 
-  const { budgetBytes, roomBytes, freeCores, coresFull } = loadOf(input, params);
+  const { cores } = input.machine;
+  const { budgetBytes, roomBytes } = loadOf(input, params);
+  const usedCores = input.running.reduce((sum, unit) => sum + countedCores(unit, input.now), 0);
+  const freeCores = Math.max(0, cores - usedCores);
+  const coresFull = usedCores >= cores - 1;
   let order = inOrder(input, budgetBytes, params);
   // A unit held for too long goes first, on an empty machine too: others would take it again.
   const claim = claimant(order, input.now, params.passLimitMs);
@@ -112,16 +126,22 @@ function decide(input: PolicyInput): PolicyDecision {
   // 3. the first of the order on an empty machine, or the first that fits beside other work
   // A unit larger than the budget counts as all of it, so it runs by itself rather than never.
   const needed = (unit: WaitingUnit): number => Math.min(expectedBytes(unit, params), budgetBytes);
-  const fits = (unit: WaitingUnit): boolean => empty || needed(unit) <= roomBytes;
+  const hasRoom = (unit: WaitingUnit): boolean => empty || needed(unit) <= roomBytes;
+  // At least 1, and never so many that one light unit beside it would hold it back.
+  const neededCores = (unit: WaitingUnit): number =>
+    Math.min(Math.max(unit.estimate?.peakCores ?? 1, 1), cores - 1);
+  // With the cores full nothing starts, so only the first in the order is told of them.
+  const fits = (unit: WaitingUnit): boolean =>
+    hasRoom(unit) && (empty || coresFull || neededCores(unit) <= freeCores);
   const first = claim === null ? order.find(fits) : fits(claim) ? claim : undefined;
   const admitted = empty || !coresFull ? first : undefined;
   order.forEach((unit, place) => {
     if (unit === admitted) return;
-    if (!fits(unit)) {
+    if (!hasRoom(unit)) {
       const freeBytes = Math.max(0, roomBytes);
       reasons[unit.id] = { kind: 'no-room', neededBytes: needed(unit), freeBytes };
-    } else if (unit === first) {
-      reasons[unit.id] = { kind: 'no-cores', neededCores: 1, freeCores };
+    } else if (unit === first || !fits(unit)) {
+      reasons[unit.id] = { kind: 'no-cores', neededCores: neededCores(unit), freeCores };
     } else {
       reasons[unit.id] = { kind: 'ahead', units: place };
     }
@@ -139,7 +159,7 @@ function decide(input: PolicyInput): PolicyDecision {
 
 export const throughput: Policy = {
   name: 'throughput',
-  version: 1,
+  version: 2,
   defaults: { ...THROUGHPUT_DEFAULTS },
   decide
 };

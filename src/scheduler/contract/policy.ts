@@ -35,7 +35,7 @@ export interface WaitingUnit {
   busyWaitedMs?: number;
   /** The worktree its request named; absent when it named none. */
   worktree?: string;
-  /** When the policy first held it back for memory; null until then, absent in older logs. */
+  /** When memory first held it back, or another unit passed it for want of cores; null until then, absent in older logs. */
   noRoomSince?: number | null;
   estimate: UnitEstimate | null;
   /** The memory it had reached when it was stopped to free some; absent if it never was. */

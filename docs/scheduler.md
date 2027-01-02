@@ -2,13 +2,13 @@
 
 ## What it does
 
-chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units use all but one of the cores. It leaves running work alone, except that it may stop a signoff or check step and run it again [when memory runs out](#when-memory-runs-out). What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
+chreode runs a scheduler for the whole machine. Every chreode repo, worktree and agent on the machine asks it before starting heavy work, and it lets work run side by side only when the machine can carry it: beside running work, it holds a unit back while memory is thrashing, while there is not enough memory left for it, or while chreode's own units leave too few cores for it. It leaves running work alone, except that it may stop a signoff or check step and run it again [when memory runs out](#when-memory-runs-out). What an agent sees is a command that waits its turn: it prints why it is waiting, then its output as it arrives, and its exit status is the result.
 
 **An empty machine never waits.** When chreode is running nothing, the first unit in the queue starts at once, whatever the machine shows.
 
 **Who goes first.** Worktrees share the machine. The next unit comes from the worktree whose running units hold the least of it, counting whichever they use more of, memory or cores; a tie goes to the one that has waited longest. A worktree that is alone gets everything that fits. Within a worktree, a single command (`chreode run`, or a test runner started directly) goes before the steps of a signoff or check, because someone is waiting for it. Among steps, the one expected to take longest goes first, and one that has never run goes before those. Past durations decide this order and nothing else. A worktree is the nearest directory above the command's that holds `.git`.
 
-**Beside other work**, a unit starts as soon as its memory fits and the running units use fewer than all but one of the cores. There is no pause between starts and no limit on how many units run. A running unit counts as the cores it uses now; until that has been read, a few seconds after it starts, it counts as what its earlier runs used, or 1 with no history. CPU used by other programs is not counted, so it never holds a unit back. Nothing throttles a unit, so together the running units can use more than the machine has for a time.
+**Beside other work**, a unit starts as soon as its memory fits, the running units use fewer than all but one of the cores, and the cores its earlier runs used are free. A unit not seen before is taken to need 1, and none is taken to need more than all but one. There is no pause between starts and no limit on how many units run. A running unit counts as the cores it uses now; for its first 30 seconds, while it gets up to speed, it counts as at least what its earlier runs used, or 1 with no history. CPU used by other programs is not counted, so it never holds a unit back. Nothing throttles a unit, so together the running units can use more than the machine has for a time.
 
 **When memory thrashes**, nothing new starts beside running work. That is when, for ten seconds without a break, macOS reports critical memory pressure, or reports a warning while pages are read back from swap faster than 8 MB a second. The first calm sample ends it. Swap in use, pages written to swap, kernel CPU and the load average play no part. Where memory pressure is not measured, as on Linux, this never holds a unit back.
 
@@ -16,7 +16,7 @@ chreode runs a scheduler for the whole machine. Every chreode repo, worktree and
 
 **How much memory a unit needs.** A command that has run before is taken to need the most any of its last ten runs used. A command line not seen before is sized from every run under its label, at the 90th percentile, so that one huge run does not make each new focused test look huge.
 
-**Passing a blocked unit.** When memory does not fit a unit, others that fit may start before it, for five minutes (`passLimitMs`). After that nothing else starts until it does, so the running units end and make room. One unit at a time can claim the machine this way, the one held longest. A unit that needs more than the whole memory budget counts as all of it, so it runs by itself.
+**Passing a blocked unit.** When a unit does not fit in the free memory or cores, others that fit may start before it, for five minutes (`passLimitMs`). After that nothing else starts until it does, so the running units end and make room. One unit at a time can claim the machine this way, the one held longest. A unit that needs more than the whole memory budget counts as all of it, so it runs by itself.
 
 ## When memory runs out
 
@@ -256,7 +256,7 @@ Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the
 | `unknownBytes`           | 6e9     | Assumed peak of a unit with no history.                                                                     |
 | `brakeSwapInPagesPerSec` | 500     | At a memory pressure warning, pages read back from swap each second above which memory counts as thrashing. |
 | `brakeAfterMs`           | 10000   | How long memory must thrash before nothing new starts.                                                      |
-| `passLimitMs`            | 300000  | How long others may pass a unit that memory does not fit, before it goes next.                              |
+| `passLimitMs`            | 300000  | How long others may pass a unit that does not fit, before it goes next.                                     |
 
 A name that is not in this table is ignored, so a file that still sets a parameter of an older version keeps working.
 

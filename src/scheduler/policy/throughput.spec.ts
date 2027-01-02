@@ -94,7 +94,7 @@ function starts(over: Partial<PolicyInput>): string[] {
 
 describe('throughput', () => {
   it('identifies itself', () => {
-    expect([throughput.name, throughput.version]).toEqual(['throughput', 1]);
+    expect([throughput.name, throughput.version]).toEqual(['throughput', 2]);
     expect(throughput.defaults).toEqual(THROUGHPUT_DEFAULTS);
   });
 
@@ -315,6 +315,40 @@ describe('throughput', () => {
       const params = { passLimitMs: 10 };
       expect(decide({ params, running: r, waiting: [big(9), long] }).admit).toBe('long');
       expect(decide({ params, running: r, waiting: [big(10), long] }).admit).toBeNull();
+    });
+  });
+
+  describe('cores', () => {
+    const wide = (id: string, cores: number, over: Partial<WaitingUnit> = {}) =>
+      waiting(id, { estimate: est(1, 9000, cores), ...over });
+    const busy = (liveCores: number, peakCores: number, ageMs: number) =>
+      running('r', { liveCores, estimate: est(1, 9000, peakCores), grantedAt: NOW - ageMs });
+
+    it('starts a unit only when the cores it used before are free; one that fits may pass', () => {
+      const r = [busy(4, 4, 60_000)];
+      expect(decide({ running: r, waiting: [wide('w', 8)] }).admit).toBe('w');
+      const d = decide({ running: r, waiting: [wide('w', 8.1), waiting('small')] });
+      expect(d.admit).toBe('small');
+      expect(d.reasons).toEqual({ w: { kind: 'no-cores', neededCores: 8.1, freeCores: 8 } });
+    });
+
+    it('counts a unit as its past peak for 30 seconds, then as what it uses', () => {
+      const admit = (ageMs: number) =>
+        decide({ running: [busy(1, 9, ageMs)], waiting: [wide('w', 6)] }).admit;
+      expect([admit(0), admit(29_999), admit(30_000)]).toEqual([null, null, 'w']);
+    });
+
+    it('starts a unit that uses every core beside one light unit', () => {
+      expect(decide({ running: [busy(1, 1, 60_000)], waiting: [wide('w', 12)] }).admit).toBe('w');
+    });
+
+    it('lets others pass a unit that waits for cores, for five minutes', () => {
+      const given = (heldMs: number) => ({
+        running: [busy(4, 4, 60_000)],
+        waiting: [wide('w', 10, { noRoomSince: NOW - heldMs }), waiting('small')]
+      });
+      expect(decide(given(LIMIT - 1)).admit).toBe('small');
+      expect(decide(given(LIMIT)).admit).toBeNull();
     });
   });
 

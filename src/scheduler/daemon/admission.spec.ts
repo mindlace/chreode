@@ -633,6 +633,35 @@ describe('admission step', () => {
       expect(seen.at(-1)?.waiting[0]?.noRoomSince).toBeNull();
     });
 
+    it('counts a want as held for cores only from when another unit passes it', async () => {
+      const seen: PolicyInput[] = [];
+      const wide = { ...needing(1e9), peakCores: 7 };
+      const h = harness({
+        policy: {
+          ...throughput,
+          decide: (i) => {
+            seen.push(i);
+            return throughput.decide(i);
+          }
+        },
+        estimates: {
+          [keyOf(unit('wide').key)]: wide,
+          [keyOf(unit('small').key)]: { ...needing(1e9), peakCores: 2 }
+        }
+      });
+      const [a, b, c] = [h.client(), h.client(), h.client()];
+      for (const client of [a, b, c]) client.hello();
+      a.want(a.enqueue([unit('small')]), 0);
+      b.want(b.enqueue([unit('wide')]), 0);
+      await h.advance(5000);
+      expect(seen.at(-1)?.waiting[0]?.noRoomSince).toBeNull();
+      const passed = h.now();
+      c.want(c.enqueue([unit('small')]), 0);
+      expect(c.grants()).toHaveLength(1);
+      await h.advance(5000);
+      expect(seen.at(-1)?.waiting[0]?.noRoomSince).toBe(passed);
+    });
+
     it('lets a stream of small units pass a large one for five minutes only', async () => {
       const h = harness({
         policy: throughput,

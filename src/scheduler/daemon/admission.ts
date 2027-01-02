@@ -187,7 +187,10 @@ export function admissionStep(ctx: CoreCtx): void {
       const reason = decision.reasons[c.id];
       if (c.id === decision.admit || reason === undefined) continue;
       const want = c.request.want;
-      if (want !== null && reason.kind === 'no-room') want.noRoomSince ??= input.now;
+      // Waiting for cores counts only from when another unit takes some it could not use: a busy
+      // machine alone must not turn the order into first come, first served.
+      const passed = reason.kind === 'no-cores' && decision.admit !== null;
+      if (want !== null && (reason.kind === 'no-room' || passed)) want.noRoomSince ??= input.now;
       giveReason(ctx, c.request, reason, tell);
     }
     // Step 9: grant the named unit.

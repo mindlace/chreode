@@ -28,7 +28,7 @@ export interface PendingWant {
   exclusive: boolean;
   holderPid: number | null;
   wantedAt: number;
-  noRoomSince: number | null; // when the policy first held it back for memory
+  noRoomSince: number | null; // when memory first held it back, or another unit passed it for want of cores
   reason: WaitReason | null; // the latest reason
   told: WaitReason | null; // what the latest queued message said, in round figures
   toldKind: WaitReason['kind'] | null; // the kind behind it, whatever the client could read
