@@ -218,7 +218,7 @@ export async function startDaemon(
 
     process.on('SIGTERM', onSignal);
     process.on('SIGINT', onSignal);
-    armIdle();
+    if (paths.idleExit) armIdle();
 
     for (const socket of early.splice(0)) attach(socket, theCore);
     // No guard: a load that throws fails the start like a ready that throws.

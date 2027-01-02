@@ -1,0 +1,60 @@
+<article>
+  <header>
+    <h1>Newest scheduler wins plan</h1>
+    <p>The newest chreode used on a machine runs its scheduler, whatever version each worktree has.</p>
+    <aside data-kind="note"><strong>For agentic workers</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps are checklist items; progress is kept in the workspace ledger, not in the plan.</aside>
+  </header>
+
+  <section id="sec-overview">
+    <h2>Overview</h2>
+    <dl>
+      <dt>Goal</dt><dd>An older scheduler never stays in charge once a newer client has connected, and an older client never brings one back while the newer one runs.</dd>
+      <dt>Architecture</dt><dd>A client that is welcomed by an older scheduler sends a second hello with a higher protocol number. Every release since 0.5.0 answers that by refusing new clients, finishing its work and exiting, so no released scheduler needs changing. The machine's own scheduler no longer exits when idle, so there is no gap in which an older client starts its own.</dd>
+      <dt>Tech Stack</dt><dd>TypeScript (ESM), Vitest. No new dependency.</dd>
+      <dt>Spec</dt><dd>None; the cause is below.</dd>
+    </dl>
+  </section>
+
+  <section id="sec-cause">
+    <h2>Cause</h2>
+    <p>On 1 January 2027 a scheduler exited idle at 19:54:13. The next client was on 1.0.0 and started its own scheduler at 19:54:15. At 19:55 a 1.0.1 client connected and was served by it, because clients compare only the protocol number, which is 1 in both. 1.0.0 lacks the fix that waits for free cores, so two signoffs ran large steps together and the load reached 39 on 15 cores. There was one scheduler throughout.</p>
+  </section>
+
+  <section id="sec-global-constraints">
+    <h2>Global constraints</h2>
+    <ul>
+      <li>The protocol number stays 1, and no message changes shape.</li>
+      <li>Running work is never killed to change the scheduler.</li>
+      <li>Conventional Commits. No Claude attribution.</li>
+    </ul>
+  </section>
+
+  <section id="sec-review-focus">
+    <h2>Review focus</h2>
+    <ul>
+      <li><code>1.0.10</code> is newer than <code>1.0.9</code>.</li>
+      <li>A version that cannot be read (<code>0.0.0</code>, a prerelease) never retires anything.</li>
+      <li><code>status</code> and <code>scheduler stop</code> only look: they retire nothing.</li>
+      <li>Schedulers in a test directory (<code>CHREODE_SCHEDULER_DIR</code>) still exit when idle, so tests leave none behind.</li>
+      <li>An older client waiting for the same scheduler may restart it first; the newer client then retires it again.</li>
+    </ul>
+  </section>
+
+  <section id="sec-task-1">
+    <h2>Task 1: Newest scheduler wins</h2>
+    <p>Files: new <code>src/scheduler/client/version.ts</code>; <code>src/scheduler/client/connect.ts</code>, <code>src/scheduler/contract/paths.ts</code>, <code>src/scheduler/daemon/shell.ts</code>, their specs, and <code>docs/scheduler.md</code>.</p>
+    <ol>
+      <li id="t1-s1"><input type="checkbox"> Write failing tests: <code>isOlder</code> on the versions above; a client retires an older scheduler, prints the retiring line once and starts its own; an older scheduler that returns is retired again; the same or a newer version is used as it is; <code>start: false</code> retires nothing; the machine's own scheduler stays up when idle.</li>
+      <li id="t1-s2"><input type="checkbox"> Implement <code>isOlder(a: string, b: string): boolean</code>: compares <code>x.y.z</code> as numbers; false when either is anything else.</li>
+      <li id="t1-s3"><input type="checkbox"> <code>connectScheduler</code>: with <code>start</code>, a welcome from an older version is answered with a hello at <code>PROTOCOL + 1</code>, then handled as <code>retiring</code>. From then on it retries every <code>UPGRADE_RETRY_MS = 200</code> instead of 2 s, so that it usually gets there before waiting older clients.</li>
+      <li id="t1-s4"><input type="checkbox"> <code>SchedulerPaths.idleExit: boolean</code> is true only when <code>CHREODE_SCHEDULER_DIR</code> is set. <code>startDaemon</code> arms the idle check only then.</li>
+      <li id="t1-s5"><input type="checkbox"> Update <code>docs/scheduler.md</code>, then try the built client against the published 1.0.0 in a scratch scheduler directory.</li>
+      <li id="t1-s6"><input type="checkbox"> Commit, sign off, open the PR.</li>
+    </ol>
+  </section>
+
+  <section id="sec-limits">
+    <h2>Limits</h2>
+    <p>Released clients cannot be changed. After a restart of the machine or <code>scheduler stop</code>, an older client that comes first still starts its own scheduler, and it serves until the first newer client connects.</p>
+  </section>
+</article>

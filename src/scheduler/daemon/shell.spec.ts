@@ -173,6 +173,27 @@ describe('startDaemon', () => {
     expect(errors).toEqual([]);
   });
 
+  it("the machine's own scheduler stays up when idle", async () => {
+    dir = mkdtempSync(join(tmpdir(), 'chreode-sched-'));
+    const env = { CHREODE_SCHEDULER_DIR: dir };
+    const delays: number[] = [];
+    const done = startDaemon(env, {
+      ...fakes(),
+      paths: { ...schedulerPaths(env), idleExit: false },
+      setTimer: (_fn, ms) => {
+        delays.push(ms);
+        return { cancel: () => {} };
+      }
+    });
+    const client = await connectWhenListening(join(dir, 'sock'), track(done));
+    const next = lineReader(client);
+    client.write(hello(PROTOCOL) + '\n');
+    expect(await next()).toMatchObject({ type: 'welcome' });
+    expect(delays).not.toContain(5000);
+    client.write(hello(PROTOCOL + 1) + '\n');
+    expect(await done).toBe(0);
+  });
+
   it('destroys a client socket that stays open after the core stops', async () => {
     dir = mkdtempSync(join(tmpdir(), 'chreode-sched-'));
     const env = { CHREODE_SCHEDULER_DIR: dir };

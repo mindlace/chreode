@@ -28,7 +28,8 @@ describe('schedulerPaths', () => {
       policyFile: join(dir, 'policy.json'),
       daemonLog: join(dir, 'daemon.log'),
       leaderLock: join(tmpdir(), 'chreode-signoff.lock'),
-      schedulerEnabled: Buffer.byteLength(join(dir, 'sock')) <= 100
+      schedulerEnabled: Buffer.byteLength(join(dir, 'sock')) <= 100,
+      idleExit: false
     });
   });
 
@@ -42,7 +43,8 @@ describe('schedulerPaths', () => {
       policyFile: '/s/policy.json',
       daemonLog: '/s/daemon.log',
       leaderLock: '/s/leader.lock',
-      schedulerEnabled: true
+      schedulerEnabled: true,
+      idleExit: true
     });
   });
 

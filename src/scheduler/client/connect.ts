@@ -3,11 +3,15 @@ import { KNOWN_REASONS, PROTOCOL, type SchedulerMessage } from '../contract/prot
 import type { ClientDeps } from './deps.js';
 import { aborted, TIMED_OUT, within } from './timing.js';
 import type { Channel } from './transport.js';
+import { isOlder } from './version.js';
 
 export const CONNECT_RETRY_MS = 100;
 export const START_LIMIT_MS = 10_000;
 export const HELLO_LIMIT_MS = 5_000;
 export const RETIRING_RETRY_MS = 2_000;
+/** Shorter than RETIRING_RETRY_MS, so that the client replacing an older scheduler usually starts
+ *  the next one before an older client that waits as well. */
+export const UPGRADE_RETRY_MS = 200;
 
 export const RETIRING_LINE = '[chreode] waiting for an older scheduler to finish its work';
 
@@ -109,7 +113,8 @@ async function startAndConnect(
 async function hello(
   deps: ClientDeps,
   channel: Channel,
-  halt: Halt
+  halt: Halt,
+  protocol = PROTOCOL
 ): Promise<SchedulerMessage | null> {
   const first = new Promise<SchedulerMessage | null>((resolve) => {
     channel.onMessage((message) => resolve(message));
@@ -117,7 +122,7 @@ async function hello(
   });
   channel.send({
     type: 'hello',
-    protocol: PROTOCOL,
+    protocol,
     chreodeVersion: deps.chreodeVersion,
     pid: deps.pid,
     knows: KNOWN_REASONS
@@ -132,6 +137,7 @@ export async function connectScheduler(deps: ClientDeps, opts: ConnectOptions): 
   const halt: Halt = aborted(signal).then(() => HALTED);
   const socket = schedulerPaths(deps.env).socket;
   let retiringTold = false;
+  let replacing = false;
   if (stopped()) throw unwanted('not-running');
   for (;;) {
     const reached = await connectOnce(deps, socket, halt);
@@ -144,7 +150,18 @@ export async function connectScheduler(deps: ClientDeps, opts: ConnectOptions): 
       if (!opts.start) throw new SchedulerUnavailable('not-running', 'it is not running');
       channel = await startAndConnect(deps, stopped, halt);
     }
-    const answer = await hello(deps, channel, halt);
+    let answer = await hello(deps, channel, halt);
+    if (
+      opts.start &&
+      !stopped() &&
+      answer?.type === 'welcome' &&
+      isOlder(answer.chreodeVersion, deps.chreodeVersion)
+    ) {
+      // The newest version used on the machine runs its scheduler. Every released scheduler
+      // finishes its work and exits when a client says hello with a later protocol.
+      replacing = true;
+      answer = await hello(deps, channel, halt, PROTOCOL + 1);
+    }
     if (stopped()) {
       channel.close();
       throw unwanted('no-hello');
@@ -159,7 +176,7 @@ export async function connectScheduler(deps: ClientDeps, opts: ConnectOptions): 
       retiringTold = true;
       opts.onRetiring?.(RETIRING_LINE);
     }
-    await Promise.race([deps.sleep(RETIRING_RETRY_MS), halt]);
+    await Promise.race([deps.sleep(replacing ? UPGRADE_RETRY_MS : RETIRING_RETRY_MS), halt]);
     if (stopped()) throw unwanted('retiring');
     if (deps.now() >= opts.deadline) {
       throw new SchedulerUnavailable('retiring', 'it was still retiring after the wait limit');

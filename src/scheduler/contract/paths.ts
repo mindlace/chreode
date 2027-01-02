@@ -12,6 +12,9 @@ export interface SchedulerPaths {
   daemonLog: string;
   leaderLock: string;
   schedulerEnabled: boolean;
+  /** Whether the scheduler exits after IDLE_EXIT_MS without work. The machine's own stays up: once
+   *  it is gone, the next client starts its own version, which may be older. */
+  idleExit: boolean;
 }
 
 export const IDLE_EXIT_MS = 60_000;
@@ -63,6 +66,7 @@ export function schedulerPaths(env: NodeJS.ProcessEnv = process.env): SchedulerP
     policyFile: join(dir, 'policy.json'),
     daemonLog: join(dir, 'daemon.log'),
     leaderLock,
-    schedulerEnabled
+    schedulerEnabled,
+    idleExit: explicitDir !== undefined
   };
 }
