@@ -9,7 +9,7 @@ import {
   type ManualClock,
   type TestDeps
 } from './fake-scheduler.js';
-import { connectScheduler, SchedulerUnavailable } from './connect.js';
+import { connectScheduler, RETIRING_LINE, SchedulerUnavailable } from './connect.js';
 import type { Channel } from './transport.js';
 
 const deadline = 3_600_000;
@@ -161,6 +161,96 @@ describe('connectScheduler', () => {
     await flush();
     await clock.advance(6_000);
     await assertion;
+  });
+
+  describe('when an older chreode runs the scheduler', () => {
+    const older = { ...WELCOME, chreodeVersion: '1.0.0' };
+    const newest = { ...WELCOME, chreodeVersion: '9.9.9' };
+
+    /** As released schedulers do: a hello with a higher protocol retires it, and it has no work. */
+    function oldSchedulerRuns(): void {
+      sched.listening = true;
+      sched.respond = (message, conn) => {
+        if (message.type !== 'hello') return;
+        if (message.protocol === 1) {
+          conn.send(older);
+          return;
+        }
+        sched.listening = false;
+        conn.send({ type: 'retiring' });
+        conn.drop();
+      };
+    }
+
+    function newSchedulerStarts(): void {
+      sched.listening = true;
+      sched.respond = (message, conn) => {
+        if (message.type === 'hello') conn.send(newest);
+      };
+    }
+
+    it('retires it and starts its own', async () => {
+      oldSchedulerRuns();
+      const told: string[] = [];
+      deps = testDeps(sched, clock, { spawnScheduler: newSchedulerStarts });
+      const connecting = connectScheduler(deps, {
+        start: true,
+        deadline,
+        onRetiring: (line) => told.push(line)
+      });
+      await flush();
+      await clock.advance(1_000);
+      expect((await connecting).welcome).toEqual(newest);
+      expect(sched.connections[0].received).toMatchObject([
+        { type: 'hello', protocol: 1 },
+        { type: 'hello', protocol: 2 }
+      ]);
+      expect(told).toEqual([RETIRING_LINE]);
+    });
+
+    it('retires it again when an older client brings it back first', async () => {
+      oldSchedulerRuns();
+      let starts = 0;
+      deps = testDeps(sched, clock, {
+        spawnScheduler: () => (++starts === 1 ? oldSchedulerRuns() : newSchedulerStarts())
+      });
+      const connecting = connectScheduler(deps, { start: true, deadline });
+      await flush();
+      await clock.advance(2_000);
+      expect((await connecting).welcome).toEqual(newest);
+      expect(starts).toBe(2);
+    });
+
+    it('asks again every 200 ms while it finishes its work', async () => {
+      sched.respond = (message, conn) => {
+        if (message.type !== 'hello') return;
+        if (message.protocol === 1 && sched.connections.length === 1) conn.send(older);
+        else conn.send({ type: 'retiring' });
+      };
+      void connectScheduler(deps, { start: true, deadline: 1_000 }).catch(() => {});
+      await flush();
+      expect(sched.connections).toHaveLength(1);
+      await clock.advance(200);
+      expect(sched.connections).toHaveLength(2);
+      await clock.advance(200);
+      expect(sched.connections).toHaveLength(3);
+      await clock.advance(1_000);
+    });
+
+    it('only looks when start is false', async () => {
+      oldSchedulerRuns();
+      const { welcome } = await connectScheduler(deps, { start: false, deadline });
+      expect(welcome).toEqual(older);
+      expect(sched.last().received).toHaveLength(1);
+    });
+
+    it('uses a newer one as it is', async () => {
+      oldSchedulerRuns();
+      deps = testDeps(sched, clock, { chreodeVersion: '0.9.0' });
+      const { welcome } = await connectScheduler(deps, { start: true, deadline });
+      expect(welcome).toEqual(older);
+      expect(sched.last().received).toHaveLength(1);
+    });
   });
 
   describe('when told to stop', () => {

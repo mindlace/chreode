@@ -244,7 +244,7 @@ A pass on the rerun makes the step's outcome `passed-on-rerun`, which counts as 
 
 ## Tuning
 
-Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the scheduler directory, not in `chreode.config.ts`. The scheduler reads the file once, when it starts. A missing file means the `throughput` policy with its defaults; a file that does not parse is reported in `daemon.log` and ignored.
+Tuning belongs to the machine, not the repo, so it lives in `policy.json` in the scheduler directory, not in `chreode.config.ts`. The scheduler reads the file once, when it starts, so run `npx chreode scheduler stop` after changing it. A missing file means the `throughput` policy with its defaults; a file that does not parse is reported in `daemon.log` and ignored.
 
 ```json
 { "policy": "throughput", "params": { "memFraction": 0.5 } }
@@ -308,7 +308,9 @@ Everything is under `~/.chreode/scheduler`, or, for test isolation only, the dir
 
 The leadership lock is `$TMPDIR/chreode-signoff.lock`, or `leader.lock` in the scheduler directory when `CHREODE_SCHEDULER_DIR` is set.
 
-Only the scheduler writes the log, one file per UTC day. While any unit is running or waiting, the log gains a sample record every two seconds (the first after half a second), with an entry for each running unit's process tree; an idle machine adds nothing. It also gains a record for each request, grant, release, step asked to stop and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest record. chreode never deletes or rewrites a log file. The scheduler's estimates read the last 30 days, so you may delete older day files without changing how work is scheduled; `scheduler report` and `scheduler replay` can then look back only as far as the days that remain. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and exits after a minute with no connection, request or grant.
+Only the scheduler writes the log, one file per UTC day. While any unit is running or waiting, the log gains a sample record every two seconds (the first after half a second), with an entry for each running unit's process tree; an idle machine adds nothing. It also gains a record for each request, grant, release, step asked to stop and changed decision. A decision record holds the whole queue as the policy saw it, so it is the largest record. chreode never deletes or rewrites a log file. The scheduler's estimates read the last 30 days, so you may delete older day files without changing how work is scheduled; `scheduler report` and `scheduler replay` can then look back only as far as the days that remain. Finished jobs older than seven days are deleted when a job is next submitted. The scheduler starts when a command first needs it and then stays up. One in a `CHREODE_SCHEDULER_DIR` exits after a minute with no connection, request or grant.
+
+**The newest version runs the scheduler.** Worktrees on different versions of chreode share one scheduler, and it is that of the newest version used. When a command finds an older scheduler, it has that one finish the work already queued and running, prints `[chreode] waiting for an older scheduler to finish its work`, and then starts its own. An older command uses a newer scheduler as it is. After a restart of the machine or `scheduler stop`, an older command that comes first starts its own version, which serves until a newer command connects.
 
 ## When it goes wrong
 

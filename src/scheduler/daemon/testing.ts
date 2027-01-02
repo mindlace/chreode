@@ -111,7 +111,8 @@ export function harness(
       policyFile: '/sched/policy.json',
       daemonLog: '/sched/daemon.log',
       leaderLock: '/sched/leader.lock',
-      schedulerEnabled: true
+      schedulerEnabled: true,
+      idleExit: true
     },
     machine: { platform: 'darwin', cores: 8, totalMemBytes: 12.8 * 1024 ** 3 },
     policy: opts.policy ?? fakePolicy((i) => ({ admit: i.waiting[0]?.id ?? null })),

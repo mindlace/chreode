@@ -227,7 +227,8 @@ export function harness(over: Partial<JobsDeps> = {}): Harness {
       policyFile: '/s/policy.json',
       daemonLog: '/s/daemon.log',
       leaderLock: '/s/leader.lock',
-      schedulerEnabled: true
+      schedulerEnabled: true,
+      idleExit: true
     }),
     fs: mem.fs,
     spawnRunner: (id, spec, outputFd) => {
